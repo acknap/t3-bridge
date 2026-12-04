@@ -1,0 +1,28 @@
+{
+  "name": "t3-bridge",
+  "version": "0.1.0",
+  "description": "Unofficial plugin bridge for T3 Code: plugins of skills, commands and hooks for every agent.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "t3-bridge": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "config",
+    "templates"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc",
+    "pretest": "tsc",
+    "test": "node --test",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2"
+  }
+}

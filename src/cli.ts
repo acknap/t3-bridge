@@ -1,0 +1,84 @@
+#!/usr/bin/env node
+import { parseArgs, type ParseArgsConfig } from "node:util";
+
+/** Exit codes: 0 success, 1 the operation failed, 2 the command line is wrong. */
+export const EXIT_OK = 0;
+export const EXIT_FAILURE = 1;
+export const EXIT_USAGE = 2;
+
+const USAGE = `t3-bridge — plugins of skills, commands and hooks for T3 Code (unofficial).
+
+Usage:
+  t3-bridge install                      Create t3-bridge's own folder and configuration.
+  t3-bridge uninstall                    Disable every plugin and remove everything t3-bridge added.
+  t3-bridge list                         Show the enabled plugins.
+  t3-bridge enable <path-or-id> [--activation always|auto|manual] [--project <dir>]...
+                                         Enable a plugin, globally or for the listed projects only.
+  t3-bridge disable <id>                 Disable a plugin and remove exactly what enabling added.
+  t3-bridge call <name> [json]           Run a command of an enabled plugin with a JSON input.
+  t3-bridge plugin new <id> [--dir <dir>]
+                                         Create a working plugin with one skill, one command and one hook.
+  t3-bridge plugin check <dir>           Validate a plugin and run each executable once with a sample request.
+
+Options:
+  -h, --help                             Show this help.
+  -v, --version                          Show the version.
+
+Environment:
+  T3_BRIDGE_HOME                         t3-bridge's folder (default ~/.t3-bridge).
+  T3_BRIDGE_TIMEOUT_MS                   Timeout of each plugin call in milliseconds (default 30000).
+`;
+
+export class UsageError extends Error {}
+
+type Handler = (args: string[]) => Promise<number> | number;
+
+const handlers: Record<string, Handler> = {};
+
+export async function main(argv: string[]): Promise<number> {
+  const [command, ...rest] = argv;
+  if (command === undefined) {
+    process.stderr.write(USAGE);
+    return EXIT_USAGE;
+  }
+  if (command === "-h" || command === "--help" || command === "help") {
+    process.stdout.write(USAGE);
+    return EXIT_OK;
+  }
+  if (command === "-v" || command === "--version") {
+    process.stdout.write(`${await packageVersion()}\n`);
+    return EXIT_OK;
+  }
+  const handler = handlers[command];
+  if (handler === undefined) {
+    process.stderr.write(`t3-bridge: unknown command: ${command}\nRun "t3-bridge --help" for usage.\n`);
+    return EXIT_USAGE;
+  }
+  try {
+    return await handler(rest);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      process.stderr.write(`t3-bridge ${command}: ${error.message}\nRun "t3-bridge --help" for usage.\n`);
+      return EXIT_USAGE;
+    }
+    process.stderr.write(`t3-bridge ${command}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return EXIT_FAILURE;
+  }
+}
+
+async function packageVersion(): Promise<string> {
+  const { readFile } = await import("node:fs/promises");
+  const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+  return pkg.version;
+}
+
+/** parseArgs that turns its errors into usage errors. */
+export function parse<T extends ParseArgsConfig>(config: T): ReturnType<typeof parseArgs<T>> {
+  try {
+    return parseArgs(config);
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+process.exitCode = await main(process.argv.slice(2));
