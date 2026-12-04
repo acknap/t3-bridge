@@ -447,3 +447,107 @@ test("in a linked worktree, exclude maintenance still creates and removes a miss
     assert.ok(existsSync(join(main, ".git")));
   }
 });
+
+// Repair round 5, finding 3: each target is checked for eligibility in its own project, then the eligible
+// additions are merged by plugin and file system destination across the whole enable request.
+
+const count = (text: string, part: string) => text.split(part).length - 1;
+const ledgerEntries = (env: Record<string, string>) =>
+  (JSON.parse(read(join(env.T3_BRIDGE_HOME!, "ledger.json"))) as { entries: { kind: string; path: string; purpose?: string }[] }).entries;
+
+/** The project's tree (without .git), its status and its exclude file. */
+function projectState(project: string) {
+  return { tree: tree(project), status: status(project), exclude: read(join(project, ".git", "info", "exclude")) };
+}
+
+test("the reported case: two selected projects sharing an instruction file (a symbolic link) get one block, in both orders", () => {
+  for (const reversed of [false, true]) {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo();
+    const sub = join(project, "sub");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "AGENTS.md"), "# sub rules\n");
+    symlinkSync(join("sub", "AGENTS.md"), join(project, "AGENTS.md"));
+    const before = projectState(project);
+    const projects = reversed ? [sub, project] : [project, sub];
+
+    const result = ok(runCli(["enable", skilled, "--activation", "always", ...projects.flatMap((p) => ["--project", p])], { env }));
+    const order = reversed ? "sub first" : "project first";
+    assert.equal(count(read(join(sub, "AGENTS.md")), BEGIN), 1, `${order}: one marker`);
+    assert.equal(count(result.stdout, "added the skilled block to "), 2, `${order}: one instruction block and one exclude block: ${result.stdout}`);
+    assert.equal(count(result.stdout, `added the skilled block to ${join(realpathSync(sub), "AGENTS.md")}`), 1, order);
+    const blocks = ledgerEntries(env).filter((entry) => entry.kind === "block" && entry.purpose === "instruction");
+    assert.equal(blocks.length, 1, `${order}: one append recorded in the ledger`);
+    assert.equal(status(project), before.status, order);
+
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(project), before, `${order}: byte-identical after disable`);
+  }
+});
+
+test("a target that is not eligible in one project but is in another is added once, for the project where it is eligible", () => {
+  for (const reversed of [false, true]) {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo();
+    const sub = join(project, "sub");
+    mkdirSync(sub);
+    writeFileSync(join(project, "AGENTS.md"), "# project rules\n");
+    symlinkSync(join("..", "AGENTS.md"), join(sub, "AGENTS.md"));
+    const before = projectState(project);
+    const projects = reversed ? [sub, project] : [project, sub];
+
+    const result = ok(runCli(["enable", skilled, "--activation", "always", ...projects.flatMap((p) => ["--project", p])], { env }));
+    const order = reversed ? "sub first" : "project first";
+    assert.equal(count(read(join(project, "AGENTS.md")), BEGIN), 1, order);
+    assert.match(result.stderr, new RegExp(`skipped ${escape(join(realpathSync(sub), "AGENTS.md"))}: .*outside the project`), order);
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(project), before, order);
+  }
+});
+
+test("two selected projects sharing a skill folder (a symbolic link) get each skill once, in both orders", () => {
+  for (const reversed of [false, true]) {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo();
+    const sub = join(project, "sub");
+    mkdirSync(sub);
+    // The project's .agents is a link to the subproject's, so the folder is inside both projects.
+    mkdirSync(join(sub, ".agents"));
+    symlinkSync(join("sub", ".agents"), join(project, ".agents"));
+    const before = projectState(project);
+    const projects = reversed ? [sub, project] : [project, sub];
+
+    const result = ok(runCli(["enable", skilled, "--activation", "auto", ...projects.flatMap((p) => ["--project", p])], { env }));
+    const order = reversed ? "sub first" : "project first";
+    assert.equal(count(result.stdout, `added skill skilled-entry to ${join(realpathSync(sub), ".agents", "skills")}\n`), 1, `${order}: ${result.stdout}`);
+    assert.equal(count(result.stdout, "added skill skilled-entry to "), 3, `${order}: .agents once, .claude/skills of each project`);
+    assert.ok(existsSync(join(sub, ".agents/skills/skilled-entry/SKILL.md")), order);
+    assert.equal(status(project), before.status, order);
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(project), before, order);
+  }
+});
+
+test("two selected projects in one repository get one exclude block, with each path once, in both orders", () => {
+  for (const reversed of [false, true]) {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo({ "sub/README.md": "sub\n" });
+    const sub = join(project, "sub");
+    const before = projectState(project);
+    const projects = reversed ? [sub, project] : [project, sub];
+
+    ok(runCli(["enable", skilled, "--activation", "always", ...projects.flatMap((p) => ["--project", p])], { env }));
+    const order = reversed ? "sub first" : "project first";
+    const exclude = read(join(project, ".git", "info", "exclude"));
+    assert.equal(count(exclude, "# BEGIN t3-bridge:skilled"), 1, `${order}: ${exclude}`);
+    const lines = exclude.split("\n").filter((line) => line.startsWith("/"));
+    assert.deepEqual(lines, [...new Set(lines)], `${order}: each path once`);
+    for (const path of ["/AGENTS.md", "/sub/AGENTS.md", "/.agents/skills/skilled-entry/", "/sub/.claude/skills/skilled-extra/"]) {
+      assert.ok(lines.includes(path), `${order}: ${path}`);
+    }
+    assert.equal(ledgerEntries(env).filter((entry) => entry.purpose === "exclude").length, 1, `${order}: one exclude append recorded`);
+    assert.equal(status(project), "", order);
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(project), before, order);
+  }
+});

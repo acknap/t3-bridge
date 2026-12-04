@@ -115,14 +115,18 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   if (options.projects === undefined || options.projects.length === 0) {
     operations.push(...plan(ctx.targets.skillFolders, ctx.targets.instructionFiles));
   } else {
+    // Each target is checked in its own project; then the eligible additions are merged by destination
+    // across the whole request, so a file or folder that several projects share gets one addition.
+    const eligible: Operation[] = [];
     for (const project of options.projects) {
       const inProject = (purpose: Purpose) => projectTargetFilter(project, purpose, guard, report);
       const planned = plan(
         ctx.targets.projectSkillFolders.map((folder) => join(project, folder)).filter(inProject("skill")),
         ctx.targets.projectInstructionFiles.map((file) => join(project, file)).filter(inProject("instruction")),
       ).map((operation) => ({ ...operation, project }));
-      operations.push(...projectOperations(manifest.id, project, planned, ctx, guard, report, created));
+      eligible.push(...eligibleOperations(project, planned, guard, report));
     }
+    operations.push(...excludeOperations(manifest.id, uniqueOperations(eligible), ctx, guard, report, created));
   }
 
   for (const operation of operations) checkConflict(manifest.id, operation, ctx.ledger);
@@ -183,55 +187,102 @@ interface CreatedPaths {
   rels: string[];
 }
 
+/** The file or folder an operation writes: the skill folder it creates, or the file it appends to. */
+const destination = (operation: Operation): string =>
+  operation.type === "skill" ? join(operation.folder, operation.name) : operation.file;
+
 /**
- * Drops (with a warning) each operation the guard refuses: a tracked path, a file with another name, a path
- * outside the project or its repository. In a Git repository, lists in .git/info/exclude every path the
- * remaining operations write to that t3-bridge creates: now, or earlier for another plugin (an instruction
- * file several plugins share). So each created path stays excluded while any plugin that uses it is
- * enabled, and `git status` does not change. If the guard refuses the exclude file, the operations that
- * need it are dropped too. Adds the excluded paths to `created`, so that they can be verified once written.
+ * Drops (with a warning) each operation of `project` the guard refuses: a tracked path, a file with another
+ * name, a path outside the project or its repository, an ordinary target inside Git metadata.
  */
-function projectOperations(
+function eligibleOperations(project: string, planned: Operation[], guard: Guard, report: Report): Operation[] {
+  return planned.filter((operation) => {
+    const path = destination(operation);
+    const change = operation.type === "block" && pathExists(path) ? "append" : "create";
+    const reason = guard.refuse(project, path, change, purposeOf(operation));
+    if (reason !== undefined) report.warnings.push(`skipped ${path}: ${reason}`);
+    return reason === undefined;
+  });
+}
+
+/**
+ * The operations with each destination once, by file system identity (see uniqueTargets), keeping the
+ * first: so two selected projects that share a file or folder get one addition, recorded once.
+ */
+function uniqueOperations(operations: Operation[]): Operation[] {
+  const seen = new Set<string>();
+  return operations.filter((operation) => {
+    const key = identityKey(destination(operation));
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * In a Git repository, lists in its exclude file every path the operations write to that t3-bridge
+ * creates: now, or earlier for another plugin (an instruction file several plugins share). So each created
+ * path stays excluded while any plugin that uses it is enabled, and `git status` does not change. Each
+ * exclude file (by file system identity, so linked worktrees that share one count once) gets one block
+ * for the whole request, with each line once. If the guard refuses an exclude file, the operations that
+ * need it are dropped, with a warning. Returns the exclude blocks first, then the operations, and adds the
+ * excluded paths to `created`, so that they can be verified once written.
+ */
+function excludeOperations(
   id: string,
-  project: string,
-  planned: Operation[],
+  operations: Operation[],
   ctx: Context,
   guard: Guard,
   report: Report,
   created: CreatedPaths[],
 ): Operation[] {
   const createdEarlier = new Set([...ctx.ledger.createdFiles, ...ctx.ledger.createdDirs]);
-  const repo = guard.repository(project);
-  const kept: Operation[] = [];
-  const needExclude = new Set<Operation>();
-  const excluded: string[] = [];
-  const rels: string[] = [];
-  for (const operation of planned) {
-    const path = operation.type === "skill" ? join(operation.folder, operation.name) : operation.file;
-    const exists = pathExists(path);
-    const reason = guard.refuse(project, path, operation.type === "block" && exists ? "append" : "create", purposeOf(operation));
+  interface Group {
+    project: string;
+    exclude: string;
+    lines: string[];
+    rels: Map<string, string[]>;
+    needing: Operation[];
+  }
+  const groups = new Map<string, Group>();
+  for (const operation of operations) {
+    const path = destination(operation);
+    if (operation.project === undefined || (pathExists(path) && !createdEarlier.has(path))) continue;
+    const repo = guard.repository(operation.project);
+    if (repo === null) continue;
+    const key = identityKey(repo.exclude);
+    let group = groups.get(key);
+    if (group === undefined) {
+      group = { project: operation.project, exclude: repo.exclude, lines: [], rels: new Map(), needing: [] };
+      groups.set(key, group);
+    }
+    const rel = relative(repo.top, canonicalPath(path));
+    const line = `/${gitignoreEscape(rel)}${operation.type === "skill" ? "/" : ""}`;
+    if (!group.lines.includes(line)) group.lines.push(line);
+    group.rels.set(repo.top, [...(group.rels.get(repo.top) ?? []), rel.split(sep).join("/")]);
+    group.needing.push(operation);
+  }
+  const excludes: Operation[] = [];
+  const dropped = new Set<Operation>();
+  for (const group of groups.values()) {
+    const reason = guard.refuse(group.project, group.exclude, pathExists(group.exclude) ? "append" : "create", "exclude");
     if (reason !== undefined) {
-      report.warnings.push(`skipped ${path}: ${reason}`);
+      for (const operation of group.needing) dropped.add(operation);
+      const paths = group.needing.map(destination);
+      report.warnings.push(`skipped ${group.exclude}: ${reason}; so nothing that it would have to list was added: ${paths.join(", ")}`);
       continue;
     }
-    kept.push(operation);
-    if (repo !== null && (!exists || createdEarlier.has(path))) {
-      const rel = relative(repo.top, canonicalPath(path));
-      excluded.push(`/${gitignoreEscape(rel)}${operation.type === "skill" ? "/" : ""}`);
-      rels.push(rel.split(sep).join("/"));
-      needExclude.add(operation);
-    }
+    for (const [top, rels] of group.rels) created.push({ top, exclude: group.exclude, rels });
+    excludes.push({
+      type: "block",
+      file: group.exclude,
+      text: excludeBlock(id, group.lines),
+      exclusive: false,
+      purpose: "exclude",
+      project: group.project,
+    });
   }
-  if (repo === null || excluded.length === 0) return kept;
-  const reason = guard.refuse(project, repo.exclude, pathExists(repo.exclude) ? "append" : "create", "exclude");
-  if (reason !== undefined) {
-    const dropped = [...needExclude].map((operation) => (operation.type === "skill" ? join(operation.folder, operation.name) : operation.file));
-    report.warnings.push(`skipped ${repo.exclude}: ${reason}; so nothing that it would have to list was added: ${dropped.join(", ")}`);
-    return kept.filter((operation) => !needExclude.has(operation));
-  }
-  created.push({ top: repo.top, exclude: repo.exclude, rels });
-  kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false, purpose: "exclude", project });
-  return kept;
+  return [...excludes, ...operations.filter((operation) => !dropped.has(operation))];
 }
 
 /**
