@@ -19,6 +19,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import {
   readConfig,
   readLedger,
+  removeHome,
+  withLock,
   writeConfig,
   writeLedger,
   type Config,
@@ -487,7 +489,12 @@ function resolvePluginDir(arg: string, config: Config): string {
   throw new Error(`"${arg}" is neither a plugin folder nor the id of a known plugin`);
 }
 
+/** Enables a plugin; holds the lock of t3-bridge's folder throughout. */
 export function enablePlugin(arg: string, options: EnableOptions, env: Env = process.env): Report & { id: string } {
+  return withLock(env, () => enableLocked(arg, options, env));
+}
+
+function enableLocked(arg: string, options: EnableOptions, env: Env): Report & { id: string } {
   const config = readConfig(env);
   const ledger = readLedger(env);
   const manifest = loadManifest(resolvePluginDir(arg, config));
@@ -511,7 +518,27 @@ export function enablePlugin(arg: string, options: EnableOptions, env: Env = pro
   return { ...report, id: manifest.id };
 }
 
+/** Disables a plugin; holds the lock of t3-bridge's folder throughout. */
 export function disablePlugin(id: string, env: Env = process.env): Report {
+  return withLock(env, () => disableLocked(id, env));
+}
+
+/**
+ * Disables every enabled plugin (passing each report to `onDisabled`) and removes t3-bridge's own files,
+ * holding the lock throughout so that no other command adds anything meanwhile. Returns the names of
+ * entries left in t3-bridge's folder because t3-bridge did not create them.
+ */
+export function uninstallAll(onDisabled: (id: string, report: Report) => void, env: Env = process.env): string[] {
+  return withLock(env, () => {
+    const config = readConfig(env);
+    for (const [id, entry] of Object.entries(config.plugins)) {
+      if (entry.enabled) onDisabled(id, disableLocked(id, env));
+    }
+    return removeHome(env);
+  });
+}
+
+function disableLocked(id: string, env: Env): Report {
   const config = readConfig(env);
   const entry = config.plugins[id];
   if (entry === undefined || !entry.enabled) throw new Error(`plugin "${id}" is not enabled`);

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { disablePlugin, enablePlugin, type EnableOptions, type Report } from "./activation.ts";
+import { disablePlugin, enablePlugin, uninstallAll, type EnableOptions, type Report } from "./activation.ts";
 import { checkPlugin } from "./check.ts";
 import { runCommand } from "./commands.ts";
 import { newPlugin } from "./scaffold.ts";
 import { resolve } from "node:path";
-import { bridgeHome, install, readConfig, removeHome } from "./home.ts";
+import { bridgeHome, install, readConfig } from "./home.ts";
 import { ACTIVATIONS, loadManifest, type Activation } from "./manifest.ts";
 
 /** Exit codes: 0 success, 1 the operation failed, 2 the command line is wrong. */
@@ -146,14 +146,11 @@ function cmdInstall(args: string[]): number {
 
 function cmdUninstall(args: string[]): number {
   noArguments(args);
-  const config = readConfig(); // fails with a clear message when not installed
-  for (const [id, entry] of Object.entries(config.plugins)) {
-    if (!entry.enabled) continue;
-    const report = disablePlugin(id);
+  // Fails with a clear message when not installed.
+  const left = uninstallAll((id, report) => {
     process.stdout.write(`Disabled ${id}.\n`);
     printReport(report);
-  }
-  const left = removeHome();
+  });
   if (left.length > 0) {
     process.stdout.write(
       `Removed t3-bridge's configuration. Kept ${bridgeHome()} because it holds files t3-bridge did not add: ${left.join(", ")}\n`,

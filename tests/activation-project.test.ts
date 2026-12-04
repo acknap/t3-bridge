@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fixtures, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
-import { fakeHome, git, gitRepo, installedEnv } from "./helpers/plugins.ts";
+import { spawn, spawnSync } from "node:child_process";
+import { cliPath, fixtures, repoRoot, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
+import { fakeHome, git, gitRepo, installedEnv, makePlugin } from "./helpers/plugins.ts";
 
 const skilled = join(fixtures, "plugins", "skilled");
 const read = (path: string) => readFileSync(path, "utf8");
@@ -216,4 +217,53 @@ test("enable fails and changes nothing when an existing Git rule would show a cr
   assert.deepEqual(projectState(project), before, "working tree, .gitignore and exclude file unchanged");
   assert.deepEqual(snapshotObject(env.T3_BRIDGE_HOME!), stateBefore);
   assert.match(ok(runCli(["list"], { env })).stdout, /^No plugins enabled\.$/m);
+});
+
+function runCliAsync(args: string[], env: Record<string, string>): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [cliPath, ...args], { env, cwd: repoRoot });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", reject);
+    child.on("close", (status) => resolvePromise({ status, stdout, stderr }));
+  });
+}
+
+test("ten enables running at the same time against one bridge home all keep their records; uninstall removes everything", async () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const parent = tempDir("t3b-plugins-");
+  const runs = Array.from({ length: 10 }, (_, i) => {
+    const id = `p${i}`;
+    const project = gitRepo();
+    return { id, dir: makePlugin(parent, id), project, before: projectState(project) };
+  });
+
+  const results = await Promise.all(runs.map((run) => runCliAsync(["enable", run.dir, "--project", run.project], env)));
+  const list = ok(runCli(["list"], { env })).stdout;
+  results.forEach((result, i) => {
+    const run = runs[i]!;
+    assert.equal(result.status, 0, `${run.id}: ${result.stderr}`);
+    assert.match(list, new RegExp(`^${run.id}\\t`, "m"), `${run.id} is listed`);
+    assert.ok(existsSync(join(run.project, ".agents/skills", `${run.id}-skill`, "SKILL.md")));
+    assert.equal(git(run.project, "status", "--porcelain"), "");
+  });
+
+  ok(runCli(["uninstall"], { env }));
+  for (const run of runs) assert.deepEqual(projectState(run.project), run.before, `${run.id}: every skill and exclude entry removed`);
+});
+
+test("a lock left by a t3-bridge command that no longer runs does not block the next command", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const finished = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(finished.status, 0);
+  const lock = join(env.T3_BRIDGE_HOME!, "lock");
+  writeFileSync(lock, `${finished.pid}\n`);
+
+  ok(runCli(["enable", skilled, "--activation", "auto"], { env }));
+  assert.equal(existsSync(lock), false, "the lock is released after the command");
+  ok(runCli(["disable", "skilled"], { env }));
 });

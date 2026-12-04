@@ -1,4 +1,17 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Activation } from "./manifest.ts";
@@ -68,6 +81,11 @@ export function ledgerPath(env: Env = process.env): string {
   return join(bridgeHome(env), "ledger.json");
 }
 
+/** Held by the one t3-bridge command that changes config.json, ledger.json and the files they record. */
+export function lockPath(env: Env = process.env): string {
+  return join(bridgeHome(env), "lock");
+}
+
 export function isInstalled(env: Env = process.env): boolean {
   return existsSync(configPath(env));
 }
@@ -93,13 +111,118 @@ export function removeHome(env: Env = process.env): string[] {
   const home = bridgeHome(env);
   if (!existsSync(home)) return [];
   for (const name of readdirSync(home)) {
-    if (name === "config.json" || name === "ledger.json" || /^(config|ledger)\.json\.\d+\.tmp$/.test(name)) {
-      unlinkSync(join(home, name));
+    if (name === "config.json" || name === "ledger.json" || name === "lock" || /^(config|ledger)\.json\.\d+\.tmp$/.test(name)) {
+      unlinkFile(join(home, name));
     }
   }
   const left = readdirSync(home).sort();
-  if (left.length === 0) rmdirSync(home);
-  return left;
+  if (left.length > 0) return left;
+  try {
+    rmdirSync(home);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw error;
+    return readdirSync(home).sort();
+  }
+  return [];
+}
+
+function unlinkFile(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+/** How long a command waits for another t3-bridge command to release the lock. */
+const LOCK_WAIT_MS = 60_000;
+/** A lock file without a process id older than this was left by a command that stopped while taking it. */
+const LOCK_EMPTY_STALE_MS = 10_000;
+
+/**
+ * Runs `fn` while holding the lock of t3-bridge's folder, so that commands that change config.json,
+ * ledger.json and the files they record run one after another. Waits while another live command holds
+ * it; a lock left by a command that no longer runs is taken over.
+ */
+export function withLock<T>(env: Env, fn: () => T): T {
+  if (!isInstalled(env)) throw new NotInstalledError(bridgeHome(env));
+  const path = lockPath(env);
+  acquireLock(path, env);
+  try {
+    return fn();
+  } finally {
+    releaseLock(path);
+  }
+}
+
+function acquireLock(path: string, env: Env): void {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const fd = openSync(path, "wx");
+      try {
+        writeSync(fd, `${process.pid}\n`);
+      } finally {
+        closeSync(fd);
+      }
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") throw new NotInstalledError(bridgeHome(env));
+      if (code !== "EEXIST") throw error;
+    }
+    const holder = lockHolder(path);
+    if (holder === "stale") {
+      unlinkFile(path);
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `another t3-bridge command${holder === undefined ? "" : ` (process ${holder})`} is changing ${bridgeHome(env)}; ` +
+          `try again when it has finished, or remove ${path} if no t3-bridge command is running`,
+      );
+    }
+    sleep(Math.min(10 + attempt * 5, 100) + Math.floor(Math.random() * 10));
+  }
+}
+
+/** The process id holding the lock, "stale" if that process no longer runs, or undefined if unknown yet. */
+function lockHolder(path: string): number | "stale" | undefined {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return undefined; // released meanwhile; the next attempt takes it
+  }
+  const pid = Number.parseInt(text, 10);
+  if (Number.isInteger(pid) && pid > 0) return processRuns(pid) ? pid : "stale";
+  try {
+    return Date.now() - statSync(path).mtimeMs > LOCK_EMPTY_STALE_MS ? "stale" : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function processRuns(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function releaseLock(path: string): void {
+  try {
+    if (Number.parseInt(readFileSync(path, "utf8"), 10) !== process.pid) return;
+  } catch {
+    return;
+  }
+  unlinkFile(path);
+}
+
+function sleep(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 export function readConfig(env: Env = process.env): Config {
