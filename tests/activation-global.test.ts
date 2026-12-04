@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { cliPath, fixtures, repoRoot, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
@@ -340,4 +340,109 @@ test("project scope is gone (spec v8): enable --project is an unknown option and
   }
   assert.deepEqual({ home: snapshotObject(home), project: snapshotObject(project), state: snapshotObject(env.T3_BRIDGE_HOME!) }, before);
   assert.doesNotMatch(ok(runCli(["--help"])).stdout, /--project/);
+});
+
+/** Names that an ordinary object resolves through its prototype; they must work like any other name. */
+const PROTOTYPE_NAMES = ["__proto__", "constructor", "toString"];
+
+test("skill files named __proto__, constructor and toString are fingerprinted and removed on disable", () => {
+  const parent = tempDir("t3b-plugins-");
+  const plugin = join(parent, "skilled");
+  cpSync(skilled, plugin, { recursive: true });
+  for (const name of PROTOTYPE_NAMES) {
+    writeFileSync(join(plugin, "skills/skilled-entry", name), `top-level file ${name}\n`);
+    writeFileSync(join(plugin, "skills/skilled-entry/references", name), `nested file ${name}\n`);
+    mkdirSync(join(plugin, "skills/skilled-extra", name));
+    writeFileSync(join(plugin, "skills/skilled-extra", name, "SKILL.md"), `in folder ${name}\n`);
+  }
+  for (const activation of ["auto", "always"]) {
+    const home = fakeHome();
+    const before = snapshotObject(home);
+    const env = installedEnv(home);
+    ok(runCli(["enable", plugin, "--activation", activation], { env }));
+    for (const name of PROTOTYPE_NAMES) assert.ok(existsSync(join(home, ".agents/skills/skilled-entry", name)), name);
+    const ledger = JSON.parse(read(join(env.T3_BRIDGE_HOME!, "ledger.json")));
+    for (const entry of ledger.entries.filter((e: { kind: string }) => e.kind === "skill")) {
+      for (const file of entry.files) assert.ok(Object.hasOwn(entry.sha256, file), `${activation}: ${file} has a recorded fingerprint`);
+    }
+
+    // Another plugin's enable and disable read and rewrite the ledger that holds these fingerprints.
+    ok(runCli(["enable", makePlugin(tempDir("t3b-plugins-"), "other"), "--activation", "auto"], { env }));
+    ok(runCli(["disable", "other"], { env }));
+
+    const result = ok(runCli(["disable", "skilled"], { env }));
+    assert.equal(result.stderr, "", `${activation}: no warnings`);
+    assert.deepEqual(snapshotObject(home), before, `${activation}: HOME restored byte for byte`);
+  }
+});
+
+test("a skill file named __proto__, constructor or toString that the user changed is still kept and named", () => {
+  const parent = tempDir("t3b-plugins-");
+  const plugin = join(parent, "skilled");
+  cpSync(skilled, plugin, { recursive: true });
+  for (const name of PROTOTYPE_NAMES) writeFileSync(join(plugin, "skills/skilled-extra", name), `file ${name}\n`);
+  const home = fakeHome();
+  const env = installedEnv(home);
+  ok(runCli(["enable", plugin, "--activation", "auto"], { env }));
+  for (const name of PROTOTYPE_NAMES) appendFileSync(join(home, ".agents/skills/skilled-extra", name), "my own line\n");
+
+  const result = ok(runCli(["disable", "skilled"], { env }));
+  for (const name of PROTOTYPE_NAMES) {
+    const path = join(home, ".agents/skills/skilled-extra", name);
+    assert.equal(read(path), `file ${name}\nmy own line\n`);
+    assert.ok(result.stderr.includes(`kept ${path}: it was changed after t3-bridge added it`), result.stderr);
+    assert.equal(existsSync(join(home, ".claude/skills/skilled-extra", name)), false, `unchanged copy of ${name} removed`);
+  }
+});
+
+test("skill names constructor and toString install and remove like any other; __proto__ is not a valid skill name", () => {
+  const parent = tempDir("t3b-plugins-");
+  const dir = join(parent, "protonames");
+  for (const name of ["constructor", "toString"]) {
+    mkdirSync(join(dir, "skills", name), { recursive: true });
+    writeFileSync(join(dir, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: Skill ${name}.\n---\n`);
+  }
+  const manifest = { apiVersion: 1, id: "protonames", version: "1.0.0", description: "Prototype names.", skills: "skills", activation: "always", entrySkill: "constructor" };
+  writeFileSync(join(dir, "plugin.json"), JSON.stringify(manifest));
+  const home = fakeHome();
+  const before = snapshotObject(home);
+  const env = installedEnv(home);
+  ok(runCli(["enable", dir], { env }));
+  for (const name of ["constructor", "toString"]) {
+    for (const folder of [".agents/skills", ".claude/skills"]) assert.ok(existsSync(join(home, folder, name, "SKILL.md")), `${folder}/${name}`);
+  }
+  assert.match(read(join(home, ".claude/CLAUDE.md")), /load the skill `constructor`/);
+  const result = ok(runCli(["disable", "protonames"], { env }));
+  assert.equal(result.stderr, "");
+  assert.deepEqual(snapshotObject(home), before);
+
+  mkdirSync(join(dir, "skills", "__proto__"));
+  writeFileSync(join(dir, "skills", "__proto__", "SKILL.md"), "---\nname: __proto__\n---\n");
+  const refused = runCli(["enable", dir], { env });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /skill name "__proto__" must match/);
+  assert.deepEqual(snapshotObject(home), before);
+});
+
+test("a plugin id that names a prototype property (constructor) is looked up like any other id", () => {
+  const home = fakeHome();
+  const before = snapshotObject(home);
+  const env = installedEnv(home);
+  const cwd = tempDir("t3b-cwd-");
+  const unknown = runCli(["enable", "constructor"], { env, cwd });
+  assert.equal(unknown.status, 1, unknown.stderr);
+  assert.match(unknown.stderr, /"constructor" is neither a plugin folder nor the id of a known plugin/);
+  const notEnabled = runCli(["disable", "constructor"], { env, cwd });
+  assert.equal(notEnabled.status, 1);
+  assert.match(notEnabled.stderr, /plugin "constructor" is not enabled/);
+
+  const parent = tempDir("t3b-plugins-");
+  const dir = makePlugin(parent, "constructor");
+  ok(runCli(["enable", dir, "--activation", "auto"], { env, cwd }));
+  assert.match(ok(runCli(["list"], { env })).stdout, /^constructor\t1\.0\.0\tactivation: auto\tglobal\t/m);
+  ok(runCli(["disable", "constructor"], { env, cwd }));
+  ok(runCli(["enable", "constructor"], { env, cwd }));
+  assert.match(ok(runCli(["list"], { env })).stdout, /^constructor\t1\.0\.0\tactivation: auto\t/m, "the stored activation override is reused");
+  ok(runCli(["disable", "constructor"], { env, cwd }));
+  assert.deepEqual(snapshotObject(home), before);
 });

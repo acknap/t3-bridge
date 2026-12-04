@@ -40,15 +40,15 @@ export class UsageError extends Error {}
 
 type Handler = (args: string[]) => Promise<number> | number;
 
-const handlers: Record<string, Handler> = {
-  install: cmdInstall,
-  uninstall: cmdUninstall,
-  list: cmdList,
-  enable: cmdEnable,
-  disable: cmdDisable,
-  call: cmdCall,
-  plugin: cmdPlugin,
-};
+const handlers = new Map<string, Handler>([
+  ["install", cmdInstall],
+  ["uninstall", cmdUninstall],
+  ["list", cmdList],
+  ["enable", cmdEnable],
+  ["disable", cmdDisable],
+  ["call", cmdCall],
+  ["plugin", cmdPlugin],
+]);
 
 async function cmdPlugin(args: string[]): Promise<number> {
   const [sub, ...rest] = args;
@@ -206,7 +206,7 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(`${await packageVersion()}\n`);
     return EXIT_OK;
   }
-  const handler = handlers[command];
+  const handler = handlers.get(command);
   if (handler === undefined) {
     process.stderr.write(`t3-bridge: unknown command: ${command}\nRun "t3-bridge --help" for usage.\n`);
     return EXIT_USAGE;

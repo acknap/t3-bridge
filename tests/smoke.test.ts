@@ -15,3 +15,11 @@ test("an unknown command exits 2 with a usage message", () => {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /unknown command: no-such-command/);
 });
+
+test("a command name that an ordinary object resolves through its prototype is an unknown command", () => {
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    const result = runCli([name]);
+    assert.equal(result.status, 2, `${name}: ${result.stderr}`);
+    assert.match(result.stderr, new RegExp(`unknown command: ${name}\\n`), name);
+  }
+});

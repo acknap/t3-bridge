@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { emptyRecord, own } from "./records.ts";
 
 export const API_VERSION = 1;
 export const ACTIVATIONS = ["always", "auto", "manual"] as const;
@@ -175,7 +176,7 @@ export function validateManifest(dir: string): { manifest?: Manifest; problems: 
   }
 
   // commands
-  const commands: Record<string, CommandDeclaration> = {};
+  const commands = emptyRecord<CommandDeclaration>();
   if ("commands" in raw) {
     if (!isObject(raw.commands)) problem("commands: must be an object of named commands");
     else {
@@ -197,7 +198,7 @@ export function validateManifest(dir: string): { manifest?: Manifest; problems: 
   }
 
   // hooks
-  const hooks: Record<string, string> = {};
+  const hooks = emptyRecord<string>();
   const schedule: ScheduleDeclaration[] = [];
   if ("hooks" in raw) {
     if (!isObject(raw.hooks)) problem("hooks: must be an object of moments or events and executables");
@@ -216,7 +217,7 @@ export function validateManifest(dir: string): { manifest?: Manifest; problems: 
   }
 
   // config
-  const config: Record<string, ConfigOption> = {};
+  const config = emptyRecord<ConfigOption>();
   if ("config" in raw) {
     if (!isObject(raw.config)) problem("config: must be an object of named options");
     else {
@@ -253,9 +254,9 @@ export function effectiveConfig(
   manifest: Manifest,
   values: Record<string, unknown> = {},
 ): Record<string, string | number | boolean | null> {
-  const out: Record<string, string | number | boolean | null> = {};
+  const out = emptyRecord<string | number | boolean | null>();
   for (const [key, option] of Object.entries(manifest.config)) {
-    const value = values[key];
+    const value = own(values, key);
     if (typeof value === option.type) out[key] = value as string | number | boolean;
     else out[key] = option.default ?? null;
   }

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridgeHome, homeDir, type Env } from "./home.ts";
+import { emptyRecord, own } from "./records.ts";
 
 /**
  * Where enabling a plugin puts its skills and instruction blocks. The lists are configuration data:
@@ -26,7 +27,7 @@ export function loadTargets(env: Env = process.env): Targets {
   const overridePath = join(bridgeHome(env), "targets.json");
   const overrides = existsSync(overridePath) ? readTargetsFile(overridePath, false) : {};
   const merged = { ...defaults, ...overrides } as Record<Key, string[]>;
-  const source = (key: Key) => (key in overrides ? overridePath : DEFAULT_TARGETS_PATH);
+  const source = (key: Key) => (Object.hasOwn(overrides, key) ? overridePath : DEFAULT_TARGETS_PATH);
 
   const absolute = (key: Key) =>
     merged[key].map((entry) => {
@@ -58,7 +59,7 @@ function readTargetsFile(path: string, complete: boolean): Partial<Record<Key, s
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new TargetsError(`${path}: must contain a JSON object`);
   }
-  const out: Partial<Record<Key, string[]>> = {};
+  const out: Partial<Record<Key, string[]>> = emptyRecord<string[]>();
   for (const [key, value] of Object.entries(raw)) {
     if (!(KEYS as readonly string[]).includes(key)) throw new TargetsError(`${path}: ${key}: unknown key`);
     if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
@@ -67,7 +68,7 @@ function readTargetsFile(path: string, complete: boolean): Partial<Record<Key, s
     out[key as Key] = value;
   }
   if (complete) {
-    for (const key of KEYS) if (!(key in out)) throw new TargetsError(`${path}: ${key}: required key is missing`);
+    for (const key of KEYS) if (!Object.hasOwn(out, key)) throw new TargetsError(`${path}: ${key}: required key is missing`);
   }
   return out;
 }
@@ -78,7 +79,7 @@ function readTargetsFile(path: string, complete: boolean): Partial<Record<Key, s
  */
 export function expandPath(value: string, env: Env = process.env): string {
   const substituted = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_match, name: string, fallback?: string) => {
-    const current = env[name];
+    const current = own(env, name);
     if (current !== undefined && current !== "") return current;
     if (fallback !== undefined) return fallback;
     throw new Error(`${JSON.stringify(value)}: variable ${name} is not set`);

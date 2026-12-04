@@ -31,6 +31,7 @@ import {
 } from "./home.ts";
 import { ID_PATTERN, loadManifest, type Activation, type Manifest } from "./manifest.ts";
 import { canonicalPath, pathExists } from "./paths.ts";
+import { emptyRecord, own } from "./records.ts";
 import { loadTargets, type Targets } from "./targets.ts";
 
 export interface ApplyOptions {
@@ -142,7 +143,7 @@ function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
 function copySkill(id: string, source: string, folder: string, added: Ledger): LedgerEntry {
   ensureDir(folder, added);
   const dest = join(folder, basename(source));
-  const sha256: Record<string, string> = {};
+  const sha256 = emptyRecord<string>();
   const entry: Extract<LedgerEntry, { kind: "skill" }> = { plugin: id, kind: "skill", path: dest, files: [], dirs: [], sha256 };
   const walk = (from: string, rel: string) => {
     mkdirSync(join(dest, rel));
@@ -217,7 +218,7 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Rep
   for (const file of entry.files) {
     const path = join(entry.path, file);
     if (!pathExists(path)) continue;
-    const recorded = entry.sha256?.[file];
+    const recorded = own(entry.sha256, file);
     if (recorded !== undefined && (!lstatSync(path).isFile() || fileHash(path) !== recorded)) {
       report.warnings.push(`kept ${path}: it was changed after t3-bridge added it`);
       continue;
@@ -318,7 +319,7 @@ export interface EnableOptions {
 function resolvePluginDir(arg: string, config: Config): string {
   const asPath = resolve(arg);
   if (existsSync(join(asPath, "plugin.json"))) return asPath;
-  const known = config.plugins[arg];
+  const known = own(config.plugins, arg);
   if (ID_PATTERN.test(arg) && known !== undefined) return known.dir;
   if (existsSync(asPath)) return asPath; // loadManifest names the problem
   throw new Error(`"${arg}" is neither a plugin folder nor the id of a known plugin`);
@@ -333,7 +334,7 @@ function enableLocked(arg: string, options: EnableOptions, env: Env): Report & {
   const config = readConfig(env);
   const ledger = readLedger(env);
   const manifest = loadManifest(resolvePluginDir(arg, config));
-  const previous = config.plugins[manifest.id];
+  const previous = own(config.plugins, manifest.id);
   if (previous?.enabled) {
     throw new Error(`plugin "${manifest.id}" is already enabled (from ${previous.dir}); disable it first`);
   }
@@ -375,7 +376,7 @@ export function uninstallAll(onDisabled: (id: string, report: Report) => void, e
 
 function disableLocked(id: string, env: Env): Report {
   const config = readConfig(env);
-  const entry = config.plugins[id];
+  const entry = own(config.plugins, id);
   if (entry === undefined || !entry.enabled) throw new Error(`plugin "${id}" is not enabled`);
   const ledger = readLedger(env);
   const report = removePlugin(id, ledger);

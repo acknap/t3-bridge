@@ -18,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Activation } from "./manifest.ts";
+import { toRecord } from "./records.ts";
 
 export type Env = Record<string, string | undefined>;
 
@@ -345,7 +346,8 @@ export function readConfig(env: Env = process.env): Config {
   if (typeof config !== "object" || config === null || typeof config.plugins !== "object" || config.plugins === null) {
     throw new Error(`${configPath(env)}: expected an object with "plugins"`);
   }
-  return config;
+  // Keyed by plugin ids, which may name a prototype property such as "constructor".
+  return { ...config, plugins: toRecord(config.plugins) };
 }
 
 export function writeConfig(config: Config, env: Env = process.env): void {

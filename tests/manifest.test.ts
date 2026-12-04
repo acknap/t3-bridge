@@ -113,3 +113,26 @@ test("entrySkill must name a skill of the plugin", () => {
 test("all problems are reported at once", () => {
   assertManifestError(tempPlugin({ id: undefined, version: undefined }), /\bid: required field is missing.*version: required field is missing/s);
 });
+
+test("commands, hooks and config options keep prototype names as their own keys; __proto__ is not a command or event name", () => {
+  const root = tempDir("t3b-manifest-");
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "x.mjs"), "");
+  const write = (body: string) =>
+    writeFileSync(join(root, "plugin.json"), `{ "apiVersion": 1, "id": "temp", "version": "0.1.0", "description": "Temporary.", ${body} }`);
+  write(`"commands": { "constructor": { "run": "bin/x.mjs", "description": "c" }, "toString": { "run": "bin/x.mjs", "description": "t" } },
+         "hooks": { "constructor": "bin/x.mjs", "toString": "bin/x.mjs" },
+         "config": { "__proto__": { "type": "string", "description": "p" }, "constructor": { "type": "number", "description": "c" },
+                     "toString": { "type": "boolean", "description": "t" } }`);
+  const manifest = loadManifest(root);
+  assert.deepEqual(Object.keys(manifest.commands), ["constructor", "toString"]);
+  assert.deepEqual(Object.keys(manifest.hooks), ["constructor", "toString"]);
+  assert.deepEqual(Object.keys(manifest.config), ["__proto__", "constructor", "toString"]);
+  assert.equal(manifest.config["__proto__"]?.type, "string");
+  assert.equal(Object.hasOwn(manifest.commands, "hasOwnProperty"), false);
+  assert.equal(manifest.commands["hasOwnProperty"], undefined);
+  assert.equal(manifest.hooks["valueOf"], undefined);
+
+  write(`"commands": { "__proto__": { "run": "bin/x.mjs", "description": "p" } }, "hooks": { "__proto__": "bin/x.mjs" }`);
+  assertManifestError(root, /commands\.__proto__: command name must match .*hooks\.__proto__: event name must match/);
+});

@@ -156,3 +156,43 @@ test("call takes a negative number as its JSON input, with or without --, and st
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /Unknown option '--verbose'/);
 });
+
+test("commands and config options named constructor, toString and __proto__ work like any other name", () => {
+  const env = installedEnv(fakeHome());
+  const dir = join(tempDir("t3b-plugins-"), "proto");
+  mkdirSync(join(dir, "bin"), { recursive: true });
+  writeFileSync(join(dir, "bin", "echo.mjs"), readFileSync(binPath("echo.mjs")));
+  chmodSync(join(dir, "bin", "echo.mjs"), 0o755);
+  // Written as text: a JavaScript object literal would turn a "__proto__" key into a prototype.
+  writeFileSync(
+    join(dir, "plugin.json"),
+    `{ "apiVersion": 1, "id": "proto", "version": "1.0.0", "description": "Prototype names.",
+       "commands": { "constructor": { "run": "bin/echo.mjs", "description": "c" }, "toString": { "run": "bin/echo.mjs", "description": "t" } },
+       "config": { "__proto__": { "type": "string", "description": "p", "default": "P" },
+                   "constructor": { "type": "number", "description": "c" },
+                   "toString": { "type": "boolean", "description": "t", "default": true } } }`,
+  );
+  const notFound = runCli(["call", "constructor"], { env });
+  assert.equal(notFound.status, 1);
+  assert.match(notFound.stderr, /command "constructor" not found in any enabled plugin/);
+
+  ok(runCli(["enable", dir], { env }));
+  for (const name of ["constructor", "toString"]) {
+    const request = JSON.parse(ok(runCli(["call", name, "1"], { env })).stdout).request;
+    assert.equal(request.name, name);
+    assert.equal(request.input, 1);
+    assert.equal(JSON.stringify(request.plugin.config), '{"__proto__":"P","constructor":null,"toString":true}', name);
+  }
+  const hasOwnProperty = runCli(["call", "hasOwnProperty"], { env });
+  assert.equal(hasOwnProperty.status, 1);
+  assert.match(hasOwnProperty.stderr, /command "hasOwnProperty" not found in any enabled plugin/);
+
+  // Values the user set in config.json, under the same names, reach the plugin.
+  const configPath = join(env.T3_BRIDGE_HOME!, "config.json");
+  const text = readFileSync(configPath, "utf8");
+  const withValues = text.replace('"applied": "auto"', '"applied": "auto",\n      "config": { "__proto__": "U", "constructor": 5, "toString": false }');
+  assert.notEqual(withValues, text);
+  writeFileSync(configPath, withValues);
+  const request = JSON.parse(ok(runCli(["call", "toString"], { env })).stdout).request;
+  assert.equal(JSON.stringify(request.plugin.config), '{"__proto__":"U","constructor":5,"toString":false}');
+});

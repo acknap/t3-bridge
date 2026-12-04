@@ -65,3 +65,10 @@ test("invalid targets are rejected with the file and key named", () => {
   write({ projectInstructionFiles: ["AGENTS.md"] });
   assert.throws(() => loadTargets(env), /targets\.json: projectInstructionFiles: unknown key/);
 });
+
+test("expandPath reads only variables the environment holds, also for prototype names", () => {
+  const env = { HOME: "/h" };
+  assert.throws(() => expandPath("${constructor}/x", env), /variable constructor is not set/);
+  assert.equal(expandPath("${toString:-/d}/x", env), "/d/x");
+  assert.equal(expandPath("${constructor}/x", { HOME: "/h", constructor: "/c" }), "/c/x");
+});

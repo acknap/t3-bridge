@@ -1,6 +1,7 @@
 import { readConfig, type Env, type PluginEntry } from "./home.ts";
 import { effectiveConfig, loadManifest, ManifestError, type Manifest } from "./manifest.ts";
 import { callExecutable, timeoutFromEnv, type Request } from "./protocol.ts";
+import { own } from "./records.ts";
 
 export interface RunOptions {
   env?: Env;
@@ -45,7 +46,7 @@ export async function runCommand(name: string, input: unknown, options: RunOptio
     input,
   };
   const callOptions = options.onStderr === undefined ? { timeoutMs, env } : { timeoutMs, env, onStderr: options.onStderr };
-  const response = await callExecutable(manifest.commands[name]!.run, request, callOptions);
+  const response = await callExecutable(own(manifest.commands, name)!.run, request, callOptions);
   if (!response.ok) throw new Error(`plugin "${manifest.id}": command "${name}" failed: ${response.error.message}`);
   return response.output;
 }
