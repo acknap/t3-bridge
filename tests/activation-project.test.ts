@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtures, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
 import { fakeHome, git, gitRepo, installedEnv } from "./helpers/plugins.ts";
@@ -143,4 +143,22 @@ test("a project subfolder with gitignore special characters stays clean in git s
   assert.equal(git(repo, "status", "--porcelain"), "");
   ok(runCli(["disable", "skilled"], { env }));
   assert.deepEqual(projectState(repo), before);
+});
+
+test("disable keeps a skill file the user changed, names it, and removes the unchanged copies", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo();
+  ok(runCli(["enable", skilled, "--project", project], { env }));
+  const edited = join(realpathSync(project), ".agents/skills/skilled-entry/SKILL.md");
+  appendFileSync(edited, "my own line\n");
+  const editedBytes = readFileSync(edited);
+
+  const result = ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(edited), editedBytes, "the edited file survives byte for byte");
+  assert.ok((result.stdout + result.stderr).includes(edited), `${result.stdout}\n${result.stderr}`);
+  assert.equal(existsSync(join(project, ".agents/skills/skilled-entry/references")), false);
+  assert.equal(existsSync(join(project, ".agents/skills/skilled-extra")), false);
+  assert.equal(existsSync(join(project, ".claude/skills")), false);
+  assert.equal(existsSync(join(project, "AGENTS.md")), false);
 });

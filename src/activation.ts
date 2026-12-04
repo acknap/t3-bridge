@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   readConfig,
@@ -222,7 +223,8 @@ function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
 function copySkill(id: string, source: string, folder: string, added: Ledger): LedgerEntry {
   ensureDir(folder, added);
   const dest = join(folder, basename(source));
-  const entry: LedgerEntry = { plugin: id, kind: "skill", path: dest, files: [], dirs: [] };
+  const sha256: Record<string, string> = {};
+  const entry: LedgerEntry = { plugin: id, kind: "skill", path: dest, files: [], dirs: [], sha256 };
   const walk = (from: string, rel: string) => {
     mkdirSync(join(dest, rel));
     entry.dirs.push(rel);
@@ -233,6 +235,7 @@ function copySkill(id: string, source: string, folder: string, added: Ledger): L
       else {
         copyFileSync(itemPath, join(dest, itemRel), constants.COPYFILE_EXCL);
         entry.files.push(itemRel);
+        sha256[itemRel] = fileHash(join(dest, itemRel));
       }
     }
   };
@@ -283,19 +286,26 @@ function undo(entries: LedgerEntry[], ledger: Ledger, report: Report): void {
 
 function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report): void {
   for (const file of entry.files) {
-    try {
-      unlinkSync(join(entry.path, file));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const path = join(entry.path, file);
+    if (!pathExists(path)) continue;
+    const recorded = entry.sha256?.[file];
+    if (recorded !== undefined && (!lstatSync(path).isFile() || fileHash(path) !== recorded)) {
+      report.warnings.push(`kept ${path}: it was changed after t3-bridge added it`);
+      continue;
     }
+    unlinkSync(path);
   }
   const dirs = [...entry.dirs].sort((a, b) => b.split(sep).length - a.split(sep).length || b.length - a.length);
+  let removed = true;
   for (const dir of dirs) {
-    if (!removeEmptyDir(join(entry.path, dir)) && dir === "") {
-      report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add`);
-    }
+    if (!removeEmptyDir(join(entry.path, dir)) && dir === "") removed = false;
   }
-  report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
+  if (removed) report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
+  else report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add or that changed since`);
+}
+
+function fileHash(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
 function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Report): void {
