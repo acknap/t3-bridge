@@ -111,3 +111,30 @@ test("uninstall removes exactly the folders install created for T3_BRIDGE_HOME, 
     }
   }
 });
+
+test("install refuses a T3_BRIDGE_HOME that already holds t3-bridge state it did not create, and changes nothing", () => {
+  const home = tempDir("t3b-home-");
+  for (const name of ["ledger.json", "lock", "ledger.json.123.tmp", "config.json.45.tmp"]) {
+    const t = tempDir("t3b-state-");
+    const bridgeHome = join(t, "bridge");
+    mkdirSync(bridgeHome);
+    writeFileSync(join(bridgeHome, name), '{"records":["before install"]}');
+    const env = cleanEnv({ HOME: home, T3_BRIDGE_HOME: bridgeHome });
+    const before = snapshotObject(t);
+
+    const install = runCli(["install"], { env });
+    assert.equal(install.status, 1, `${name}: ${install.stdout}${install.stderr}`);
+    assert.match(install.stderr, new RegExp(`${name.replace(/[.]/g, "\\.")}.*(existed|already).*before`), name);
+    assert.deepEqual(snapshotObject(t), before, `${name}: the folder and its file are unchanged`);
+    const uninstall = runCli(["uninstall"], { env });
+    assert.equal(uninstall.status, 1, name);
+    assert.match(uninstall.stderr, /not installed/, name);
+    assert.deepEqual(snapshotObject(t), before, `${name}: uninstall changes nothing either`);
+  }
+
+  const fresh = join(tempDir("t3b-state-"), "bridge");
+  const env = cleanEnv({ HOME: home, T3_BRIDGE_HOME: fresh });
+  assert.equal(runCli(["install"], { env }).status, 0);
+  assert.equal(runCli(["uninstall"], { env }).status, 0);
+  assert.equal(existsSync(fresh), false, "a newly created bridge home is still removed");
+});

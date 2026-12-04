@@ -99,10 +99,29 @@ export function emptyLedger(): Ledger {
   return { entries: [], createdDirs: [], createdFiles: [] };
 }
 
-/** Creates t3-bridge's folder, config.json and ledger.json. Returns false if it was already installed. */
+/**
+ * The names of the files t3-bridge keeps in its folder: the only files `uninstall` removes there. `install`
+ * refuses a folder that already holds one of them, so every such file was created by t3-bridge.
+ */
+export function isStateFile(name: string): boolean {
+  return name === "config.json" || name === "ledger.json" || name === "lock" || /^(config|ledger)\.json\.\d+\.tmp$/.test(name);
+}
+
+/**
+ * Creates t3-bridge's folder, config.json and ledger.json. Returns false if it was already installed.
+ * Fails, changing nothing, if the folder already holds a file with the name of t3-bridge's state (see
+ * isStateFile), because `uninstall` would then remove a file that `install` did not create.
+ */
 export function install(env: Env = process.env): boolean {
   if (isInstalled(env)) return false;
   const home = bridgeHome(env);
+  const existing = existsSync(home) ? readdirSync(home).filter(isStateFile).sort() : [];
+  if (existing.length > 0) {
+    throw new Error(
+      `cannot install: ${home} already holds ${existing.join(", ")}, which existed before install and which ` +
+        `uninstall would remove; move ${existing.length === 1 ? "it" : "them"} out of ${home} and run install again`,
+    );
+  }
   const first = mkdirSync(home, { recursive: true });
   const homeDirs: string[] = [];
   if (first !== undefined) {
@@ -111,7 +130,7 @@ export function install(env: Env = process.env): boolean {
       if (dir === first || dirname(dir) === dir) break;
     }
   }
-  if (!existsSync(ledgerPath(env))) writeJsonAtomic(ledgerPath(env), { ...emptyLedger(), homeDirs } satisfies Ledger);
+  writeJsonAtomic(ledgerPath(env), { ...emptyLedger(), homeDirs } satisfies Ledger);
   writeJsonAtomic(configPath(env), { plugins: {} } satisfies Config);
   return true;
 }
@@ -138,9 +157,7 @@ export function removeHome(env: Env = process.env): HomeRemoval {
     homeDirs = undefined; // unreadable ledger: treat the folder as created by install, as before homeDirs existed
   }
   for (const name of readdirSync(home)) {
-    if (name === "config.json" || name === "ledger.json" || name === "lock" || /^(config|ledger)\.json\.\d+\.tmp$/.test(name)) {
-      unlinkFile(join(home, name));
-    }
+    if (isStateFile(name)) unlinkFile(join(home, name));
   }
   const left = readdirSync(home).sort();
   if (left.length > 0) return { left, existedBefore: false };
