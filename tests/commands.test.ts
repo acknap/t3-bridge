@@ -147,3 +147,11 @@ test("callExecutable: an executable that cannot start is a CallError naming the 
   chmodSync(path, 0o755);
   assert.deepEqual(await callExecutable(path, request, { timeoutMs: 5_000 }), { ok: true });
 });
+
+test("a project-scoped plugin's commands work in a subfolder whose name starts with two dots", () => {
+  const env = installedEnv(fakeHome());
+  const project = tempDir("t3b-project-");
+  mkdirSync(join(project, "..sub"));
+  ok(runCli(["enable", cmds, "--project", project], { env }));
+  assert.equal(ok(runCli(["call", "cmds.text"], { env, cwd: join(project, "..sub") })).stdout, "hello from sh\n");
+});

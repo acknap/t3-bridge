@@ -1,8 +1,7 @@
 import { readConfig, type Env, type PluginEntry } from "./home.ts";
 import { canonicalPath } from "./activation.ts";
-import { effectiveConfig, loadManifest, ManifestError, type Manifest } from "./manifest.ts";
+import { effectiveConfig, isInside, loadManifest, ManifestError, type Manifest } from "./manifest.ts";
 import { callExecutable, timeoutFromEnv, type Request } from "./protocol.ts";
-import { relative, isAbsolute } from "node:path";
 
 export interface RunOptions {
   env?: Env;
@@ -15,10 +14,7 @@ export interface RunOptions {
 export function inScope(entry: PluginEntry, cwd: string): boolean {
   if (entry.projects === undefined) return true;
   const here = canonicalPath(cwd);
-  return entry.projects.some((project) => {
-    const rel = relative(project, here);
-    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-  });
+  return entry.projects.some((project) => isInside(project, here));
 }
 
 /** Runs command `name` of the enabled plugin that declares it and returns the command's output. */

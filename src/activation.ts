@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   readConfig,
   readLedger,
@@ -29,7 +29,7 @@ import {
   type LedgerEntry,
   type PluginEntry,
 } from "./home.ts";
-import { ID_PATTERN, loadManifest, type Activation, type Manifest } from "./manifest.ts";
+import { ID_PATTERN, isInside, loadManifest, type Activation, type Manifest } from "./manifest.ts";
 import { loadTargets, type Targets } from "./targets.ts";
 
 export interface ApplyOptions {
@@ -160,8 +160,9 @@ function projectOperations(
   const rels: string[] = [];
   for (const operation of planned) {
     const path = operation.type === "skill" ? join(operation.folder, operation.name) : operation.file;
-    const rel = relative(repo.top, canonicalPath(path));
-    const inRepo = rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+    const canonical = canonicalPath(path);
+    const rel = relative(repo.top, canonical);
+    const inRepo = canonical !== repo.top && isInside(repo.top, canonical);
     if (inRepo && isTracked(repo.top, rel, env)) {
       report.warnings.push(trackedWarning(path));
       continue;
@@ -257,8 +258,9 @@ function gitTracking(env: Env): Tracking {
     const tracked = new Set<string>();
     if (repo === undefined) return tracked;
     for (const path of paths) {
-      const rel = relative(repo.top, canonicalPath(path));
-      if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue;
+      const canonical = canonicalPath(path);
+      if (canonical === repo.top || !isInside(repo.top, canonical)) continue;
+      const rel = relative(repo.top, canonical);
       if (isTracked(repo.top, rel, env)) tracked.add(path);
     }
     return tracked;

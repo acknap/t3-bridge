@@ -267,3 +267,22 @@ test("a lock left by a t3-bridge command that no longer runs does not block the 
   assert.equal(existsSync(lock), false, "the lock is released after the command");
   ok(runCli(["disable", "skilled"], { env }));
 });
+
+test("a project folder whose name starts with two dots keeps Git protection; a normal subfolder still works", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const repo = gitRepo({ "..project/AGENTS.md": "# team rules\n", "app/AGENTS.md": "# app rules\n" });
+  const before = projectState(repo);
+
+  for (const name of ["..project", "app"]) {
+    const project = join(repo, name);
+    const result = ok(runCli(["enable", skilled, "--project", project], { env }));
+    assert.equal(read(join(project, "AGENTS.md")), name === "app" ? "# app rules\n" : "# team rules\n", `${name}: tracked file unchanged`);
+    assert.match(result.stderr, new RegExp(`${join(realpathSync(project), "AGENTS.md").replace(/[.]/g, "\\.")}.*tracked by Git`), name);
+    assert.ok(existsSync(join(project, ".agents/skills/skilled-entry/SKILL.md")), `${name}: skills added`);
+    assert.match(read(join(repo, ".git", "info", "exclude")), new RegExp(`^/${name.replace(/[.]/g, "\\.")}/\\.agents/skills/skilled-entry/$`, "m"));
+    assert.equal(git(repo, "status", "--porcelain"), "", name);
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(repo), before, name);
+  }
+});

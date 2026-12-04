@@ -316,7 +316,8 @@ function declaredFile(pluginDir: string, field: string, value: unknown, problem:
   return full;
 }
 
-function isInside(parent: string, child: string): boolean {
+/** True if `child` is `parent` or lies below it, judged by whole path segments (so "..x" is a name, not a step up). */
+export function isInside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
