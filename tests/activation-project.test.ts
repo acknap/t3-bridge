@@ -162,3 +162,37 @@ test("disable keeps a skill file the user changed, names it, and removes the unc
   assert.equal(existsSync(join(project, ".claude/skills")), false);
   assert.equal(existsSync(join(project, "AGENTS.md")), false);
 });
+
+test("disable never edits an instruction file that Git began tracking after enable, and says why", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo();
+  writeFileSync(join(project, "AGENTS.md"), "local notes\n");
+  ok(runCli(["enable", skilled, "--project", project], { env }));
+  git(project, "add", "AGENTS.md");
+  const bytes = readFileSync(join(project, "AGENTS.md"));
+  assert.equal(git(project, "status", "--porcelain"), "A  AGENTS.md\n");
+
+  const result = ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(join(project, "AGENTS.md")), bytes, "working copy unchanged");
+  assert.equal(git(project, "status", "--porcelain"), "A  AGENTS.md\n");
+  assert.match(result.stderr, new RegExp(`${join(realpathSync(project), "AGENTS.md").replace(/[.]/g, "\\.")}.*tracked by Git`));
+  assert.equal(existsSync(join(project, ".agents/skills/skilled-entry")), false, "the rest is still removed");
+});
+
+test("disable never deletes a skill file that Git began tracking after enable, and says why", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo();
+  ok(runCli(["enable", skilled, "--project", project, "--activation", "auto"], { env }));
+  const rel = ".agents/skills/skilled-entry/SKILL.md";
+  git(project, "add", "-f", rel);
+  const bytes = readFileSync(join(project, rel));
+
+  const result = ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(join(project, rel)), bytes);
+  assert.equal(git(project, "status", "--porcelain"), `A  ${rel}\n`);
+  assert.match(result.stderr, new RegExp(`${join(realpathSync(project), rel).replace(/[.]/g, "\\.")}.*tracked by Git`));
+  assert.equal(existsSync(join(project, ".agents/skills/skilled-entry/references")), false);
+  assert.equal(existsSync(join(project, ".claude/skills")), false);
+});

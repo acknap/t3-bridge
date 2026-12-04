@@ -30,10 +30,11 @@ export interface Config {
  * - `skill`: a skill folder copied into a skill folder; `files` and `dirs` are relative to `path`;
  *   `sha256` holds the SHA-256 of each copied file, so that removal keeps files changed since.
  * - `block`: `text` appended to the file at `path`.
+ * - `project`: the project folder, for entries added with project scope.
  */
 export type LedgerEntry =
-  | { plugin: string; kind: "skill"; path: string; files: string[]; dirs: string[]; sha256?: Record<string, string> }
-  | { plugin: string; kind: "block"; path: string; text: string };
+  | { plugin: string; kind: "skill"; path: string; files: string[]; dirs: string[]; sha256?: Record<string, string>; project?: string }
+  | { plugin: string; kind: "block"; path: string; text: string; project?: string };
 
 export interface Ledger {
   entries: LedgerEntry[];

@@ -66,10 +66,11 @@ export function excludeBlock(id: string, lines: string[]): string {
   return [`# BEGIN t3-bridge:${id}`, ...lines, `# END t3-bridge:${id}`].join("\n");
 }
 
+/** `project`: the project folder, for operations of project scope. */
 type Operation =
-  | { type: "skill"; name: string; source: string; folder: string }
+  | { type: "skill"; name: string; source: string; folder: string; project?: string }
   /** `exclusive`: the file must not already hold a block of this plugin. */
-  | { type: "block"; file: string; text: string; exclusive: boolean };
+  | { type: "block"; file: string; text: string; exclusive: boolean; project?: string };
 
 /**
  * Copies the plugin's skills and adds its instruction blocks as its activation requires, globally or in
@@ -100,7 +101,7 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
       const planned = plan(
         ctx.targets.projectSkillFolders.map((folder) => join(project, folder)),
         ctx.targets.projectInstructionFiles.map((file) => join(project, file)),
-      );
+      ).map((operation) => ({ ...operation, project }));
       operations.push(...projectOperations(manifest.id, project, planned, ctx.env, report));
     }
   }
@@ -111,10 +112,10 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   try {
     for (const operation of operations) {
       if (operation.type === "skill") {
-        added.entries.push(copySkill(manifest.id, operation.source, operation.folder, added));
+        added.entries.push(withProject(copySkill(manifest.id, operation.source, operation.folder, added), operation.project));
         report.notes.push(`added skill ${operation.name} to ${operation.folder}`);
       } else {
-        added.entries.push(appendBlock(manifest.id, operation.file, operation.text, added));
+        added.entries.push(withProject(appendBlock(manifest.id, operation.file, operation.text, added), operation.project));
         report.notes.push(`added the ${manifest.id} block to ${operation.file}`);
       }
     }
@@ -142,14 +143,14 @@ function projectOperations(id: string, project: string, planned: Operation[], en
     const rel = relative(repo.top, canonicalPath(path));
     const inRepo = rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
     if (inRepo && isTracked(repo.top, rel, env)) {
-      report.warnings.push(`skipped ${path}: it is tracked by Git, and t3-bridge never edits a file tracked by Git`);
+      report.warnings.push(trackedWarning(path));
       continue;
     }
     kept.push(operation);
     if (inRepo && !pathExists(path)) excluded.push(`/${gitignoreEscape(rel)}${operation.type === "skill" ? "/" : ""}`);
   }
   if (excluded.length > 0) {
-    kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false });
+    kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false, project });
   }
   return kept;
 }
@@ -183,14 +184,42 @@ function gitignoreEscape(rel: string): string {
     .replace(/ +$/, (spaces) => spaces.replace(/ /g, "\\ "));
 }
 
-/** Removes exactly what the ledger records for plugin `id`, newest first, and drops those records. */
-export function removePlugin(id: string, ledger: Ledger): Report {
+/**
+ * Removes exactly what the ledger records for plugin `id`, newest first, and drops those records.
+ * With `env`, a project file that Git tracks now is left as it is, and the reason is reported.
+ */
+export function removePlugin(id: string, ledger: Ledger, env?: Env): Report {
   const report: Report = { notes: [], warnings: [] };
   const mine = ledger.entries.filter((entry) => entry.plugin === id);
   ledger.entries = ledger.entries.filter((entry) => entry.plugin !== id);
-  undo(mine, ledger, report);
+  undo(mine, ledger, report, env === undefined ? undefined : gitTracking(env));
   return report;
 }
+
+function withProject(entry: LedgerEntry, project: string | undefined): LedgerEntry {
+  return project === undefined ? entry : { ...entry, project };
+}
+
+/** Answers which of the given paths of a project Git tracks now; paths outside its repository never are. */
+type Tracking = (project: string, paths: string[]) => Set<string>;
+
+function gitTracking(env: Env): Tracking {
+  const repos = new Map<string, { top: string; exclude: string } | undefined>();
+  return (project, paths) => {
+    if (!repos.has(project)) repos.set(project, gitRepository(project, env));
+    const repo = repos.get(project);
+    const tracked = new Set<string>();
+    if (repo === undefined) return tracked;
+    for (const path of paths) {
+      const rel = relative(repo.top, canonicalPath(path));
+      if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue;
+      if (isTracked(repo.top, rel, env)) tracked.add(path);
+    }
+    return tracked;
+  };
+}
+
+const trackedWarning = (path: string) => `skipped ${path}: it is tracked by Git, and t3-bridge never edits a file tracked by Git`;
 
 /** The entry skill required by the activation, or undefined when there is nothing to point at. */
 function requireEntrySkill(manifest: Manifest, activation: Activation): string | undefined {
@@ -264,10 +293,10 @@ function appendBlock(id: string, file: string, block: string, added: Ledger): Le
 }
 
 /** Removes the given entries (newest first), then the created files and folders that became empty. */
-function undo(entries: LedgerEntry[], ledger: Ledger, report: Report): void {
+function undo(entries: LedgerEntry[], ledger: Ledger, report: Report, tracking?: Tracking): void {
   for (const entry of [...entries].reverse()) {
-    if (entry.kind === "skill") removeSkill(entry, report);
-    else removeBlock(entry, report);
+    if (entry.kind === "skill") removeSkill(entry, report, tracking);
+    else removeBlock(entry, report, tracking);
   }
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
     if (!pathExists(file)) return false;
@@ -284,10 +313,16 @@ function undo(entries: LedgerEntry[], ledger: Ledger, report: Report): void {
     .reverse();
 }
 
-function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report): void {
+function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report, tracking?: Tracking): void {
+  const present = entry.files.map((file) => join(entry.path, file)).filter(pathExists);
+  const tracked = tracking !== undefined && entry.project !== undefined ? tracking(entry.project, present) : new Set<string>();
   for (const file of entry.files) {
     const path = join(entry.path, file);
     if (!pathExists(path)) continue;
+    if (tracked.has(path)) {
+      report.warnings.push(trackedWarning(path));
+      continue;
+    }
     const recorded = entry.sha256?.[file];
     if (recorded !== undefined && (!lstatSync(path).isFile() || fileHash(path) !== recorded)) {
       report.warnings.push(`kept ${path}: it was changed after t3-bridge added it`);
@@ -308,9 +343,13 @@ function fileHash(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Report): void {
+function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Report, tracking?: Tracking): void {
   if (!pathExists(entry.path)) {
     report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
+    return;
+  }
+  if (tracking !== undefined && entry.project !== undefined && tracking(entry.project, [entry.path]).has(entry.path)) {
+    report.warnings.push(trackedWarning(entry.path));
     return;
   }
   const content = readFileSync(entry.path);
@@ -433,7 +472,7 @@ export function disablePlugin(id: string, env: Env = process.env): Report {
   const entry = config.plugins[id];
   if (entry === undefined || !entry.enabled) throw new Error(`plugin "${id}" is not enabled`);
   const ledger = readLedger(env);
-  const report = removePlugin(id, ledger);
+  const report = removePlugin(id, ledger, env);
   entry.enabled = false;
   writeLedger(ledger, env);
   writeConfig(config, env);
