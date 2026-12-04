@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { disablePlugin, enablePlugin, type EnableOptions, type Report } from "./activation.ts";
+import { checkPlugin } from "./check.ts";
 import { runCommand } from "./commands.ts";
+import { newPlugin } from "./scaffold.ts";
+import { resolve } from "node:path";
 import { bridgeHome, install, readConfig, removeHome } from "./home.ts";
-import { ACTIVATIONS, type Activation } from "./manifest.ts";
+import { ACTIVATIONS, loadManifest, type Activation } from "./manifest.ts";
 
 /** Exit codes: 0 success, 1 the operation failed, 2 the command line is wrong. */
 export const EXIT_OK = 0;
@@ -44,7 +47,37 @@ const handlers: Record<string, Handler> = {
   enable: cmdEnable,
   disable: cmdDisable,
   call: cmdCall,
+  plugin: cmdPlugin,
 };
+
+async function cmdPlugin(args: string[]): Promise<number> {
+  const [sub, ...rest] = args;
+  if (sub === "new") {
+    const { values, positionals } = parse({ args: rest, allowPositionals: true, options: { dir: { type: "string" } } });
+    if (positionals.length !== 1) throw new UsageError("expected one plugin id");
+    const dir = newPlugin(positionals[0]!, values.dir ?? process.cwd());
+    process.stdout.write(`Created ${dir}\nNext: t3-bridge plugin check ${dir}\n`);
+    return EXIT_OK;
+  }
+  if (sub === "check") {
+    const { positionals } = parse({ args: rest, allowPositionals: true, options: {} });
+    if (positionals.length !== 1) throw new UsageError("expected one plugin folder");
+    const dir = resolve(positionals[0]!);
+    process.stdout.write(`Checking ${dir}\n`);
+    const problems = await checkPlugin(dir, { onNote: (line) => process.stdout.write(`  ${line}\n`) });
+    if (problems.length === 0) {
+      process.stdout.write(`OK: plugin "${loadManifest(dir).id}" passed all checks.\n`);
+      return EXIT_OK;
+    }
+    for (const problem of problems) {
+      const line = problem.message.includes(problem.path) ? problem.message : `${problem.path}: ${problem.message}`;
+      process.stdout.write(`  error: ${line}\n`);
+    }
+    process.stdout.write(`FAILED: ${problems.length} problem${problems.length === 1 ? "" : "s"} in ${dir}\n`);
+    return EXIT_FAILURE;
+  }
+  throw new UsageError(sub === undefined ? "expected new or check" : `unknown plugin command: ${sub}`);
+}
 
 async function cmdCall(args: string[]): Promise<number> {
   const { positionals } = parse({ args, allowPositionals: true, options: {} });

@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "bad-json-command",
+  "version": "0.1.0",
+  "description": "Fixture whose command prints text that is not JSON.",
+  "commands": {
+    "bad.show": { "run": "bin/show.mjs", "description": "Prints text that is not JSON." }
+  }
+}
