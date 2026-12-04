@@ -123,17 +123,6 @@ test("two enabled plugins declaring the same command is an error naming both", (
   assert.match(result.stderr, /command "cmds\.echo" is declared by several enabled plugins: cmds, twin/);
 });
 
-test("a project-scoped plugin's commands work only inside its projects", () => {
-  const env = installedEnv(fakeHome());
-  const project = tempDir("t3b-project-");
-  mkdirSync(join(project, "sub"));
-  ok(runCli(["enable", cmds, "--project", project], { env }));
-  assert.equal(ok(runCli(["call", "cmds.text"], { env, cwd: join(project, "sub") })).stdout, "hello from sh\n");
-  const outside = runCli(["call", "cmds.text"], { env, cwd: tempDir() });
-  assert.equal(outside.status, 1);
-  assert.match(outside.stderr, /not found in any enabled plugin/);
-});
-
 test("callExecutable: an executable that cannot start is a CallError naming the plugin and path", async () => {
   const dir = tempDir("t3b-exec-");
   const path = join(dir, "not-executable.sh");
@@ -146,14 +135,6 @@ test("callExecutable: an executable that cannot start is a CallError naming the 
   });
   chmodSync(path, 0o755);
   assert.deepEqual(await callExecutable(path, request, { timeoutMs: 5_000 }), { ok: true });
-});
-
-test("a project-scoped plugin's commands work in a subfolder whose name starts with two dots", () => {
-  const env = installedEnv(fakeHome());
-  const project = tempDir("t3b-project-");
-  mkdirSync(join(project, "..sub"));
-  ok(runCli(["enable", cmds, "--project", project], { env }));
-  assert.equal(ok(runCli(["call", "cmds.text"], { env, cwd: join(project, "..sub") })).stdout, "hello from sh\n");
 });
 
 test("call takes a negative number as its JSON input, with or without --, and still rejects malformed JSON", () => {

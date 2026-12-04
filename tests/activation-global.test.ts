@@ -327,3 +327,17 @@ test("a lock left by a t3-bridge command that no longer runs does not block the 
   assert.equal(existsSync(lock), false, "the lock is released after the command");
   ok(runCli(["disable", "skilled"], { env }));
 });
+
+test("project scope is gone (spec v8): enable --project is an unknown option and changes nothing", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = tempDir("t3b-project-");
+  const before = { home: snapshotObject(home), project: snapshotObject(project), state: snapshotObject(env.T3_BRIDGE_HOME!) };
+  for (const args of [["--project", project], [`--project=${project}`]]) {
+    const result = runCli(["enable", skilled, ...args], { env });
+    assert.equal(result.status, 2, `${args.join(" ")}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /Unknown option '--project'/);
+  }
+  assert.deepEqual({ home: snapshotObject(home), project: snapshotObject(project), state: snapshotObject(env.T3_BRIDGE_HOME!) }, before);
+  assert.doesNotMatch(ok(runCli(["--help"])).stdout, /--project/);
+});

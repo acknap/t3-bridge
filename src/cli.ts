@@ -19,8 +19,8 @@ Usage:
   t3-bridge install                      Create t3-bridge's own folder and configuration.
   t3-bridge uninstall                    Disable every plugin and remove everything t3-bridge added.
   t3-bridge list                         Show the enabled plugins.
-  t3-bridge enable <path-or-id> [--activation always|auto|manual] [--project <dir>]...
-                                         Enable a plugin, globally or for the listed projects only.
+  t3-bridge enable <path-or-id> [--activation always|auto|manual]
+                                         Enable a plugin for every project.
   t3-bridge disable <id>                 Disable a plugin and remove exactly what enabling added.
   t3-bridge call <name> [json]           Run a command of an enabled plugin with a JSON input.
   t3-bridge plugin new <id> [--dir <dir>]
@@ -125,7 +125,7 @@ function cmdEnable(args: string[]): number {
   const { values, positionals } = parse({
     args,
     allowPositionals: true,
-    options: { activation: { type: "string" }, project: { type: "string", multiple: true } },
+    options: { activation: { type: "string" } },
   });
   if (positionals.length !== 1) throw new UsageError("expected one plugin folder or id");
   const activation = values.activation;
@@ -134,7 +134,6 @@ function cmdEnable(args: string[]): number {
   }
   const options: EnableOptions = {};
   if (activation !== undefined) options.activation = activation as Activation;
-  if (values.project !== undefined) options.projects = values.project;
   const report = enablePlugin(positionals[0]!, options);
   process.stdout.write(`Enabled ${report.id}.\n`);
   printReport(report);
@@ -187,8 +186,7 @@ function cmdList(args: string[]): number {
   const disabled = entries.filter(([, entry]) => !entry.enabled);
   if (enabled.length === 0) process.stdout.write("No plugins enabled.\n");
   for (const [id, entry] of enabled) {
-    const scope = entry.projects === undefined ? "global" : `projects: ${entry.projects.join(", ")}`;
-    process.stdout.write(`${id}\t${entry.version}\tactivation: ${entry.applied}\t${scope}\t${entry.dir}\n`);
+    process.stdout.write(`${id}\t${entry.version}\tactivation: ${entry.applied}\tglobal\t${entry.dir}\n`);
   }
   if (disabled.length > 0) process.stdout.write(`Disabled: ${disabled.map(([id]) => id).join(", ")}\n`);
   return EXIT_OK;

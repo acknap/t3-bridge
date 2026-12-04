@@ -31,8 +31,6 @@ export interface PluginEntry {
   applied: Activation;
   /** Activation chosen by the user; overrides the manifest's activation. */
   activation?: Activation;
-  /** Absolute project folders; absent means global scope. */
-  projects?: string[];
   /** Values of the plugin's config options set by the user. */
   config?: Record<string, unknown>;
 }
@@ -46,12 +44,10 @@ export interface Config {
  * - `skill`: a skill folder copied into a skill folder; `files` and `dirs` are relative to `path`;
  *   `sha256` holds the SHA-256 of each copied file, so that removal keeps files changed since.
  * - `block`: `text` appended to the file at `path`.
- * - `project`: the project folder, for entries added with project scope.
  */
 export type LedgerEntry =
-  | { plugin: string; kind: "skill"; path: string; files: string[]; dirs: string[]; sha256?: Record<string, string>; project?: string }
-  /** `purpose`: "exclude" for a block in a repository's exclude file; absent in ledgers written before it was recorded. */
-  | { plugin: string; kind: "block"; path: string; text: string; project?: string; purpose?: "instruction" | "exclude" };
+  | { plugin: string; kind: "skill"; path: string; files: string[]; dirs: string[]; sha256?: Record<string, string> }
+  | { plugin: string; kind: "block"; path: string; text: string };
 
 export interface Ledger {
   entries: LedgerEntry[];

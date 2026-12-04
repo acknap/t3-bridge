@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, normalize, sep } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridgeHome, homeDir, type Env } from "./home.ts";
 
@@ -12,13 +12,9 @@ export interface Targets {
   skillFolders: string[];
   /** Absolute user-level instruction files. */
   instructionFiles: string[];
-  /** Skill folders relative to a project folder. */
-  projectSkillFolders: string[];
-  /** Instruction files relative to a project folder. */
-  projectInstructionFiles: string[];
 }
 
-const KEYS = ["skillFolders", "instructionFiles", "projectSkillFolders", "projectInstructionFiles"] as const;
+const KEYS = ["skillFolders", "instructionFiles"] as const;
 type Key = (typeof KEYS)[number];
 
 export const DEFAULT_TARGETS_PATH = fileURLToPath(new URL("../config/targets.default.json", import.meta.url));
@@ -45,22 +41,10 @@ export function loadTargets(env: Env = process.env): Targets {
       }
       return normalize(expanded);
     });
-  const relativeToProject = (key: Key) =>
-    merged[key].map((entry) => {
-      const normalized = normalize(entry);
-      if (entry === "" || isAbsolute(entry) || normalized === ".." || normalized.startsWith(`..${sep}`) || normalized === ".") {
-        throw new TargetsError(
-          `${source(key)}: ${key}: ${JSON.stringify(entry)} must be a relative path inside the project`,
-        );
-      }
-      return normalized;
-    });
 
   return {
     skillFolders: absolute("skillFolders"),
     instructionFiles: absolute("instructionFiles"),
-    projectSkillFolders: relativeToProject("projectSkillFolders"),
-    projectInstructionFiles: relativeToProject("projectInstructionFiles"),
   };
 }
 

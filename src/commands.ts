@@ -1,32 +1,21 @@
 import { readConfig, type Env, type PluginEntry } from "./home.ts";
-import { canonicalPath } from "./guard.ts";
-import { effectiveConfig, isInside, loadManifest, ManifestError, type Manifest } from "./manifest.ts";
+import { effectiveConfig, loadManifest, ManifestError, type Manifest } from "./manifest.ts";
 import { callExecutable, timeoutFromEnv, type Request } from "./protocol.ts";
 
 export interface RunOptions {
   env?: Env;
-  /** The folder the command is called from; project-scoped plugins count only inside their projects. */
-  cwd?: string;
   onStderr?: (chunk: Buffer) => void;
-}
-
-/** True if the plugin is enabled for `cwd`: globally, or for a project that holds `cwd`. */
-export function inScope(entry: PluginEntry, cwd: string): boolean {
-  if (entry.projects === undefined) return true;
-  const here = canonicalPath(cwd);
-  return entry.projects.some((project) => isInside(project, here));
 }
 
 /** Runs command `name` of the enabled plugin that declares it and returns the command's output. */
 export async function runCommand(name: string, input: unknown, options: RunOptions = {}): Promise<unknown> {
   const env = options.env ?? process.env;
-  const cwd = options.cwd ?? process.cwd();
   const timeoutMs = timeoutFromEnv(env);
   const config = readConfig(env);
   const matches: { manifest: Manifest; entry: PluginEntry }[] = [];
   const broken: string[] = [];
   for (const entry of Object.values(config.plugins)) {
-    if (!entry.enabled || !inScope(entry, cwd)) continue;
+    if (!entry.enabled) continue;
     let manifest: Manifest;
     try {
       manifest = loadManifest(entry.dir);

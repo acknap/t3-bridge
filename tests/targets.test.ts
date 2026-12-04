@@ -5,13 +5,11 @@ import { join } from "node:path";
 import { expandPath, loadTargets, TargetsError } from "../src/targets.ts";
 import { repoRoot, tempDir } from "./helpers/cli.ts";
 
-test("the default targets file holds the four lists", () => {
+test("the default targets file holds the two lists of user-level targets", () => {
   const defaults = JSON.parse(readFileSync(join(repoRoot, "config", "targets.default.json"), "utf8"));
   assert.deepEqual(defaults, {
     skillFolders: ["~/.agents/skills", "~/.claude/skills"],
     instructionFiles: ["~/.claude/CLAUDE.md", "${CODEX_HOME:-~/.codex}/AGENTS.md"],
-    projectSkillFolders: [".agents/skills", ".claude/skills"],
-    projectInstructionFiles: ["AGENTS.md"],
   });
 });
 
@@ -21,8 +19,6 @@ test("defaults load and expand ~ and ${VAR:-default} with the given environment"
   assert.deepEqual(targets, {
     skillFolders: [join(home, ".agents/skills"), join(home, ".claude/skills")],
     instructionFiles: [join(home, ".claude/CLAUDE.md"), join(home, ".codex/AGENTS.md")],
-    projectSkillFolders: [".agents/skills", ".claude/skills"],
-    projectInstructionFiles: ["AGENTS.md"],
   });
 });
 
@@ -47,12 +43,10 @@ test("$T3_BRIDGE_HOME/targets.json overrides the keys it sets", () => {
   const home = tempDir("t3b-home-");
   const bridgeHome = join(home, "state");
   mkdirSync(bridgeHome);
-  writeFileSync(join(bridgeHome, "targets.json"), JSON.stringify({ skillFolders: ["~/skills-a"], projectInstructionFiles: [] }));
+  writeFileSync(join(bridgeHome, "targets.json"), JSON.stringify({ skillFolders: ["~/skills-a"] }));
   const targets = loadTargets({ HOME: home, T3_BRIDGE_HOME: bridgeHome });
   assert.deepEqual(targets.skillFolders, [join(home, "skills-a")]);
-  assert.deepEqual(targets.projectInstructionFiles, []);
   assert.deepEqual(targets.instructionFiles, [join(home, ".claude/CLAUDE.md"), join(home, ".codex/AGENTS.md")]);
-  assert.deepEqual(targets.projectSkillFolders, [".agents/skills", ".claude/skills"]);
 });
 
 test("invalid targets are rejected with the file and key named", () => {
@@ -65,8 +59,9 @@ test("invalid targets are rejected with the file and key named", () => {
   assert.throws(() => loadTargets(env), /skillFolders: must be a list of strings/);
   write({ skillFolders: ["relative/path"] });
   assert.throws(() => loadTargets(env), /skillFolders: "relative\/path" must expand to an absolute path/);
-  write({ projectSkillFolders: ["/abs"] });
-  assert.throws(() => loadTargets(env), /projectSkillFolders: "\/abs" must be a relative path inside the project/);
-  write({ projectInstructionFiles: ["../up.md"] });
-  assert.throws(() => loadTargets(env), /projectInstructionFiles: "\.\.\/up\.md" must be a relative path inside the project/);
+  // Project targets were removed with project scope (spec v8); a targets.json that still sets them is refused.
+  write({ projectSkillFolders: [".agents/skills"] });
+  assert.throws(() => loadTargets(env), /targets\.json: projectSkillFolders: unknown key/);
+  write({ projectInstructionFiles: ["AGENTS.md"] });
+  assert.throws(() => loadTargets(env), /targets\.json: projectInstructionFiles: unknown key/);
 });
