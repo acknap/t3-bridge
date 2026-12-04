@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fixtures, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
+import { spawn, spawnSync } from "node:child_process";
+import { cliPath, fixtures, repoRoot, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
 import { fakeHome, installedEnv, makePlugin } from "./helpers/plugins.ts";
 
 const skilled = join(fixtures, "plugins", "skilled");
@@ -256,4 +257,73 @@ test("distinct existing instruction files each get one block, also next to a har
   ok(runCli(["disable", "skilled"], { env }));
   assert.deepEqual(snapshotObject(home), before);
   assert.equal(statSync(join(home, "extra", "ALIAS.md")).ino, statSync(join(home, ".codex", "AGENTS.md")).ino);
+});
+
+test("disable keeps a skill file the user changed, names it, and removes the unchanged copies", () => {
+  const home = fakeHome();
+  const before = snapshotObject(home);
+  const env = installedEnv(home);
+  ok(runCli(["enable", skilled, "--activation", "auto"], { env }));
+  const edited = join(home, ".agents/skills/skilled-entry/SKILL.md");
+  appendFileSync(edited, "my own line\n");
+  const editedBytes = readFileSync(edited);
+
+  const result = ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(edited), editedBytes, "the edited file survives byte for byte");
+  assert.ok(result.stderr.includes(`kept ${edited}: it was changed after t3-bridge added it`), result.stderr);
+  assert.equal(existsSync(join(home, ".agents/skills/skilled-entry/references")), false);
+  assert.equal(existsSync(join(home, ".agents/skills/skilled-extra")), false);
+  assert.equal(existsSync(join(home, ".claude/skills/skilled-entry")), false);
+  assert.equal(existsSync(join(home, ".claude/skills/skilled-extra")), false);
+  const after = snapshotObject(home);
+  for (const key of Object.keys(after)) if (key.startsWith(".agents")) delete after[key];
+  for (const key of Object.keys(before)) assert.equal(after[key], before[key], key);
+});
+
+function runCliAsync(args: string[], env: Record<string, string>): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [cliPath, ...args], { env, cwd: repoRoot });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", reject);
+    child.on("close", (status) => resolvePromise({ status, stdout, stderr }));
+  });
+}
+
+test("ten enables running at the same time against one bridge home all keep their records; uninstall restores HOME", async () => {
+  const home = fakeHome();
+  const before = snapshotObject(home);
+  const env = installedEnv(home);
+  const parent = tempDir("t3b-plugins-");
+  const ids = Array.from({ length: 10 }, (_, i) => `p${i}`);
+  for (const id of ids) makePlugin(parent, id);
+
+  const results = await Promise.all(ids.map((id) => runCliAsync(["enable", join(parent, id)], env)));
+  const list = ok(runCli(["list"], { env })).stdout;
+  const claudeMd = read(join(home, ".claude", "CLAUDE.md"));
+  results.forEach((result, i) => {
+    const id = ids[i]!;
+    assert.equal(result.status, 0, `${id}: ${result.stderr}`);
+    assert.match(list, new RegExp(`^${id}\\t`, "m"), `${id} is listed`);
+    assert.ok(existsSync(join(home, ".agents/skills", `${id}-skill`, "SKILL.md")));
+    assert.equal(count(claudeMd, `<!-- BEGIN t3-bridge:${id} -->`), 1);
+  });
+
+  ok(runCli(["uninstall"], { env }));
+  assert.deepEqual(snapshotObject(home), before, "every skill and block removed");
+});
+
+test("a lock left by a t3-bridge command that no longer runs does not block the next command", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const finished = spawnSync(process.execPath, ["-e", ""]);
+  assert.equal(finished.status, 0);
+  const lock = join(env.T3_BRIDGE_HOME!, "lock");
+  writeFileSync(lock, `${finished.pid}\n`);
+
+  ok(runCli(["enable", skilled, "--activation", "auto"], { env }));
+  assert.equal(existsSync(lock), false, "the lock is released after the command");
+  ok(runCli(["disable", "skilled"], { env }));
 });
