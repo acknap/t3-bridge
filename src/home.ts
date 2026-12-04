@@ -1,0 +1,142 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import type { Activation } from "./manifest.ts";
+
+export type Env = Record<string, string | undefined>;
+
+/** One enabled (or previously enabled) plugin in config.json. */
+export interface PluginEntry {
+  /** Absolute path of the plugin folder. */
+  dir: string;
+  version: string;
+  enabled: boolean;
+  /** Activation chosen by the user; overrides the manifest's activation. */
+  activation?: Activation;
+  /** Absolute project folders; absent means global scope. */
+  projects?: string[];
+  /** Values of the plugin's config options set by the user. */
+  config?: Record<string, unknown>;
+}
+
+export interface Config {
+  plugins: Record<string, PluginEntry>;
+}
+
+/**
+ * Everything t3-bridge added outside its own folder, so that removal is exact.
+ * - `skill`: a skill folder copied into a skill folder; `files` and `dirs` are relative to `path`.
+ * - `block`: `text` appended to the file at `path`.
+ */
+export type LedgerEntry =
+  | { plugin: string; kind: "skill"; path: string; files: string[]; dirs: string[] }
+  | { plugin: string; kind: "block"; path: string; text: string };
+
+export interface Ledger {
+  entries: LedgerEntry[];
+  /** Folders t3-bridge created; removed once empty. */
+  createdDirs: string[];
+  /** Files t3-bridge created empty before adding a block; removed once empty again. */
+  createdFiles: string[];
+}
+
+export class NotInstalledError extends Error {
+  constructor(home: string) {
+    super(`t3-bridge is not installed (no ${join(home, "config.json")}); run "t3-bridge install" first`);
+  }
+}
+
+export function homeDir(env: Env = process.env): string {
+  return env.HOME !== undefined && env.HOME !== "" ? env.HOME : homedir();
+}
+
+/** t3-bridge's own folder: $T3_BRIDGE_HOME, or ~/.t3-bridge. */
+export function bridgeHome(env: Env = process.env): string {
+  const configured = env.T3_BRIDGE_HOME;
+  return configured !== undefined && configured !== "" ? resolve(configured) : join(homeDir(env), ".t3-bridge");
+}
+
+export function configPath(env: Env = process.env): string {
+  return join(bridgeHome(env), "config.json");
+}
+
+export function ledgerPath(env: Env = process.env): string {
+  return join(bridgeHome(env), "ledger.json");
+}
+
+export function isInstalled(env: Env = process.env): boolean {
+  return existsSync(configPath(env));
+}
+
+export function emptyLedger(): Ledger {
+  return { entries: [], createdDirs: [], createdFiles: [] };
+}
+
+/** Creates t3-bridge's folder, config.json and ledger.json. Returns false if it was already installed. */
+export function install(env: Env = process.env): boolean {
+  if (isInstalled(env)) return false;
+  mkdirSync(bridgeHome(env), { recursive: true });
+  if (!existsSync(ledgerPath(env))) writeJsonAtomic(ledgerPath(env), emptyLedger());
+  writeJsonAtomic(configPath(env), { plugins: {} } satisfies Config);
+  return true;
+}
+
+/**
+ * Removes the files t3-bridge keeps in its folder, then the folder if it is empty.
+ * Returns the names of entries left in place because t3-bridge did not create them.
+ */
+export function removeHome(env: Env = process.env): string[] {
+  const home = bridgeHome(env);
+  if (!existsSync(home)) return [];
+  for (const name of readdirSync(home)) {
+    if (name === "config.json" || name === "ledger.json" || /^(config|ledger)\.json\.\d+\.tmp$/.test(name)) {
+      unlinkSync(join(home, name));
+    }
+  }
+  const left = readdirSync(home).sort();
+  if (left.length === 0) rmdirSync(home);
+  return left;
+}
+
+export function readConfig(env: Env = process.env): Config {
+  if (!isInstalled(env)) throw new NotInstalledError(bridgeHome(env));
+  const config = readJson(configPath(env)) as Config;
+  if (typeof config !== "object" || config === null || typeof config.plugins !== "object" || config.plugins === null) {
+    throw new Error(`${configPath(env)}: expected an object with "plugins"`);
+  }
+  return config;
+}
+
+export function writeConfig(config: Config, env: Env = process.env): void {
+  writeJsonAtomic(configPath(env), config);
+}
+
+export function readLedger(env: Env = process.env): Ledger {
+  if (!isInstalled(env)) throw new NotInstalledError(bridgeHome(env));
+  if (!existsSync(ledgerPath(env))) return emptyLedger();
+  const ledger = readJson(ledgerPath(env)) as Partial<Ledger>;
+  return {
+    entries: Array.isArray(ledger.entries) ? ledger.entries : [],
+    createdDirs: Array.isArray(ledger.createdDirs) ? ledger.createdDirs : [],
+    createdFiles: Array.isArray(ledger.createdFiles) ? ledger.createdFiles : [],
+  };
+}
+
+export function writeLedger(ledger: Ledger, env: Env = process.env): void {
+  writeJsonAtomic(ledgerPath(env), ledger);
+}
+
+function readJson(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Error(`${path}: cannot read: ${(error as Error).message}`);
+  }
+}
+
+/** Writes JSON to a temporary file next to `path`, then renames it over `path`. */
+export function writeJsonAtomic(path: string, value: unknown): void {
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  renameSync(temp, path);
+}

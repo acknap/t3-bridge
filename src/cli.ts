@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
+import { bridgeHome, install, readConfig, removeHome } from "./home.ts";
 
 /** Exit codes: 0 success, 1 the operation failed, 2 the command line is wrong. */
 export const EXIT_OK = 0;
@@ -33,7 +34,51 @@ export class UsageError extends Error {}
 
 type Handler = (args: string[]) => Promise<number> | number;
 
-const handlers: Record<string, Handler> = {};
+const handlers: Record<string, Handler> = {
+  install: cmdInstall,
+  uninstall: cmdUninstall,
+  list: cmdList,
+};
+
+function noArguments(args: string[]): void {
+  const { positionals } = parse({ args, allowPositionals: true, options: {} });
+  if (positionals.length > 0) throw new UsageError(`unexpected argument: ${positionals[0]}`);
+}
+
+function cmdInstall(args: string[]): number {
+  noArguments(args);
+  if (install()) process.stdout.write(`Installed t3-bridge in ${bridgeHome()}. No plugin is enabled.\n`);
+  else process.stdout.write(`t3-bridge is already installed in ${bridgeHome()}.\n`);
+  return EXIT_OK;
+}
+
+function cmdUninstall(args: string[]): number {
+  noArguments(args);
+  readConfig(); // fails with a clear message when not installed
+  const left = removeHome();
+  if (left.length > 0) {
+    process.stdout.write(
+      `Removed t3-bridge's configuration. Kept ${bridgeHome()} because it holds files t3-bridge did not add: ${left.join(", ")}\n`,
+    );
+  } else process.stdout.write(`Uninstalled t3-bridge; removed ${bridgeHome()}.\n`);
+  return EXIT_OK;
+}
+
+function cmdList(args: string[]): number {
+  noArguments(args);
+  const config = readConfig();
+  const entries = Object.entries(config.plugins).sort(([a], [b]) => a.localeCompare(b));
+  const enabled = entries.filter(([, entry]) => entry.enabled);
+  const disabled = entries.filter(([, entry]) => !entry.enabled);
+  if (enabled.length === 0) process.stdout.write("No plugins enabled.\n");
+  for (const [id, entry] of enabled) {
+    const scope = entry.projects === undefined ? "global" : `projects: ${entry.projects.join(", ")}`;
+    const activation = entry.activation ?? "manifest";
+    process.stdout.write(`${id}\t${entry.version}\tactivation: ${activation}\t${scope}\t${entry.dir}\n`);
+  }
+  if (disabled.length > 0) process.stdout.write(`Disabled: ${disabled.map(([id]) => id).join(", ")}\n`);
+  return EXIT_OK;
+}
 
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
