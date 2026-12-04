@@ -20,7 +20,8 @@ import { canonicalPath, Guard, pathExists, runGit, type Change } from "./guard.t
 import {
   readConfig,
   readLedger,
-  removeHome,
+  removeHomeDirs,
+  removeInstalledFiles,
   withLock,
   writeConfig,
   writeLedger,
@@ -563,18 +564,20 @@ export function disablePlugin(id: string, env: Env = process.env): Report {
 }
 
 /**
- * Disables every enabled plugin (passing each report to `onDisabled`) and removes t3-bridge's own files,
- * holding the lock throughout so that no other command adds anything meanwhile. Returns what was left of
- * t3-bridge's folder (see removeHome).
+ * Disables every enabled plugin (passing each report to `onDisabled`) and removes the files the installation
+ * record says install created, holding the lock throughout so that no other command adds anything meanwhile.
+ * Once the lock is released, removes the folders install created if they are empty. Returns what was left of
+ * t3-bridge's folder (see removeHomeDirs).
  */
 export function uninstallAll(onDisabled: (id: string, report: Report) => void, env: Env = process.env): HomeRemoval {
-  return withLock(env, () => {
+  const homeDirs = withLock(env, () => {
     const config = readConfig(env);
     for (const [id, entry] of Object.entries(config.plugins)) {
       if (entry.enabled) onDisabled(id, disableLocked(id, env));
     }
-    return removeHome(env);
+    return removeInstalledFiles(env);
   });
+  return removeHomeDirs(homeDirs, env);
 }
 
 function disableLocked(id: string, env: Env): Report {
