@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
+import { disablePlugin, enablePlugin, type Report } from "./activation.ts";
 import { bridgeHome, install, readConfig, removeHome } from "./home.ts";
+import { ACTIVATIONS, type Activation } from "./manifest.ts";
 
 /** Exit codes: 0 success, 1 the operation failed, 2 the command line is wrong. */
 export const EXIT_OK = 0;
@@ -38,7 +40,41 @@ const handlers: Record<string, Handler> = {
   install: cmdInstall,
   uninstall: cmdUninstall,
   list: cmdList,
+  enable: cmdEnable,
+  disable: cmdDisable,
 };
+
+function printReport(report: Report): void {
+  for (const note of report.notes) process.stdout.write(`  ${note}\n`);
+  for (const warning of report.warnings) process.stderr.write(`warning: ${warning}\n`);
+}
+
+function cmdEnable(args: string[]): number {
+  const { values, positionals } = parse({
+    args,
+    allowPositionals: true,
+    options: { activation: { type: "string" } },
+  });
+  if (positionals.length !== 1) throw new UsageError("expected one plugin folder or id");
+  const activation = values.activation;
+  if (activation !== undefined && !(ACTIVATIONS as readonly string[]).includes(activation)) {
+    throw new UsageError(`--activation must be one of ${ACTIVATIONS.join(", ")}`);
+  }
+  const options = activation === undefined ? {} : { activation: activation as Activation };
+  const report = enablePlugin(positionals[0]!, options);
+  process.stdout.write(`Enabled ${report.id}.\n`);
+  printReport(report);
+  return EXIT_OK;
+}
+
+function cmdDisable(args: string[]): number {
+  const { positionals } = parse({ args, allowPositionals: true, options: {} });
+  if (positionals.length !== 1) throw new UsageError("expected one plugin id");
+  const report = disablePlugin(positionals[0]!);
+  process.stdout.write(`Disabled ${positionals[0]}.\n`);
+  printReport(report);
+  return EXIT_OK;
+}
 
 function noArguments(args: string[]): void {
   const { positionals } = parse({ args, allowPositionals: true, options: {} });
@@ -54,7 +90,13 @@ function cmdInstall(args: string[]): number {
 
 function cmdUninstall(args: string[]): number {
   noArguments(args);
-  readConfig(); // fails with a clear message when not installed
+  const config = readConfig(); // fails with a clear message when not installed
+  for (const [id, entry] of Object.entries(config.plugins)) {
+    if (!entry.enabled) continue;
+    const report = disablePlugin(id);
+    process.stdout.write(`Disabled ${id}.\n`);
+    printReport(report);
+  }
   const left = removeHome();
   if (left.length > 0) {
     process.stdout.write(
@@ -73,8 +115,7 @@ function cmdList(args: string[]): number {
   if (enabled.length === 0) process.stdout.write("No plugins enabled.\n");
   for (const [id, entry] of enabled) {
     const scope = entry.projects === undefined ? "global" : `projects: ${entry.projects.join(", ")}`;
-    const activation = entry.activation ?? "manifest";
-    process.stdout.write(`${id}\t${entry.version}\tactivation: ${activation}\t${scope}\t${entry.dir}\n`);
+    process.stdout.write(`${id}\t${entry.version}\tactivation: ${entry.applied}\t${scope}\t${entry.dir}\n`);
   }
   if (disabled.length > 0) process.stdout.write(`Disabled: ${disabled.map(([id]) => id).join(", ")}\n`);
   return EXIT_OK;

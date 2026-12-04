@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "skilled",
+  "version": "0.1.0",
+  "description": "Fixture plugin with two skills; activation always in the manifest.",
+  "skills": "skills",
+  "activation": "always",
+  "entrySkill": "skilled-entry"
+}

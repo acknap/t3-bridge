@@ -1,0 +1,190 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fixtures, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
+import { fakeHome, installedEnv, makePlugin } from "./helpers/plugins.ts";
+
+const skilled = join(fixtures, "plugins", "skilled");
+const read = (path: string) => readFileSync(path, "utf8");
+const count = (text: string, part: string) => text.split(part).length - 1;
+const BEGIN = "<!-- BEGIN t3-bridge:skilled -->";
+const END = "<!-- END t3-bridge:skilled -->";
+
+function ok(result: { status: number | null; stdout: string; stderr: string }) {
+  assert.equal(result.status, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
+  return result;
+}
+
+test("always: skills in every skill folder, one block per instruction file; disable restores every byte", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+
+  ok(runCli(["enable", skilled], { env }));
+  for (const folder of [".agents/skills", ".claude/skills"]) {
+    for (const file of ["skilled-entry/SKILL.md", "skilled-entry/references/details.md", "skilled-extra/SKILL.md"]) {
+      assert.equal(read(join(home, folder, file)), read(join(skilled, "skills", file)), `${folder}/${file}`);
+    }
+  }
+  const claudeMd = read(join(home, ".claude", "CLAUDE.md"));
+  assert.ok(claudeMd.startsWith("# my rules\n"), "existing content kept at the start");
+  assert.equal(count(claudeMd, BEGIN), 1);
+  assert.equal(count(claudeMd, END), 1);
+  assert.match(claudeMd, /load .*skill `skilled-entry`/i);
+  const agentsMd = read(join(home, ".codex", "AGENTS.md"));
+  assert.equal(count(agentsMd, BEGIN), 1, "missing instruction file created with one block");
+  assert.ok(agentsMd.startsWith(BEGIN));
+
+  const list = ok(runCli(["list"], { env }));
+  assert.match(list.stdout, /^skilled\t0\.1\.0\tactivation: always\tglobal\t/m);
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+  assert.equal(existsSync(join(home, ".codex")), false, "the created file and folder are gone");
+  assert.match(ok(runCli(["list"], { env })).stdout, /^No plugins enabled\.$/m);
+});
+
+test("always on an instruction file without a final newline restores it byte for byte", () => {
+  const home = fakeHome("no newline at end");
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+  ok(runCli(["enable", skilled], { env }));
+  assert.ok(read(join(home, ".claude", "CLAUDE.md")).startsWith("no newline at end\n"));
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+});
+
+test("auto: skills only, no instruction file is touched", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+
+  ok(runCli(["enable", skilled, "--activation", "auto"], { env }));
+  assert.ok(existsSync(join(home, ".agents/skills/skilled-entry/SKILL.md")));
+  assert.ok(existsSync(join(home, ".claude/skills/skilled-extra/SKILL.md")));
+  assert.equal(read(join(home, ".claude", "CLAUDE.md")), "# my rules\n");
+  assert.equal(existsSync(join(home, ".codex")), false);
+  assert.match(ok(runCli(["list"], { env })).stdout, /^skilled\t.*activation: auto/m);
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+});
+
+test("manual: nothing is added", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+  ok(runCli(["enable", skilled, "--activation", "manual"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+  assert.match(ok(runCli(["list"], { env })).stdout, /^skilled\t.*activation: manual/m);
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+});
+
+test("a skill name that already exists in a target folder fails and changes nothing", () => {
+  const home = fakeHome();
+  mkdirSync(join(home, ".claude", "skills", "skilled-extra"), { recursive: true });
+  writeFileSync(join(home, ".claude", "skills", "skilled-extra", "SKILL.md"), "the user's own skill\n");
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+  const stateBefore = snapshotObject(env.T3_BRIDGE_HOME!);
+
+  const result = runCli(["enable", skilled], { env });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /skill "skilled-extra" already exists in .*\.claude\/skills \(not added by t3-bridge\)/);
+  assert.deepEqual(snapshotObject(home), before);
+  assert.deepEqual(snapshotObject(env.T3_BRIDGE_HOME!), stateBefore);
+  assert.match(ok(runCli(["list"], { env })).stdout, /^No plugins enabled\.$/m);
+});
+
+test("ten plugins enable at once, list shows all ten, disabling all restores every byte", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const parent = tempDir("t3b-plugins-");
+  const ids = Array.from({ length: 10 }, (_, i) => `fixture-${String(i + 1).padStart(2, "0")}`);
+  for (const id of ids) makePlugin(parent, id);
+  const before = snapshotObject(home);
+
+  for (const id of ids) ok(runCli(["enable", join(parent, id)], { env }));
+  const list = ok(runCli(["list"], { env }));
+  for (const id of ids) assert.match(list.stdout, new RegExp(`^${id}\\t1\\.0\\.0\\tactivation: always\\tglobal\\t`, "m"));
+  const claudeMd = read(join(home, ".claude", "CLAUDE.md"));
+  for (const id of ids) {
+    assert.equal(count(claudeMd, `<!-- BEGIN t3-bridge:${id} -->`), 1);
+    assert.ok(existsSync(join(home, ".agents/skills", `${id}-skill`, "SKILL.md")));
+  }
+
+  // Disable in an order different from the enable order.
+  for (const id of [...ids.filter((_, i) => i % 2 === 1), ...ids.filter((_, i) => i % 2 === 0).reverse()]) {
+    ok(runCli(["disable", id], { env }));
+  }
+  assert.deepEqual(snapshotObject(home), before);
+});
+
+test("enable by id after disable; errors for already enabled and not enabled", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  ok(runCli(["enable", skilled, "--activation", "auto"], { env }));
+  const again = runCli(["enable", skilled], { env });
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /plugin "skilled" is already enabled/);
+  ok(runCli(["disable", "skilled"], { env }));
+  const notEnabled = runCli(["disable", "skilled"], { env });
+  assert.equal(notEnabled.status, 1);
+  assert.match(notEnabled.stderr, /plugin "skilled" is not enabled/);
+  assert.match(ok(runCli(["list"], { env })).stdout, /^Disabled: skilled$/m);
+  ok(runCli(["enable", "skilled"], { env }));
+  assert.match(ok(runCli(["list"], { env })).stdout, /^skilled\t.*activation: auto/m, "the activation override is kept");
+  assert.ok(existsSync(join(home, ".agents/skills/skilled-entry/SKILL.md")));
+  const unknown = runCli(["enable", "no-such-plugin"], { env });
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /no-such-plugin/);
+});
+
+test("an instruction file reached through two configured paths gets one block", () => {
+  const home = fakeHome();
+  mkdirSync(join(home, ".codex"));
+  symlinkSync(join(home, ".claude", "CLAUDE.md"), join(home, ".codex", "AGENTS.md"));
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+  ok(runCli(["enable", skilled], { env }));
+  assert.equal(count(read(join(home, ".claude", "CLAUDE.md")), BEGIN), 1);
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+});
+
+test("CODEX_HOME moves the second instruction file", () => {
+  const home = fakeHome();
+  const agentHome = tempDir("t3b-agent-home-");
+  const env = installedEnv(home, { CODEX_HOME: agentHome });
+  ok(runCli(["enable", skilled], { env }));
+  assert.equal(count(read(join(agentHome, "AGENTS.md")), BEGIN), 1);
+  assert.equal(existsSync(join(home, ".codex")), false);
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.equal(existsSync(join(agentHome, "AGENTS.md")), false);
+});
+
+test("always with skills but no entrySkill is refused", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const parent = tempDir("t3b-plugins-");
+  const dir = makePlugin(parent, "no-entry", { activation: "auto", entrySkill: undefined });
+  const result = runCli(["enable", dir, "--activation", "always"], { env });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /activation "always" needs "entrySkill"/);
+});
+
+test("uninstall disables every plugin and restores HOME", () => {
+  const home = fakeHome();
+  const before = snapshotObject(home);
+  const env = installedEnv(home);
+  ok(runCli(["enable", skilled], { env }));
+  const parent = tempDir("t3b-plugins-");
+  ok(runCli(["enable", makePlugin(parent, "other"), "--activation", "auto"], { env }));
+  const result = ok(runCli(["uninstall"], { env }));
+  assert.match(result.stdout, /Disabled skilled/);
+  assert.match(result.stdout, /Disabled other/);
+  assert.deepEqual(snapshotObject(home), before);
+  assert.equal(existsSync(env.T3_BRIDGE_HOME!), false);
+});

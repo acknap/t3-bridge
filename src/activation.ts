@@ -1,0 +1,338 @@
+import {
+  appendFileSync,
+  copyFileSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import {
+  readConfig,
+  readLedger,
+  writeConfig,
+  writeLedger,
+  type Config,
+  type Env,
+  type Ledger,
+  type LedgerEntry,
+  type PluginEntry,
+} from "./home.ts";
+import { ID_PATTERN, loadManifest, type Activation, type Manifest } from "./manifest.ts";
+import { loadTargets, type Targets } from "./targets.ts";
+
+export interface ApplyOptions {
+  activation: Activation;
+}
+
+export interface Context {
+  env: Env;
+  targets: Targets;
+  ledger: Ledger;
+}
+
+/** What enabling or disabling did, as lines for the user. */
+export interface Report {
+  notes: string[];
+  warnings: string[];
+}
+
+export const beginMarker = (id: string) => `<!-- BEGIN t3-bridge:${id} -->`;
+export const endMarker = (id: string) => `<!-- END t3-bridge:${id} -->`;
+
+/** The marked block added to instruction files for a plugin with activation `always`. */
+export function instructionBlock(manifest: Manifest, entrySkill: string): string {
+  return [
+    beginMarker(manifest.id),
+    `At the start of every conversation, load the skill \`${entrySkill}\` and follow it.`,
+    `It belongs to the plugin "${manifest.id}", which t3-bridge manages: run \`t3-bridge disable ${manifest.id}\` to remove this block.`,
+    endMarker(manifest.id),
+  ].join("\n");
+}
+
+type Operation =
+  | { type: "skill"; name: string; source: string; folder: string }
+  | { type: "block"; file: string; text: string };
+
+/**
+ * Copies the plugin's skills and adds its instruction blocks as its activation requires, recording each
+ * addition in `ctx.ledger`. Checks every conflict before writing; if a write fails, undoes what it added.
+ */
+export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Context): Report {
+  const report: Report = { notes: [], warnings: [] };
+  const entrySkill = requireEntrySkill(manifest, options.activation);
+  const operations: Operation[] = [];
+
+  if (options.activation !== "manual" && manifest.skills !== undefined) {
+    for (const folder of uniqueCanonical(ctx.targets.skillFolders)) {
+      for (const name of manifest.skillNames) {
+        operations.push({ type: "skill", name, source: join(manifest.skills, name), folder });
+      }
+    }
+  }
+  if (options.activation === "always" && entrySkill !== undefined) {
+    const text = instructionBlock(manifest, entrySkill);
+    for (const file of uniqueCanonical(ctx.targets.instructionFiles)) operations.push({ type: "block", file, text });
+  }
+
+  for (const operation of operations) checkConflict(manifest.id, operation, ctx.ledger);
+
+  const added: Ledger = { entries: [], createdDirs: [], createdFiles: [] };
+  try {
+    for (const operation of operations) {
+      if (operation.type === "skill") {
+        added.entries.push(copySkill(manifest.id, operation.source, operation.folder, added));
+        report.notes.push(`added skill ${operation.name} to ${operation.folder}`);
+      } else {
+        added.entries.push(appendBlock(manifest.id, operation.file, operation.text, added));
+        report.notes.push(`added the ${manifest.id} block to ${operation.file}`);
+      }
+    }
+  } catch (error) {
+    undo(added.entries, added, { notes: [], warnings: [] });
+    throw error;
+  }
+  ctx.ledger.entries.push(...added.entries);
+  ctx.ledger.createdDirs.push(...added.createdDirs);
+  ctx.ledger.createdFiles.push(...added.createdFiles);
+  return report;
+}
+
+/** Removes exactly what the ledger records for plugin `id`, newest first, and drops those records. */
+export function removePlugin(id: string, ledger: Ledger): Report {
+  const report: Report = { notes: [], warnings: [] };
+  const mine = ledger.entries.filter((entry) => entry.plugin === id);
+  ledger.entries = ledger.entries.filter((entry) => entry.plugin !== id);
+  undo(mine, ledger, report);
+  return report;
+}
+
+/** The entry skill required by the activation, or undefined when there is nothing to point at. */
+function requireEntrySkill(manifest: Manifest, activation: Activation): string | undefined {
+  if (manifest.skills === undefined || activation === "auto") return undefined;
+  if (manifest.entrySkill === undefined) {
+    throw new Error(`plugin "${manifest.id}": activation "${activation}" needs "entrySkill" in ${join(manifest.dir, "plugin.json")}`);
+  }
+  return manifest.entrySkill;
+}
+
+function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
+  if (operation.type === "skill") {
+    const dest = join(operation.folder, operation.name);
+    if (pathExists(dest)) {
+      const owner = ledger.entries.find((entry) => entry.kind === "skill" && entry.path === dest)?.plugin;
+      const by = owner === undefined ? "not added by t3-bridge" : `added by plugin "${owner}"`;
+      throw new Error(`cannot enable "${id}": skill "${operation.name}" already exists in ${operation.folder} (${by})`);
+    }
+    return;
+  }
+  if (!pathExists(operation.file)) return;
+  if (!statSync(operation.file).isFile()) {
+    throw new Error(`cannot enable "${id}": ${operation.file} is not a regular file`);
+  }
+  if (readFileSync(operation.file, "utf8").includes(beginMarker(id))) {
+    throw new Error(`cannot enable "${id}": ${operation.file} already contains a t3-bridge block for "${id}"`);
+  }
+}
+
+function copySkill(id: string, source: string, folder: string, added: Ledger): LedgerEntry {
+  ensureDir(folder, added);
+  const dest = join(folder, basename(source));
+  const entry: LedgerEntry = { plugin: id, kind: "skill", path: dest, files: [], dirs: [] };
+  const walk = (from: string, rel: string) => {
+    mkdirSync(join(dest, rel));
+    entry.dirs.push(rel);
+    for (const item of readdirSync(from).sort()) {
+      const itemRel = rel === "" ? item : join(rel, item);
+      const itemPath = join(from, item);
+      if (statSync(itemPath).isDirectory()) walk(itemPath, itemRel);
+      else {
+        copyFileSync(itemPath, join(dest, itemRel), constants.COPYFILE_EXCL);
+        entry.files.push(itemRel);
+      }
+    }
+  };
+  try {
+    walk(source, "");
+  } catch (error) {
+    if (entry.dirs.length > 0) undo([entry], added, { notes: [], warnings: [] });
+    throw error;
+  }
+  return entry;
+}
+
+function appendBlock(id: string, file: string, block: string, added: Ledger): LedgerEntry {
+  let content = "";
+  if (pathExists(file)) content = readFileSync(file, "utf8");
+  else {
+    ensureDir(dirname(file), added);
+    writeFileSync(file, "", { flag: "wx" });
+    added.createdFiles.push(file);
+  }
+  const separator = content === "" ? "" : content.endsWith("\n") ? "\n" : "\n\n";
+  const text = `${separator}${block}\n`;
+  appendFileSync(file, text);
+  return { plugin: id, kind: "block", path: file, text };
+}
+
+/** Removes the given entries (newest first), then the created files and folders that became empty. */
+function undo(entries: LedgerEntry[], ledger: Ledger, report: Report): void {
+  for (const entry of [...entries].reverse()) {
+    if (entry.kind === "skill") removeSkill(entry, report);
+    else removeBlock(entry, report);
+  }
+  ledger.createdFiles = ledger.createdFiles.filter((file) => {
+    if (!pathExists(file)) return false;
+    if (lstatSync(file).isFile() && statSync(file).size === 0) {
+      unlinkSync(file);
+      report.notes.push(`removed ${file}`);
+      return false;
+    }
+    return true;
+  });
+  ledger.createdDirs = [...ledger.createdDirs]
+    .sort((a, b) => b.length - a.length)
+    .filter((dir) => !removeEmptyDir(dir))
+    .reverse();
+}
+
+function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report): void {
+  for (const file of entry.files) {
+    try {
+      unlinkSync(join(entry.path, file));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  const dirs = [...entry.dirs].sort((a, b) => b.split(sep).length - a.split(sep).length || b.length - a.length);
+  for (const dir of dirs) {
+    if (!removeEmptyDir(join(entry.path, dir)) && dir === "") {
+      report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add`);
+    }
+  }
+  report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
+}
+
+function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Report): void {
+  if (!pathExists(entry.path)) {
+    report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
+    return;
+  }
+  const content = readFileSync(entry.path, "utf8");
+  const index = content.lastIndexOf(entry.text);
+  if (index < 0) {
+    report.warnings.push(`the ${entry.plugin} block in ${entry.path} was changed or removed; left the file as it is`);
+    return;
+  }
+  writeFileSync(entry.path, content.slice(0, index) + content.slice(index + entry.text.length));
+  report.notes.push(`removed the ${entry.plugin} block from ${entry.path}`);
+}
+
+/** Removes `dir` if it is empty; returns true if it no longer exists. */
+function removeEmptyDir(dir: string): boolean {
+  try {
+    rmdirSync(dir);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return true;
+    if (code === "ENOTEMPTY" || code === "EEXIST" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
+/** Creates `dir` and its missing parents, recording each folder it creates. */
+function ensureDir(dir: string, added: Ledger): void {
+  const missing: string[] = [];
+  for (let current = dir; !pathExists(current); current = dirname(current)) {
+    missing.unshift(current);
+    if (dirname(current) === current) break;
+  }
+  for (const folder of missing) {
+    mkdirSync(folder);
+    added.createdDirs.push(folder);
+  }
+}
+
+function pathExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The path with symbolic links of its existing part resolved, so two names of one file count once. */
+export function canonicalPath(path: string): string {
+  const missing: string[] = [];
+  let current = resolve(path);
+  while (!existsSync(current)) {
+    if (dirname(current) === current) return resolve(path);
+    missing.unshift(basename(current));
+    current = dirname(current);
+  }
+  return join(realpathSync(current), ...missing);
+}
+
+function uniqueCanonical(paths: string[]): string[] {
+  return [...new Set(paths.map(canonicalPath))];
+}
+
+// ---------------------------------------------------------------------------------------------------
+// enable / disable: config.json and ledger.json around applyPlugin and removePlugin.
+
+export interface EnableOptions {
+  activation?: Activation;
+}
+
+/** Finds the plugin folder for `enable <path-or-id>`. */
+function resolvePluginDir(arg: string, config: Config): string {
+  const asPath = resolve(arg);
+  if (existsSync(join(asPath, "plugin.json"))) return asPath;
+  const known = config.plugins[arg];
+  if (ID_PATTERN.test(arg) && known !== undefined) return known.dir;
+  if (existsSync(asPath)) return asPath; // loadManifest names the problem
+  throw new Error(`"${arg}" is neither a plugin folder nor the id of a known plugin`);
+}
+
+export function enablePlugin(arg: string, options: EnableOptions, env: Env = process.env): Report & { id: string } {
+  const config = readConfig(env);
+  const ledger = readLedger(env);
+  const manifest = loadManifest(resolvePluginDir(arg, config));
+  const previous = config.plugins[manifest.id];
+  if (previous?.enabled) {
+    throw new Error(`plugin "${manifest.id}" is already enabled (from ${previous.dir}); disable it first`);
+  }
+  const override = options.activation ?? previous?.activation;
+  const activation = override ?? manifest.activation;
+  const targets = loadTargets(env);
+  const report = applyPlugin(manifest, { activation }, { env, targets, ledger });
+
+  const entry: PluginEntry = { dir: manifest.dir, version: manifest.version, enabled: true, applied: activation };
+  if (override !== undefined) entry.activation = override;
+  if (previous?.config !== undefined) entry.config = previous.config;
+  config.plugins[manifest.id] = entry;
+  writeLedger(ledger, env);
+  writeConfig(config, env);
+  return { ...report, id: manifest.id };
+}
+
+export function disablePlugin(id: string, env: Env = process.env): Report {
+  const config = readConfig(env);
+  const entry = config.plugins[id];
+  if (entry === undefined || !entry.enabled) throw new Error(`plugin "${id}" is not enabled`);
+  const ledger = readLedger(env);
+  const report = removePlugin(id, ledger);
+  entry.enabled = false;
+  writeLedger(ledger, env);
+  writeConfig(config, env);
+  return report;
+}

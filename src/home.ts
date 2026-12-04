@@ -11,6 +11,8 @@ export interface PluginEntry {
   dir: string;
   version: string;
   enabled: boolean;
+  /** Activation in effect while enabled. */
+  applied: Activation;
   /** Activation chosen by the user; overrides the manifest's activation. */
   activation?: Activation;
   /** Absolute project folders; absent means global scope. */
