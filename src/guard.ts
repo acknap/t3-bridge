@@ -1,0 +1,194 @@
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import type { Env } from "./home.ts";
+import { isInside } from "./manifest.ts";
+
+/**
+ * The one check every change t3-bridge makes in a project goes through, at the moment of the change.
+ *
+ * Project scope may change only content that t3-bridge owns. Before each change, `Guard.refuse` asks Git
+ * and the file system, then and there:
+ * - which repository holds the project, and which holds the path (a repository created inside the project
+ *   after enable counts); if Git cannot answer definitively, it throws GitError and nothing is changed;
+ * - that the path resolves inside the selected project (the repository's exclude file and its info folder
+ *   are the one exception), and, for an addition, into the project's own repository;
+ * - that Git does not track the path (or, for a folder, any path below it) in the repository holding it;
+ * - for a change in place (appending or stripping a block), that the file has no other name (hard link),
+ *   because Git could track the other name.
+ * Whether t3-bridge created what it removes is the caller's part: the ledger and each file's recorded
+ * SHA-256 (a skill file), its emptiness (a created file or folder), or the block's exact text.
+ */
+
+/** Git could not answer: it is missing, it refused the repository, or it failed otherwise. */
+export class GitError extends Error {}
+
+export interface Repository {
+  /** The top folder of the working tree. */
+  top: string;
+  /** The repository's info/exclude file. */
+  exclude: string;
+}
+
+/**
+ * Additions must stay in the project's own repository; removals undo what t3-bridge added wherever the path
+ * is now, unless Git tracks it there.
+ * - `use`: the path is a target (a skill folder or an instruction file) that additions go into or through;
+ *   only where it resolves is checked.
+ * - `create`: a file or folder that does not exist yet is created.
+ * - `append`: a block is appended to an existing file, in place.
+ * - `strip`: a block t3-bridge added is removed from a file, in place.
+ * - `remove`: a file or folder t3-bridge created is removed.
+ */
+export type Change = "use" | "create" | "append" | "strip" | "remove";
+
+const inPlace = (change: Change) => change === "append" || change === "strip";
+const isAddition = (change: Change) => change === "use" || change === "create" || change === "append";
+
+export class Guard {
+  private readonly env: Env;
+
+  constructor(env: Env) {
+    this.env = env;
+  }
+
+  /** The repository holding `dir` now, or null if Git confirms there is none. Throws GitError otherwise. */
+  repository(dir: string): Repository | null {
+    return discoverRepository(nearestExistingFolder(canonicalPath(dir)), this.env);
+  }
+
+  /**
+   * Asks Git what `refuse` needs to know about where `path` is, without changing anything, so that a command
+   * can find out that Git cannot answer before it changes anything. Throws GitError if Git cannot answer.
+   */
+  probe(project: string, path: string): void {
+    this.refuse(project, path, "use");
+  }
+
+  /**
+   * Why `change` of `path` in `project` must not be made now, or undefined if it may be made.
+   * Throws GitError if Git cannot tell.
+   */
+  refuse(project: string, path: string, change: Change): string | undefined {
+    const root = canonicalPath(project);
+    const repo = this.repository(root);
+    const canonical = canonicalPath(path);
+    if (repo !== null && (canonical === repo.exclude || canonical === dirname(repo.exclude))) {
+      // The exclude file, or its info folder: written outside the project, as decision 7 requires.
+      return inPlace(change) ? sharedReason(canonical) : undefined;
+    }
+    if (canonical === root || !isInside(root, canonical)) {
+      return `it resolves to ${canonical}, outside the project ${root}; project scope writes only inside the selected project`;
+    }
+    const here = this.repository(canonical);
+    if (isAddition(change) && here?.top !== repo?.top) {
+      return (
+        `it resolves to ${canonical}, inside another Git repository (${here?.top ?? "none"}) than the project's; ` +
+        `project scope writes only inside the selected project`
+      );
+    }
+    if (here !== null && change !== "use") {
+      if (canonical === here.top) return `it is the top folder of the Git repository ${here.top}`;
+      if (isTracked(here.top, relative(here.top, canonical), this.env)) {
+        return `it is tracked by Git, and t3-bridge never edits a file tracked by Git`;
+      }
+    }
+    return inPlace(change) ? sharedReason(canonical) : undefined;
+  }
+}
+
+/** Why the file at `canonical` must not be changed in place, or undefined. */
+function sharedReason(canonical: string): string | undefined {
+  const stat = lstatSync(canonical);
+  if (!stat.isFile()) return `it is not a regular file`;
+  if (stat.nlink > 1) {
+    return `it has ${stat.nlink} names (hard links), and t3-bridge cannot tell whether Git tracks the others, so it never changes such a file`;
+  }
+  return undefined;
+}
+
+/** Git with its messages in English, so that its answers can be told apart. Throws GitError if git cannot start. */
+function spawnGit(cwd: string, args: string[], env: Env): SpawnSyncReturns<string> {
+  const result = spawnSync("git", args, { cwd, env: { ...env, LC_ALL: "C" }, encoding: "utf8" });
+  if (result.error !== undefined) throw new GitError(`cannot run git in ${cwd}: ${result.error.message}`);
+  return result;
+}
+
+function gitMessage(result: SpawnSyncReturns<string>): string {
+  const text = (result.stderr ?? "").trim().split("\n")[0] ?? "";
+  return text !== "" ? text : `git exited with ${result.status ?? result.signal}`;
+}
+
+/** Runs git and returns its output. Throws GitError with Git's message if it fails. */
+export function runGit(cwd: string, args: string[], env: Env): string {
+  const result = spawnGit(cwd, args, env);
+  if (result.status !== 0) throw new GitError(`git ${args[0]} failed in ${cwd}: ${gitMessage(result)}`);
+  return result.stdout;
+}
+
+/** Git's answer outside any repository (also when discovery stops at a file system boundary). */
+const NOT_A_REPOSITORY = /^fatal: not a git repository \(or any (of the parent directories|parent up to mount point)/m;
+
+/**
+ * The repository holding the existing folder `dir`, or null if Git confirms that none does. Without git on
+ * PATH, a folder with no `.git` in it or above it (and no GIT_DIR or GIT_WORK_TREE) is confirmed to be in
+ * no repository. Any other failure throws GitError: Git cannot answer, so nothing may be changed.
+ */
+export function discoverRepository(dir: string, env: Env): Repository | null {
+  let result: SpawnSyncReturns<string>;
+  try {
+    result = spawnGit(dir, ["rev-parse", "--show-toplevel", "--git-path", "info/exclude"], env);
+  } catch (error) {
+    if (error instanceof GitError && /\bENOENT\b/.test(error.message) && noRepositoryOnDisk(dir, env)) return null;
+    throw new GitError(`cannot tell which Git repository holds ${dir}: ${(error as Error).message}`);
+  }
+  if (result.status === 128 && NOT_A_REPOSITORY.test(result.stderr)) return null;
+  if (result.status !== 0) throw new GitError(`cannot tell which Git repository holds ${dir}: ${gitMessage(result)}`);
+  const [top, exclude] = result.stdout.split("\n");
+  if (!top || !exclude) throw new GitError(`cannot tell which Git repository holds ${dir}: unexpected answer ${JSON.stringify(result.stdout)}`);
+  return { top: canonicalPath(top), exclude: canonicalPath(resolve(dir, exclude)) };
+}
+
+function noRepositoryOnDisk(dir: string, env: Env): boolean {
+  if (env.GIT_DIR || env.GIT_WORK_TREE) return false;
+  for (let current = dir; ; current = dirname(current)) {
+    if (pathExists(join(current, ".git"))) return false;
+    if (dirname(current) === current) return true;
+  }
+}
+
+/** True if Git tracks the path (relative to `top`), or any file below it. Throws GitError if Git cannot tell. */
+export function isTracked(top: string, rel: string, env: Env): boolean {
+  return runGit(top, ["ls-files", "-z", "--", `:(literal)${rel.split(sep).join("/")}`], env) !== "";
+}
+
+/** The deepest existing folder on the way to `path` (or `path` itself if it is an existing folder). */
+export function nearestExistingFolder(path: string): string {
+  let current = path;
+  while (!existsSync(current) || !statSync(current).isDirectory()) {
+    if (dirname(current) === current) break;
+    current = dirname(current);
+  }
+  return current;
+}
+
+export function pathExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The path with symbolic links of its existing part resolved, so two names of one file count once. */
+export function canonicalPath(path: string): string {
+  const missing: string[] = [];
+  let current = resolve(path);
+  while (!existsSync(current)) {
+    if (dirname(current) === current) return resolve(path);
+    missing.unshift(basename(current));
+    current = dirname(current);
+  }
+  return join(realpathSync(current), ...missing);
+}

@@ -1,5 +1,5 @@
 import { readConfig, type Env, type PluginEntry } from "./home.ts";
-import { canonicalPath } from "./activation.ts";
+import { canonicalPath } from "./guard.ts";
 import { effectiveConfig, isInside, loadManifest, ManifestError, type Manifest } from "./manifest.ts";
 import { callExecutable, timeoutFromEnv, type Request } from "./protocol.ts";
 

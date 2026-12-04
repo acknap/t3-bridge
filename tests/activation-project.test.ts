@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { cliPath, fixtures, repoRoot, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
@@ -404,4 +404,177 @@ test("disable never deletes a committed skill file or a created folder that Git 
   assert.match(result.stderr, new RegExp(`${escape(join(realpathSync(project), ".agents/skills/skilled-entry/references"))}.*tracked by Git`));
   assert.equal(existsSync(join(project, ".agents/skills/skilled-entry/SKILL.md")), false, "untracked copies are still removed");
   assert.equal(git(project, "status", "--porcelain"), status);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Repair round 3: every project change goes through one guard.
+
+const status = (dir: string) => git(dir, "status", "--porcelain", "--untracked-files=all");
+
+test("enable skips an instruction file that is a second name (hard link) of a committed file, and says why", () => {
+  {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo({ "policy.md": "# team policy\n" });
+    linkSync(join(project, "policy.md"), join(project, "AGENTS.md"));
+    appendFileSync(join(project, ".git", "info", "exclude"), "/AGENTS.md\n");
+    assert.equal(status(project), "");
+    const before = projectState(project);
+
+    const result = ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+    assert.equal(read(join(project, "policy.md")), "# team policy\n");
+    assert.equal(read(join(project, "AGENTS.md")), "# team policy\n");
+    assert.equal(status(project), "");
+    assert.match(result.stderr, new RegExp(`skipped ${escape(join(realpathSync(project), "AGENTS.md"))}: .*2 names \\(hard links\\)`));
+    assert.ok(existsSync(join(project, ".agents/skills/skilled-entry/SKILL.md")), "the other targets are still used");
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(project), before);
+  }
+});
+
+test("disable skips the block of a created instruction file that got a second, committed name (hard link), and says why", () => {
+  {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo();
+    ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+    linkSync(join(project, "AGENTS.md"), join(project, "policy.md"));
+    git(project, "add", "policy.md");
+    git(project, "commit", "-q", "-m", "policy");
+    const bytes = readFileSync(join(project, "policy.md"));
+    assert.equal(status(project), "");
+
+    const result = ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(readFileSync(join(project, "policy.md")), bytes);
+    assert.deepEqual(readFileSync(join(project, "AGENTS.md")), bytes);
+    assert.equal(git(project, "status", "--porcelain", "--untracked-files=no"), "", "nothing Git tracks changed");
+    assert.match(result.stderr, new RegExp(`skipped ${escape(join(realpathSync(project), "AGENTS.md"))}: .*2 names \\(hard links\\)`));
+    assert.equal(existsSync(join(project, ".agents")), false, "the skills are still removed");
+  }
+});
+
+test("enable writes nothing that needs the exclude file when it is a second name (hard link) of a committed file, and says why", () => {
+  {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo();
+    linkSync(join(project, ".git", "info", "exclude"), join(project, "exclude.txt"));
+    git(project, "add", "exclude.txt");
+    git(project, "commit", "-q", "-m", "exclude copy");
+    const before = projectState(project);
+    assert.equal(status(project), "");
+
+    const result = ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+    assert.deepEqual(projectState(project), before, "exclude.txt, the exclude file and the tree are unchanged");
+    assert.equal(status(project), "");
+    assert.match(result.stderr, new RegExp(`${escape(join(realpathSync(project), ".git", "info", "exclude"))}: .*2 names \\(hard links\\)`));
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(project), before);
+  }
+});
+
+test("disable leaves an exclude file that got a second, committed name (hard link) as it is, and says why", () => {
+  {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo();
+    ok(runCli(["enable", skilled, "--activation", "auto", "--project", project], { env }));
+    linkSync(join(project, ".git", "info", "exclude"), join(project, "exclude.txt"));
+    git(project, "add", "exclude.txt");
+    git(project, "commit", "-q", "-m", "exclude copy");
+    const bytes = readFileSync(join(project, "exclude.txt"));
+
+    const result = ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(readFileSync(join(project, "exclude.txt")), bytes);
+    assert.equal(status(project), "");
+    assert.match(result.stderr, new RegExp(`${escape(join(realpathSync(project), ".git", "info", "exclude"))}: .*2 names \\(hard links\\)`));
+    assert.equal(existsSync(join(project, ".agents")), false, "the skills are still removed");
+  }
+});
+
+test("disable keeps skill files and folders that a Git repository created inside the project after enable tracks, and removes the rest", () => {
+  {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo();
+    ok(runCli(["enable", skilled, "--activation", "auto", "--project", project], { env }));
+    const nested = join(project, ".agents");
+    git(nested, "init", "-q");
+    git(nested, "add", "skills");
+    git(nested, "commit", "-q", "-m", "skills");
+    const nestedBefore = projectState(nested);
+    assert.equal(status(nested), "");
+
+    const result = ok(runCli(["disable", "skilled"], { env }));
+    assert.equal(status(nested), "", "the nested worktree stays clean");
+    assert.deepEqual(projectState(nested), nestedBefore);
+    assert.match(result.stderr, new RegExp(`${escape(join(realpathSync(nested), "skills/skilled-entry/SKILL.md"))}.*tracked by Git`));
+    assert.equal(existsSync(join(project, ".claude")), false, "eligible files elsewhere are removed");
+  }
+});
+
+test("disable keeps a block and created file that a Git repository created inside the project after enable tracks, and removes the rest", () => {
+  {
+    const env = installedEnv(fakeHome());
+    writeFileSync(join(env.T3_BRIDGE_HOME!, "targets.json"), JSON.stringify({ projectInstructionFiles: ["AGENTS.md", "docs/AGENTS.md"] }));
+    const project = gitRepo({ "docs/README.md": "docs\n" });
+    ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+    const nested = join(project, "docs");
+    git(nested, "init", "-q");
+    git(nested, "add", "AGENTS.md");
+    git(nested, "commit", "-q", "-m", "agents");
+    const bytes = readFileSync(join(nested, "AGENTS.md"));
+    assert.equal(status(nested), "?? README.md\n");
+
+    const result = ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(readFileSync(join(nested, "AGENTS.md")), bytes);
+    assert.equal(status(nested), "?? README.md\n", "the nested worktree is unchanged");
+    assert.match(result.stderr, new RegExp(`${escape(join(realpathSync(nested), "AGENTS.md"))}.*tracked by Git`));
+    assert.equal(existsSync(join(project, "AGENTS.md")), false, "the block and file at the project root are removed");
+    assert.equal(existsSync(join(project, ".agents")), false);
+  }
+});
+
+/** Two ways Git cannot answer: no git on PATH, and Git refusing the repository as of dubious ownership. */
+const brokenGit = [
+  { name: "git missing", extra: () => ({ PATH: tempDir("t3b-nogit-") }), error: /cannot run git.*ENOENT/ },
+  { name: "dubious ownership", extra: () => ({ GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }), error: /dubious ownership/ },
+];
+
+test("when Git cannot tell whether a project path is tracked, enable and disable change nothing, report the Git error, and can be retried", () => {
+  for (const broken of brokenGit) {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo({ "AGENTS.md": "# team rules\n" });
+    const before = projectState(project);
+    const brokenEnv = { ...env, ...broken.extra() };
+
+    const enable = runCli(["enable", skilled, "--activation", "always", "--project", project], { env: brokenEnv });
+    assert.equal(enable.status, 1, `${broken.name}: ${enable.stdout}${enable.stderr}`);
+    assert.match(enable.stderr, broken.error, broken.name);
+    assert.deepEqual(projectState(project), before, `${broken.name}: enable changed nothing`);
+    assert.equal(status(project), "");
+    assert.match(ok(runCli(["list"], { env })).stdout, /^No plugins enabled\.$/m);
+
+    ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+    const enabled = projectState(project);
+    const disable = runCli(["disable", "skilled"], { env: brokenEnv });
+    assert.equal(disable.status, 1, `${broken.name}: ${disable.stdout}${disable.stderr}`);
+    assert.match(disable.stderr, broken.error, broken.name);
+    assert.deepEqual(projectState(project), enabled, `${broken.name}: disable changed nothing`);
+    assert.equal(read(join(project, "AGENTS.md")), "# team rules\n");
+    assert.match(ok(runCli(["list"], { env })).stdout, /^skilled\t/m, `${broken.name}: still enabled, so disable can be retried`);
+
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(project), before, `${broken.name}: the retry restores the project`);
+  }
+});
+
+test("a project that Git confirms is in no repository is still used, with Git present or missing", () => {
+  for (const withGit of [true, false]) {
+    const env = installedEnv(fakeHome());
+    const project = tempDir("t3b-plain-");
+    writeFileSync(join(project, "AGENTS.md"), "# my rules\n");
+    const before = snapshotObject(project);
+    const runEnv = withGit ? env : { ...env, PATH: tempDir("t3b-nogit-") };
+    ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env: runEnv }));
+    assert.ok(read(join(project, "AGENTS.md")).startsWith("# my rules\n\n" + BEGIN));
+    assert.ok(existsSync(join(project, ".agents/skills/skilled-entry/SKILL.md")));
+    ok(runCli(["disable", "skilled"], { env: runEnv }));
+    assert.deepEqual(snapshotObject(project), before);
+  }
 });

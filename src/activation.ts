@@ -16,6 +16,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { canonicalPath, Guard, pathExists, runGit, type Change } from "./guard.ts";
 import {
   readConfig,
   readLedger,
@@ -96,18 +97,19 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
       : uniqueCanonical(instructionFiles).map((file): Operation => ({ type: "block", file, text: block, exclusive: true }))),
   ];
 
+  const guard = new Guard(ctx.env);
   const operations: Operation[] = [];
   const created: CreatedPaths[] = [];
   if (options.projects === undefined || options.projects.length === 0) {
     operations.push(...plan(ctx.targets.skillFolders, ctx.targets.instructionFiles));
   } else {
     for (const project of options.projects) {
-      const inProject = projectTargetFilter(project, ctx.env, report);
+      const inProject = projectTargetFilter(project, guard, report);
       const planned = plan(
         ctx.targets.projectSkillFolders.map((folder) => join(project, folder)).filter(inProject),
         ctx.targets.projectInstructionFiles.map((file) => join(project, file)).filter(inProject),
       ).map((operation) => ({ ...operation, project }));
-      operations.push(...projectOperations(manifest.id, project, planned, ctx, report, created));
+      operations.push(...projectOperations(manifest.id, project, planned, ctx, guard, report, created));
     }
   }
 
@@ -116,17 +118,23 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   const added: Ledger = { entries: [], createdDirs: [], createdFiles: [] };
   try {
     for (const operation of operations) {
+      // Asks the guard again right before each change; a refusal now fails enable, which undoes its changes.
+      const check: Check = (path, change) => {
+        if (operation.project === undefined) return;
+        const reason = guard.refuse(operation.project, path, change);
+        if (reason !== undefined) throw new Error(`cannot enable "${manifest.id}": ${path}: ${reason}`);
+      };
       if (operation.type === "skill") {
-        added.entries.push(withProject(copySkill(manifest.id, operation.source, operation.folder, added), operation.project));
+        added.entries.push(copySkill(manifest.id, operation.source, operation.folder, added, operation.project, check, guard));
         report.notes.push(`added skill ${operation.name} to ${operation.folder}`);
       } else {
-        added.entries.push(withProject(appendBlock(manifest.id, operation.file, operation.text, added), operation.project));
+        added.entries.push(appendBlock(manifest.id, operation.file, operation.text, added, operation.project, check));
         report.notes.push(`added the ${manifest.id} block to ${operation.file}`);
       }
     }
     for (const paths of created) verifyIgnored(manifest.id, paths, ctx.env);
   } catch (error) {
-    undo(added.entries, added, { notes: [], warnings: [] });
+    undo(added.entries, added, { notes: [], warnings: [] }, guard);
     throw error;
   }
   ctx.ledger.entries.push(...added.entries);
@@ -135,41 +143,21 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   return report;
 }
 
+/** Asks the guard before a change of project scope; throws if the change must not be made. */
+type Check = (path: string, change: Change) => void;
+
 /**
  * Project scope writes only inside the selected project and its own Git repository. Returns a filter that
- * keeps a target (skill folder or instruction file) whose resolved path is inside the project and in the
- * same repository as the project (or, outside Git, in no repository); every other target is dropped and
- * reported with the reason.
+ * keeps a target (skill folder or instruction file) that the guard lets additions use; every other target
+ * is dropped and reported with the reason.
  */
-function projectTargetFilter(project: string, env: Env, report: Report): (path: string) => boolean {
-  const root = canonicalPath(project);
-  const repoTop = gitRepository(root, env)?.top;
+function projectTargetFilter(project: string, guard: Guard, report: Report): (path: string) => boolean {
   return (path) => {
-    const canonical = canonicalPath(path);
-    let reason: string | undefined;
-    if (!isInside(root, canonical) || canonical === root) {
-      reason = `it resolves to ${canonical}, outside the project ${root}`;
-    } else {
-      const nearest = nearestExisting(canonical);
-      const top = nearest === root ? repoTop : gitRepository(nearest, env)?.top;
-      if (top !== repoTop) {
-        reason = `it resolves to ${canonical}, inside another Git repository (${top ?? "none"}) than the project's`;
-      }
-    }
+    const reason = guard.refuse(project, path, "use");
     if (reason === undefined) return true;
-    report.warnings.push(`skipped ${path}: ${reason}; project scope writes only inside the selected project`);
+    report.warnings.push(`skipped ${path}: ${reason}`);
     return false;
   };
-}
-
-/** The deepest existing folder on the way to `path` (or `path` itself if it is an existing folder). */
-function nearestExisting(path: string): string {
-  let current = path;
-  while (!existsSync(current) || !statSync(current).isDirectory()) {
-    if (dirname(current) === current) break;
-    current = dirname(current);
-  }
-  return current;
 }
 
 /** Paths (relative to `top`, with "/") that enabling creates in one repository and lists in its exclude file. */
@@ -180,52 +168,54 @@ interface CreatedPaths {
 }
 
 /**
- * In a Git repository: drops operations on tracked paths (with a warning), and lists in .git/info/exclude
- * every path the remaining operations write to that t3-bridge creates: now, or earlier for another plugin
- * (an instruction file several plugins share). So each created path stays excluded while any plugin that
- * uses it is enabled, and `git status` does not change. Adds those paths to `created`, so that they can be
- * verified once written.
+ * Drops (with a warning) each operation the guard refuses: a tracked path, a file with another name, a path
+ * outside the project or its repository. In a Git repository, lists in .git/info/exclude every path the
+ * remaining operations write to that t3-bridge creates: now, or earlier for another plugin (an instruction
+ * file several plugins share). So each created path stays excluded while any plugin that uses it is
+ * enabled, and `git status` does not change. If the guard refuses the exclude file, the operations that
+ * need it are dropped too. Adds the excluded paths to `created`, so that they can be verified once written.
  */
 function projectOperations(
   id: string,
   project: string,
   planned: Operation[],
   ctx: Context,
+  guard: Guard,
   report: Report,
   created: CreatedPaths[],
 ): Operation[] {
-  const env = ctx.env;
   const createdEarlier = new Set([...ctx.ledger.createdFiles, ...ctx.ledger.createdDirs]);
-  const repo = gitRepository(project, env);
-  if (repo === undefined) return planned;
+  const repo = guard.repository(project);
   const kept: Operation[] = [];
+  const needExclude = new Set<Operation>();
   const excluded: string[] = [];
   const rels: string[] = [];
   for (const operation of planned) {
     const path = operation.type === "skill" ? join(operation.folder, operation.name) : operation.file;
-    const canonical = canonicalPath(path);
-    const rel = relative(repo.top, canonical);
-    const inRepo = canonical !== repo.top && isInside(repo.top, canonical);
-    if (inRepo && isTracked(repo.top, rel, env)) {
-      report.warnings.push(trackedWarning(path));
+    const exists = pathExists(path);
+    const reason = guard.refuse(project, path, operation.type === "block" && exists ? "append" : "create");
+    if (reason !== undefined) {
+      report.warnings.push(`skipped ${path}: ${reason}`);
       continue;
     }
     kept.push(operation);
-    if (inRepo && (!pathExists(path) || createdEarlier.has(path))) {
+    if (repo !== null && (!exists || createdEarlier.has(path))) {
+      const rel = relative(repo.top, canonicalPath(path));
       excluded.push(`/${gitignoreEscape(rel)}${operation.type === "skill" ? "/" : ""}`);
       rels.push(rel.split(sep).join("/"));
+      needExclude.add(operation);
     }
   }
-  if (excluded.length > 0) {
-    created.push({ top: repo.top, exclude: repo.exclude, rels });
-    kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false, project });
+  if (repo === null || excluded.length === 0) return kept;
+  const reason = guard.refuse(project, repo.exclude, pathExists(repo.exclude) ? "append" : "create");
+  if (reason !== undefined) {
+    const dropped = [...needExclude].map((operation) => (operation.type === "skill" ? join(operation.folder, operation.name) : operation.file));
+    report.warnings.push(`skipped ${repo.exclude}: ${reason}; so nothing that it would have to list was added: ${dropped.join(", ")}`);
+    return kept.filter((operation) => !needExclude.has(operation));
   }
+  created.push({ top: repo.top, exclude: repo.exclude, rels });
+  kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false, project });
   return kept;
-}
-
-function git(cwd: string, args: string[], env: Env): string | undefined {
-  const result = spawnSync("git", args, { cwd, env, encoding: "utf8" });
-  return result.status === 0 ? result.stdout : undefined;
 }
 
 /**
@@ -234,8 +224,12 @@ function git(cwd: string, args: string[], env: Env): string | undefined {
  */
 function verifyIgnored(id: string, created: CreatedPaths, env: Env): void {
   const pathspecs = created.rels.map((rel) => `:(literal)${rel}`);
-  const status = git(created.top, ["status", "--porcelain", "-z", "--untracked-files=all", "--", ...pathspecs], env);
-  if (status === undefined) throw new Error(`cannot enable "${id}": cannot ask Git for the status of ${created.top}`);
+  let status: string;
+  try {
+    status = runGit(created.top, ["status", "--porcelain", "-z", "--untracked-files=all", "--", ...pathspecs], env);
+  } catch (error) {
+    throw new Error(`cannot enable "${id}": cannot ask Git for the status of ${created.top}: ${(error as Error).message}`);
+  }
   const shown = status.split("\0").find((line) => line.length > 3)?.slice(3);
   if (shown === undefined) return;
   const result = spawnSync("git", ["check-ignore", "-v", "-n", "--no-index", "--", shown], { cwd: created.top, env, encoding: "utf8" });
@@ -250,22 +244,6 @@ function verifyIgnored(id: string, created: CreatedPaths, env: Env): void {
   );
 }
 
-/** The repository holding `dir`: its top folder and its info/exclude file, or undefined outside Git. */
-function gitRepository(dir: string, env: Env): { top: string; exclude: string } | undefined {
-  const out = git(dir, ["rev-parse", "--show-toplevel", "--git-path", "info/exclude"], env);
-  if (out === undefined) return undefined;
-  const [top, exclude] = out.split("\n");
-  if (!top || !exclude) return undefined;
-  return { top: canonicalPath(top), exclude: canonicalPath(resolve(dir, exclude)) };
-}
-
-/** True if Git tracks the path, or any file below it. */
-function isTracked(top: string, rel: string, env: Env): boolean {
-  const out = git(top, ["ls-files", "-z", "--", `:(literal)${rel.split(sep).join("/")}`], env);
-  if (out === undefined) throw new Error(`cannot ask Git whether ${join(top, rel)} is tracked`);
-  return out !== "";
-}
-
 function gitignoreEscape(rel: string): string {
   return rel
     .split(sep)
@@ -276,13 +254,22 @@ function gitignoreEscape(rel: string): string {
 
 /**
  * Removes exactly what the ledger records for plugin `id`, newest first, and drops those records.
- * With `env`, a project file that Git tracks now is left as it is, and the reason is reported.
+ * With `env`, every project change goes through the guard: what it refuses (a path Git tracks now in the
+ * repository holding it, a file with another name, a path outside the project) is left as it is, and the
+ * reason is reported. If Git cannot answer for one of the plugin's projects, throws before changing anything.
  */
 export function removePlugin(id: string, ledger: Ledger, env?: Env): Report {
   const report: Report = { notes: [], warnings: [] };
   const mine = ledger.entries.filter((entry) => entry.plugin === id);
+  const guard = env === undefined ? undefined : new Guard(env);
+  if (guard !== undefined) {
+    // Asks Git about every place the plugin changed before changing any: a GitError stops here.
+    for (const entry of mine) {
+      if (entry.project !== undefined) guard.probe(entry.project, entry.path);
+    }
+  }
   ledger.entries = ledger.entries.filter((entry) => entry.plugin !== id);
-  undo(mine, ledger, report, env === undefined ? undefined : gitTracking(env));
+  undo(mine, ledger, report, guard);
   return report;
 }
 
@@ -290,27 +277,14 @@ function withProject(entry: LedgerEntry, project: string | undefined): LedgerEnt
   return project === undefined ? entry : { ...entry, project };
 }
 
-/** Answers which of the given paths of a project Git tracks now; paths outside its repository never are. */
-type Tracking = (project: string, paths: string[]) => Set<string>;
-
-function gitTracking(env: Env): Tracking {
-  const repos = new Map<string, { top: string; exclude: string } | undefined>();
-  return (project, paths) => {
-    if (!repos.has(project)) repos.set(project, gitRepository(project, env));
-    const repo = repos.get(project);
-    const tracked = new Set<string>();
-    if (repo === undefined) return tracked;
-    for (const path of paths) {
-      const canonical = canonicalPath(path);
-      if (canonical === repo.top || !isInside(repo.top, canonical)) continue;
-      const rel = relative(repo.top, canonical);
-      if (isTracked(repo.top, rel, env)) tracked.add(path);
-    }
-    return tracked;
-  };
+/** True if the guard lets `change` of `path` be made; otherwise reports the reason once and returns false. */
+function allowed(guard: Guard | undefined, project: string | undefined, path: string, change: Change, report: Report): boolean {
+  if (guard === undefined || project === undefined) return true;
+  const reason = guard.refuse(project, path, change);
+  if (reason === undefined) return true;
+  warnOnce(report, `skipped ${path}: ${reason}`);
+  return false;
 }
-
-const trackedWarning = (path: string) => `skipped ${path}: it is tracked by Git, and t3-bridge never edits a file tracked by Git`;
 
 /** The entry skill required by the activation, or undefined when there is nothing to point at. */
 function requireEntrySkill(manifest: Manifest, activation: Activation): string | undefined {
@@ -340,12 +314,24 @@ function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
   }
 }
 
-function copySkill(id: string, source: string, folder: string, added: Ledger): LedgerEntry {
-  ensureDir(folder, added);
+function copySkill(
+  id: string,
+  source: string,
+  folder: string,
+  added: Ledger,
+  project: string | undefined,
+  check: Check,
+  guard: Guard,
+): LedgerEntry {
+  ensureDir(folder, added, check);
   const dest = join(folder, basename(source));
   const sha256: Record<string, string> = {};
-  const entry: LedgerEntry = { plugin: id, kind: "skill", path: dest, files: [], dirs: [], sha256 };
+  const entry = withProject({ plugin: id, kind: "skill", path: dest, files: [], dirs: [], sha256 }, project) as Extract<
+    LedgerEntry,
+    { kind: "skill" }
+  >;
   const walk = (from: string, rel: string) => {
+    check(join(dest, rel), "create");
     mkdirSync(join(dest, rel));
     entry.dirs.push(rel);
     for (const item of readdirSync(from).sort()) {
@@ -353,6 +339,7 @@ function copySkill(id: string, source: string, folder: string, added: Ledger): L
       const itemPath = join(from, item);
       if (statSync(itemPath).isDirectory()) walk(itemPath, itemRel);
       else {
+        check(join(dest, itemRel), "create");
         copyFileSync(itemPath, join(dest, itemRel), constants.COPYFILE_EXCL);
         entry.files.push(itemRel);
         sha256[itemRel] = fileHash(join(dest, itemRel));
@@ -362,50 +349,49 @@ function copySkill(id: string, source: string, folder: string, added: Ledger): L
   try {
     walk(source, "");
   } catch (error) {
-    if (entry.dirs.length > 0) undo([entry], added, { notes: [], warnings: [] });
+    if (entry.dirs.length > 0) undo([entry], added, { notes: [], warnings: [] }, guard);
     throw error;
   }
   return entry;
 }
 
-function appendBlock(id: string, file: string, block: string, added: Ledger): LedgerEntry {
+function appendBlock(id: string, file: string, block: string, added: Ledger, project: string | undefined, check: Check): LedgerEntry {
   // Bytes, not text: the file may hold bytes that are not UTF-8, and removal must restore it exactly.
   let content = Buffer.alloc(0);
-  if (pathExists(file)) content = readFileSync(file);
-  else {
-    ensureDir(dirname(file), added);
+  if (pathExists(file)) {
+    check(file, "append");
+    content = readFileSync(file);
+  } else {
+    ensureDir(dirname(file), added, check);
+    check(file, "create");
     writeFileSync(file, "", { flag: "wx" });
     added.createdFiles.push(file);
   }
   const separator = content.length === 0 ? "" : content[content.length - 1] === 0x0a ? "\n" : "\n\n";
   const text = `${separator}${block}\n`;
   appendFileSync(file, text);
-  return { plugin: id, kind: "block", path: file, text };
+  return withProject({ plugin: id, kind: "block", path: file, text }, project);
 }
 
 /**
  * Removes the given entries (newest first), then the created files and folders that became empty.
- * With `tracking`, nothing in a project that Git tracks at removal time is removed: a file Git tracks, or a
- * folder holding a path Git tracks, is left as it is, reported, and no longer recorded.
+ * With `guard`, every removal in a project goes through it: what it refuses (a file Git tracks now, a folder
+ * holding a path Git tracks, a file with another name, a path outside the project) is left as it is,
+ * reported, and no longer recorded.
  */
-function undo(entries: LedgerEntry[], ledger: Ledger, report: Report, tracking?: Tracking): void {
+function undo(entries: LedgerEntry[], ledger: Ledger, report: Report, guard?: Guard): void {
   for (const entry of [...entries].reverse()) {
-    if (entry.kind === "skill") removeSkill(entry, report, tracking);
-    else removeBlock(entry, report, tracking);
+    if (entry.kind === "skill") removeSkill(entry, report, guard);
+    else removeBlock(entry, report, guard);
   }
   // A created file or folder belongs to the project of an entry at it or below it.
   const projectEntries = [...entries, ...ledger.entries].filter((entry) => entry.project !== undefined);
-  const trackedNow = (path: string): boolean => {
-    if (tracking === undefined) return false;
-    const project = projectEntries.find((entry) => isInside(path, entry.path))?.project;
-    if (project === undefined || !tracking(project, [path]).has(path)) return false;
-    warnOnce(report, trackedWarning(path));
-    return true;
-  };
+  const mayRemove = (path: string): boolean =>
+    allowed(guard, projectEntries.find((entry) => isInside(path, entry.path))?.project, path, "remove", report);
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
     if (!pathExists(file)) return false;
     if (lstatSync(file).isFile() && statSync(file).size === 0) {
-      if (trackedNow(file)) return false;
+      if (!mayRemove(file)) return false;
       unlinkSync(file);
       report.notes.push(`removed ${file}`);
       return false;
@@ -415,7 +401,7 @@ function undo(entries: LedgerEntry[], ledger: Ledger, report: Report, tracking?:
   ledger.createdDirs = [...ledger.createdDirs]
     .sort((a, b) => b.length - a.length)
     .filter((dir) => {
-      if (isEmptyDir(dir) && trackedNow(dir)) return false;
+      if (isEmptyDir(dir) && !mayRemove(dir)) return false;
       return !removeEmptyDir(dir);
     })
     .reverse();
@@ -434,16 +420,11 @@ function isEmptyDir(dir: string): boolean {
   }
 }
 
-function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report, tracking?: Tracking): void {
-  const present = entry.files.map((file) => join(entry.path, file)).filter(pathExists);
-  const tracked = tracking !== undefined && entry.project !== undefined ? tracking(entry.project, present) : new Set<string>();
+function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report, guard?: Guard): void {
   for (const file of entry.files) {
     const path = join(entry.path, file);
     if (!pathExists(path)) continue;
-    if (tracked.has(path)) {
-      report.warnings.push(trackedWarning(path));
-      continue;
-    }
+    if (!allowed(guard, entry.project, path, "remove", report)) continue;
     const recorded = entry.sha256?.[file];
     if (recorded !== undefined && (!lstatSync(path).isFile() || fileHash(path) !== recorded)) {
       report.warnings.push(`kept ${path}: it was changed after t3-bridge added it`);
@@ -453,34 +434,29 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Rep
   }
   const dirs = [...entry.dirs].sort((a, b) => b.split(sep).length - a.split(sep).length || b.length - a.length);
   let removed = true;
-  let keptTracked = false;
+  let refused = false;
   for (const dir of dirs) {
     const path = join(entry.path, dir);
-    const keep =
-      tracking !== undefined && entry.project !== undefined && isEmptyDir(path) && tracking(entry.project, [path]).has(path);
-    if (keep) warnOnce(report, trackedWarning(path));
+    const keep = isEmptyDir(path) && !allowed(guard, entry.project, path, "remove", report);
     if ((keep || !removeEmptyDir(path)) && dir === "") {
       removed = false;
-      keptTracked = keep;
+      refused = keep;
     }
   }
   if (removed) report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
-  else if (!keptTracked) report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add or that changed since`);
+  else if (!refused) report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add or that changed since`);
 }
 
 function fileHash(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Report, tracking?: Tracking): void {
+function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Report, guard?: Guard): void {
   if (!pathExists(entry.path)) {
     report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
     return;
   }
-  if (tracking !== undefined && entry.project !== undefined && tracking(entry.project, [entry.path]).has(entry.path)) {
-    report.warnings.push(trackedWarning(entry.path));
-    return;
-  }
+  if (!allowed(guard, entry.project, entry.path, "strip", report)) return;
   const content = readFileSync(entry.path);
   const text = Buffer.from(entry.text, "utf8");
   const index = content.lastIndexOf(text);
@@ -505,38 +481,18 @@ function removeEmptyDir(dir: string): boolean {
   }
 }
 
-/** Creates `dir` and its missing parents, recording each folder it creates. */
-function ensureDir(dir: string, added: Ledger): void {
+/** Creates `dir` and its missing parents, asking `check` before each and recording each folder it creates. */
+function ensureDir(dir: string, added: Ledger, check: Check): void {
   const missing: string[] = [];
   for (let current = dir; !pathExists(current); current = dirname(current)) {
     missing.unshift(current);
     if (dirname(current) === current) break;
   }
   for (const folder of missing) {
+    check(folder, "create");
     mkdirSync(folder);
     added.createdDirs.push(folder);
   }
-}
-
-function pathExists(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The path with symbolic links of its existing part resolved, so two names of one file count once. */
-export function canonicalPath(path: string): string {
-  const missing: string[] = [];
-  let current = resolve(path);
-  while (!existsSync(current)) {
-    if (dirname(current) === current) return resolve(path);
-    missing.unshift(basename(current));
-    current = dirname(current);
-  }
-  return join(realpathSync(current), ...missing);
 }
 
 function uniqueCanonical(paths: string[]): string[] {
