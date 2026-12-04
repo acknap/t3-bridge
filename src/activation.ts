@@ -94,6 +94,7 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   ];
 
   const operations: Operation[] = [];
+  const created: CreatedPaths[] = [];
   if (options.projects === undefined || options.projects.length === 0) {
     operations.push(...plan(ctx.targets.skillFolders, ctx.targets.instructionFiles));
   } else {
@@ -102,7 +103,7 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
         ctx.targets.projectSkillFolders.map((folder) => join(project, folder)),
         ctx.targets.projectInstructionFiles.map((file) => join(project, file)),
       ).map((operation) => ({ ...operation, project }));
-      operations.push(...projectOperations(manifest.id, project, planned, ctx.env, report));
+      operations.push(...projectOperations(manifest.id, project, planned, ctx.env, report, created));
     }
   }
 
@@ -119,6 +120,7 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
         report.notes.push(`added the ${manifest.id} block to ${operation.file}`);
       }
     }
+    for (const paths of created) verifyIgnored(manifest.id, paths, ctx.env);
   } catch (error) {
     undo(added.entries, added, { notes: [], warnings: [] });
     throw error;
@@ -129,15 +131,31 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   return report;
 }
 
+/** Paths (relative to `top`, with "/") that enabling creates in one repository and lists in its exclude file. */
+interface CreatedPaths {
+  top: string;
+  exclude: string;
+  rels: string[];
+}
+
 /**
  * In a Git repository: drops operations on tracked paths (with a warning), and lists every path the
  * remaining operations will create in .git/info/exclude, so that `git status` does not change.
+ * Adds those paths to `created`, so that they can be verified once written.
  */
-function projectOperations(id: string, project: string, planned: Operation[], env: Env, report: Report): Operation[] {
+function projectOperations(
+  id: string,
+  project: string,
+  planned: Operation[],
+  env: Env,
+  report: Report,
+  created: CreatedPaths[],
+): Operation[] {
   const repo = gitRepository(project, env);
   if (repo === undefined) return planned;
   const kept: Operation[] = [];
   const excluded: string[] = [];
+  const rels: string[] = [];
   for (const operation of planned) {
     const path = operation.type === "skill" ? join(operation.folder, operation.name) : operation.file;
     const rel = relative(repo.top, canonicalPath(path));
@@ -147,9 +165,13 @@ function projectOperations(id: string, project: string, planned: Operation[], en
       continue;
     }
     kept.push(operation);
-    if (inRepo && !pathExists(path)) excluded.push(`/${gitignoreEscape(rel)}${operation.type === "skill" ? "/" : ""}`);
+    if (inRepo && !pathExists(path)) {
+      excluded.push(`/${gitignoreEscape(rel)}${operation.type === "skill" ? "/" : ""}`);
+      rels.push(rel.split(sep).join("/"));
+    }
   }
   if (excluded.length > 0) {
+    created.push({ top: repo.top, exclude: repo.exclude, rels });
     kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false, project });
   }
   return kept;
@@ -158,6 +180,28 @@ function projectOperations(id: string, project: string, planned: Operation[], en
 function git(cwd: string, args: string[], env: Env): string | undefined {
   const result = spawnSync("git", args, { cwd, env, encoding: "utf8" });
   return result.status === 0 ? result.stdout : undefined;
+}
+
+/**
+ * Asks Git whether any path enabling created shows in `git status`, which happens when an existing rule
+ * (for example a negation in a .gitignore) overrides the exclude file. Throws naming the path and the rule.
+ */
+function verifyIgnored(id: string, created: CreatedPaths, env: Env): void {
+  const pathspecs = created.rels.map((rel) => `:(literal)${rel}`);
+  const status = git(created.top, ["status", "--porcelain", "-z", "--untracked-files=all", "--", ...pathspecs], env);
+  if (status === undefined) throw new Error(`cannot enable "${id}": cannot ask Git for the status of ${created.top}`);
+  const shown = status.split("\0").find((line) => line.length > 3)?.slice(3);
+  if (shown === undefined) return;
+  const result = spawnSync("git", ["check-ignore", "-v", "-n", "--no-index", "--", shown], { cwd: created.top, env, encoding: "utf8" });
+  const match = /^(.*):(\d+):(.*)\t/.exec(result.stdout ?? "");
+  const cause =
+    match !== null && match[1] !== ""
+      ? `the rule "${match[3]}" in ${match[1]}:${match[2]} overrides the entry t3-bridge adds to ${created.exclude}`
+      : `no rule ignores it`;
+  throw new Error(
+    `cannot enable "${id}": ${join(created.top, shown)} would show in git status, because ${cause}; ` +
+      `change that rule or enable the plugin without this project`,
+  );
 }
 
 /** The repository holding `dir`: its top folder and its info/exclude file, or undefined outside Git. */

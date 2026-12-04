@@ -196,3 +196,24 @@ test("disable never deletes a skill file that Git began tracking after enable, a
   assert.equal(existsSync(join(project, ".agents/skills/skilled-entry/references")), false);
   assert.equal(existsSync(join(project, ".claude/skills")), false);
 });
+
+test("enable fails and changes nothing when an existing Git rule would show a created file in git status", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo();
+  writeFileSync(join(project, ".gitignore"), "*\n!AGENTS.md\n");
+  git(project, "add", "-f", ".gitignore");
+  git(project, "commit", "-q", "-m", "ignore rules");
+  const before = projectState(project);
+  const stateBefore = snapshotObject(env.T3_BRIDGE_HOME!);
+  assert.equal(git(project, "status", "--porcelain"), "");
+
+  const result = runCli(["enable", skilled, "--project", project], { env });
+  assert.equal(result.status, 1, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
+  assert.match(result.stderr, /AGENTS\.md/);
+  assert.match(result.stderr, /"!AGENTS\.md" in \.gitignore:2/);
+  assert.equal(git(project, "status", "--porcelain"), "");
+  assert.deepEqual(projectState(project), before, "working tree, .gitignore and exclude file unchanged");
+  assert.deepEqual(snapshotObject(env.T3_BRIDGE_HOME!), stateBefore);
+  assert.match(ok(runCli(["list"], { env })).stdout, /^No plugins enabled\.$/m);
+});
