@@ -19,7 +19,8 @@
     "build": "tsc",
     "pretest": "tsc",
     "test": "node --test",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "lint:names": "git grep -niE \"claude|codex|anthropic|openai|gemini|antigravity|grok|opencode\" -- src examples; test $? -eq 1"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
