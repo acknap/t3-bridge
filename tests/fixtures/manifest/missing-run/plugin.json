@@ -1,0 +1,2 @@
+{ "apiVersion": 1, "id": "missing-run", "version": "0.1.0", "description": "Command file is missing.",
+  "commands": { "missing-run.go": { "run": "bin/missing.mjs", "description": "Does not exist." } } }

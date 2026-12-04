@@ -1,0 +1,21 @@
+{
+  "apiVersion": 1,
+  "id": "valid",
+  "version": "1.2.3",
+  "description": "A valid plugin with every optional part.",
+  "skills": "skills",
+  "activation": "always",
+  "entrySkill": "valid-skill",
+  "commands": {
+    "valid.echo": { "run": "bin/echo.mjs", "description": "Echoes its input." }
+  },
+  "hooks": {
+    "run.finished": "bin/hook.mjs",
+    "custom.event": "bin/hook.mjs",
+    "schedule": [{ "cron": "*/5 * * * *", "run": "bin/hook.mjs" }]
+  },
+  "config": {
+    "greeting": { "type": "string", "description": "Greeting word.", "default": "hello" },
+    "limit": { "type": "number", "description": "Line limit." }
+  }
+}
