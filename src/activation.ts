@@ -106,7 +106,7 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
         ctx.targets.projectSkillFolders.map((folder) => join(project, folder)).filter(inProject),
         ctx.targets.projectInstructionFiles.map((file) => join(project, file)).filter(inProject),
       ).map((operation) => ({ ...operation, project }));
-      operations.push(...projectOperations(manifest.id, project, planned, ctx.env, report, created));
+      operations.push(...projectOperations(manifest.id, project, planned, ctx, report, created));
     }
   }
 
@@ -179,18 +179,22 @@ interface CreatedPaths {
 }
 
 /**
- * In a Git repository: drops operations on tracked paths (with a warning), and lists every path the
- * remaining operations will create in .git/info/exclude, so that `git status` does not change.
- * Adds those paths to `created`, so that they can be verified once written.
+ * In a Git repository: drops operations on tracked paths (with a warning), and lists in .git/info/exclude
+ * every path the remaining operations write to that t3-bridge creates: now, or earlier for another plugin
+ * (an instruction file several plugins share). So each created path stays excluded while any plugin that
+ * uses it is enabled, and `git status` does not change. Adds those paths to `created`, so that they can be
+ * verified once written.
  */
 function projectOperations(
   id: string,
   project: string,
   planned: Operation[],
-  env: Env,
+  ctx: Context,
   report: Report,
   created: CreatedPaths[],
 ): Operation[] {
+  const env = ctx.env;
+  const createdEarlier = new Set([...ctx.ledger.createdFiles, ...ctx.ledger.createdDirs]);
   const repo = gitRepository(project, env);
   if (repo === undefined) return planned;
   const kept: Operation[] = [];
@@ -206,7 +210,7 @@ function projectOperations(
       continue;
     }
     kept.push(operation);
-    if (inRepo && !pathExists(path)) {
+    if (inRepo && (!pathExists(path) || createdEarlier.has(path))) {
       excluded.push(`/${gitignoreEscape(rel)}${operation.type === "skill" ? "/" : ""}`);
       rels.push(rel.split(sep).join("/"));
     }

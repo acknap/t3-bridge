@@ -337,3 +337,29 @@ test("project scope never writes through a link into another Git repository insi
   ok(runCli(["disable", "skilled"], { env }));
   assert.deepEqual(projectState(nested), nestedBefore);
 });
+
+function permutations<T>(items: T[]): T[][] {
+  if (items.length <= 1) return [items];
+  return items.flatMap((item, i) => permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]));
+}
+
+test("an instruction file created for several plugins stays excluded until the last one is disabled, in every order", () => {
+  const parent = tempDir("t3b-plugins-");
+  const ids = ["one", "two", "three"];
+  for (const id of ids) makePlugin(parent, id);
+  for (const count of [2, 3]) {
+    for (const order of permutations(ids.slice(0, count))) {
+      const env = installedEnv(fakeHome());
+      const project = gitRepo();
+      const before = projectState(project);
+      for (const id of ids.slice(0, count)) ok(runCli(["enable", join(parent, id), "--project", project], { env }));
+      assert.equal(git(project, "status", "--porcelain"), "", `${count} enabled`);
+      for (const [i, id] of order.entries()) {
+        ok(runCli(["disable", id], { env }));
+        assert.equal(git(project, "status", "--porcelain"), "", `order ${order.join(",")}: after disabling ${id}`);
+        if (i < order.length - 1) assert.ok(existsSync(join(project, "AGENTS.md")), "AGENTS.md still holds another plugin's block");
+      }
+      assert.deepEqual(projectState(project), before, `order ${order.join(",")}: project and exclude file restored`);
+    }
+  }
+});
