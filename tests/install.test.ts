@@ -87,3 +87,27 @@ test("uninstall keeps files in T3_BRIDGE_HOME that t3-bridge did not add", () =>
   assert.deepEqual(readdirSync(join(home, ".t3-bridge")), ["targets.json"]);
   assert.match(result.stdout + result.stderr, /targets\.json/);
 });
+
+test("uninstall removes exactly the folders install created for T3_BRIDGE_HOME, parents included, and none that existed before", () => {
+  const home = fakeHome();
+  for (const [name, prepare] of [
+    ["missing parent", (t: string) => join(t, "new", "bridge")],
+    ["existing empty folder", (t: string) => (mkdirSync(join(t, "existing")), join(t, "existing"))],
+  ] as const) {
+    const t = tempDir("t3b-state-");
+    const bridgeHome = prepare(t);
+    const env = cleanEnv({ HOME: home, T3_BRIDGE_HOME: bridgeHome });
+    const before = snapshotObject(t);
+
+    const install = runCli(["install"], { env });
+    assert.equal(install.status, 0, install.stderr);
+    assert.ok(existsSync(join(bridgeHome, "config.json")), name);
+    const uninstall = runCli(["uninstall"], { env });
+    assert.equal(uninstall.status, 0, uninstall.stderr);
+    assert.deepEqual(snapshotObject(t), before, `${name}: the listing after uninstall equals the one before install`);
+    if (name === "existing empty folder") {
+      assert.doesNotMatch(uninstall.stdout, /removed/, "does not claim to have removed the folder");
+      assert.match(uninstall.stdout, /kept the empty folder .*existed before install/);
+    }
+  }
+});

@@ -25,6 +25,7 @@ import {
   writeLedger,
   type Config,
   type Env,
+  type HomeRemoval,
   type Ledger,
   type LedgerEntry,
   type PluginEntry,
@@ -607,10 +608,10 @@ export function disablePlugin(id: string, env: Env = process.env): Report {
 
 /**
  * Disables every enabled plugin (passing each report to `onDisabled`) and removes t3-bridge's own files,
- * holding the lock throughout so that no other command adds anything meanwhile. Returns the names of
- * entries left in t3-bridge's folder because t3-bridge did not create them.
+ * holding the lock throughout so that no other command adds anything meanwhile. Returns what was left of
+ * t3-bridge's folder (see removeHome).
  */
-export function uninstallAll(onDisabled: (id: string, report: Report) => void, env: Env = process.env): string[] {
+export function uninstallAll(onDisabled: (id: string, report: Report) => void, env: Env = process.env): HomeRemoval {
   return withLock(env, () => {
     const config = readConfig(env);
     for (const [id, entry] of Object.entries(config.plugins)) {

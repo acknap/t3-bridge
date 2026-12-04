@@ -13,7 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Activation } from "./manifest.ts";
 
 export type Env = Record<string, string | undefined>;
@@ -55,6 +55,11 @@ export interface Ledger {
   createdDirs: string[];
   /** Files t3-bridge created empty before adding a block; removed once empty again. */
   createdFiles: string[];
+  /**
+   * Folders `install` created for t3-bridge's own folder, outermost first (its missing parents, then the
+   * folder itself); empty if the folder existed before. `uninstall` removes exactly these, once empty.
+   */
+  homeDirs?: string[];
 }
 
 export class NotInstalledError extends Error {
@@ -97,33 +102,63 @@ export function emptyLedger(): Ledger {
 /** Creates t3-bridge's folder, config.json and ledger.json. Returns false if it was already installed. */
 export function install(env: Env = process.env): boolean {
   if (isInstalled(env)) return false;
-  mkdirSync(bridgeHome(env), { recursive: true });
-  if (!existsSync(ledgerPath(env))) writeJsonAtomic(ledgerPath(env), emptyLedger());
+  const home = bridgeHome(env);
+  const first = mkdirSync(home, { recursive: true });
+  const homeDirs: string[] = [];
+  if (first !== undefined) {
+    for (let dir = home; ; dir = dirname(dir)) {
+      homeDirs.unshift(dir);
+      if (dir === first || dirname(dir) === dir) break;
+    }
+  }
+  if (!existsSync(ledgerPath(env))) writeJsonAtomic(ledgerPath(env), { ...emptyLedger(), homeDirs } satisfies Ledger);
   writeJsonAtomic(configPath(env), { plugins: {} } satisfies Config);
   return true;
 }
 
+/** What `uninstall` left of t3-bridge's folder. */
+export interface HomeRemoval {
+  /** Names of entries left in the folder because t3-bridge did not create them. */
+  left: string[];
+  /** True if the folder is kept because it existed before `install`. */
+  existedBefore: boolean;
+}
+
 /**
- * Removes the files t3-bridge keeps in its folder, then the folder if it is empty.
- * Returns the names of entries left in place because t3-bridge did not create them.
+ * Removes the files t3-bridge keeps in its folder, then, once empty, exactly the folders `install` created
+ * for it (the folder and its missing parents, innermost first). A folder that existed before is kept.
  */
-export function removeHome(env: Env = process.env): string[] {
+export function removeHome(env: Env = process.env): HomeRemoval {
   const home = bridgeHome(env);
-  if (!existsSync(home)) return [];
+  if (!existsSync(home)) return { left: [], existedBefore: false };
+  let homeDirs: string[] | undefined;
+  try {
+    homeDirs = readLedger(env).homeDirs;
+  } catch {
+    homeDirs = undefined; // unreadable ledger: treat the folder as created by install, as before homeDirs existed
+  }
   for (const name of readdirSync(home)) {
     if (name === "config.json" || name === "ledger.json" || name === "lock" || /^(config|ledger)\.json\.\d+\.tmp$/.test(name)) {
       unlinkFile(join(home, name));
     }
   }
   const left = readdirSync(home).sort();
-  if (left.length > 0) return left;
-  try {
-    rmdirSync(home);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw error;
-    return readdirSync(home).sort();
+  if (left.length > 0) return { left, existedBefore: false };
+  // A ledger written before homeDirs was recorded: the folder alone counts as created by install.
+  const created = homeDirs ?? [home];
+  if (!created.includes(home)) return { left: [], existedBefore: true };
+  for (const dir of [...created].reverse()) {
+    try {
+      rmdirSync(dir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") continue;
+      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+      if (dir === home) return { left: readdirSync(home).sort(), existedBefore: false };
+      break; // a parent that now holds other files stays, and so do its parents
+    }
   }
-  return [];
+  return { left: [], existedBefore: false };
 }
 
 function unlinkFile(path: string): void {
@@ -242,11 +277,13 @@ export function readLedger(env: Env = process.env): Ledger {
   if (!isInstalled(env)) throw new NotInstalledError(bridgeHome(env));
   if (!existsSync(ledgerPath(env))) return emptyLedger();
   const ledger = readJson(ledgerPath(env)) as Partial<Ledger>;
-  return {
+  const out: Ledger = {
     entries: Array.isArray(ledger.entries) ? ledger.entries : [],
     createdDirs: Array.isArray(ledger.createdDirs) ? ledger.createdDirs : [],
     createdFiles: Array.isArray(ledger.createdFiles) ? ledger.createdFiles : [],
   };
+  if (Array.isArray(ledger.homeDirs)) out.homeDirs = ledger.homeDirs;
+  return out;
 }
 
 export function writeLedger(ledger: Ledger, env: Env = process.env): void {

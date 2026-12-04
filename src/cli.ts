@@ -147,7 +147,7 @@ function cmdInstall(args: string[]): number {
 function cmdUninstall(args: string[]): number {
   noArguments(args);
   // Fails with a clear message when not installed.
-  const left = uninstallAll((id, report) => {
+  const { left, existedBefore } = uninstallAll((id, report) => {
     process.stdout.write(`Disabled ${id}.\n`);
     printReport(report);
   });
@@ -155,6 +155,8 @@ function cmdUninstall(args: string[]): number {
     process.stdout.write(
       `Removed t3-bridge's configuration. Kept ${bridgeHome()} because it holds files t3-bridge did not add: ${left.join(", ")}\n`,
     );
+  } else if (existedBefore) {
+    process.stdout.write(`Uninstalled t3-bridge; kept the empty folder ${bridgeHome()}, which existed before install.\n`);
   } else process.stdout.write(`Uninstalled t3-bridge; removed ${bridgeHome()}.\n`);
   return EXIT_OK;
 }
