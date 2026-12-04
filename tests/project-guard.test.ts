@@ -551,3 +551,26 @@ test("two selected projects in one repository get one exclude block, with each p
     assert.deepEqual(projectState(project), before, order);
   }
 });
+
+test("the main worktree and a linked worktree selected together share one exclude file: one block, each line once, both clean", () => {
+  const env = installedEnv(fakeHome());
+  const { main, worktree, exclude } = linkedWorktree();
+  const excludeBefore = read(exclude);
+  const mainBefore = tree(main);
+  const worktreeBefore = tree(worktree);
+
+  ok(runCli(["enable", skilled, "--activation", "always", "--project", main, "--project", worktree], { env }));
+  const text = read(exclude);
+  assert.equal(count(text, "# BEGIN t3-bridge:skilled"), 1, text);
+  const lines = text.split("\n").filter((line) => line.startsWith("/"));
+  assert.deepEqual(lines, [...new Set(lines)], "each line once");
+  assert.ok(read(join(main, "AGENTS.md")).startsWith(BEGIN));
+  assert.ok(read(join(worktree, "AGENTS.md")).startsWith(BEGIN));
+  assert.equal(status(main), "");
+  assert.equal(status(worktree), "");
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.equal(read(exclude), excludeBefore);
+  assert.deepEqual(tree(main), mainBefore);
+  assert.deepEqual(tree(worktree), worktreeBefore);
+});
