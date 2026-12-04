@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accessSync, chmodSync, constants, existsSync, readFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadManifest } from "../src/manifest.ts";
 import { fixtures, runCli, tempDir } from "./helpers/cli.ts";
@@ -94,4 +94,21 @@ test("plugin check reports an executable without the execute permission", () => 
   const result = runCli(["plugin", "check", join(parent, "demo")]);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /commands\.demo\.hello\.run: "bin\/hello\.mjs" is not executable/);
+});
+
+test("plugin check requires each SKILL.md to be a regular file, not a folder", () => {
+  const dir = join(tempDir("t3b-skillmd-"), "demo");
+  mkdirSync(join(dir, "skills", "demo", "SKILL.md"), { recursive: true });
+  writeFileSync(
+    join(dir, "plugin.json"),
+    JSON.stringify({ apiVersion: 1, id: "demo", version: "1.0.0", description: "Demo.", skills: "skills" }),
+  );
+  const result = runCli(["plugin", "check", dir]);
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.ok(result.stdout.includes("skills/demo/SKILL.md"), result.stdout);
+  assert.match(result.stdout, /FAILED/);
+
+  rmdirSync(join(dir, "skills", "demo", "SKILL.md"));
+  writeFileSync(join(dir, "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: Demo skill.\n---\n");
+  assert.match(ok(runCli(["plugin", "check", dir])).stdout, /OK: plugin "demo" passed all checks/);
 });

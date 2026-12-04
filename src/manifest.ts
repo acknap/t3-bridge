@@ -155,7 +155,7 @@ export function validateManifest(dir: string): { manifest?: Manifest; problems: 
         problem(`skills: folder ${JSON.stringify(raw.skills)} does not exist`);
       } else {
         skills = declared;
-        skillNames = readSkillNames(declared, problem);
+        skillNames = readSkillNames(pluginDir, declared, problem);
       }
     }
   }
@@ -321,7 +321,7 @@ function isInside(parent: string, child: string): boolean {
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
 
-function readSkillNames(skillsDir: string, problem: (message: string) => void): string[] {
+function readSkillNames(pluginDir: string, skillsDir: string, problem: (message: string) => void): string[] {
   const names: string[] = [];
   for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
@@ -334,8 +334,14 @@ function readSkillNames(skillsDir: string, problem: (message: string) => void): 
       problem(`skills: skill name ${JSON.stringify(entry.name)} must match ${SKILL_NAME_PATTERN.source}`);
       continue;
     }
-    if (!existsSync(join(full, "SKILL.md"))) {
+    const skillMd = join(full, "SKILL.md");
+    if (!existsSync(skillMd)) {
       problem(`skills: ${JSON.stringify(entry.name)} has no SKILL.md`);
+      continue;
+    }
+    if (!statSync(skillMd).isFile()) {
+      const rel = relative(pluginDir, skillMd).split(sep).join("/");
+      problem(`skills: ${rel} is not a regular file; each skill needs a SKILL.md file`);
       continue;
     }
     names.push(entry.name);
