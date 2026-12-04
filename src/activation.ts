@@ -90,12 +90,12 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   const plan = (skillFolders: string[], instructionFiles: string[]): Operation[] => [
     ...(skillsDir === undefined
       ? []
-      : uniqueCanonical(skillFolders).flatMap((folder) =>
+      : uniqueTargets(skillFolders).flatMap((folder) =>
           manifest.skillNames.map((name): Operation => ({ type: "skill", name, source: join(skillsDir, name), folder })),
         )),
     ...(block === undefined
       ? []
-      : uniqueCanonical(instructionFiles).map((file): Operation => ({ type: "block", file, text: block, exclusive: true }))),
+      : uniqueTargets(instructionFiles).map((file): Operation => ({ type: "block", file, text: block, exclusive: true }))),
   ];
 
   const guard = new Guard(ctx.env);
@@ -496,8 +496,32 @@ function ensureDir(dir: string, added: Ledger, check: Check): void {
   }
 }
 
-function uniqueCanonical(paths: string[]): string[] {
-  return [...new Set(paths.map(canonicalPath))];
+/**
+ * The targets with each file or folder once, by file system identity: two names of one existing object
+ * (symbolic or hard links, or another mount of it) count once, as do two paths to a destination that does
+ * not exist yet whose deepest existing folder is one object. Keeps the canonical path of the first name.
+ */
+export function uniqueTargets(paths: string[]): string[] {
+  const seen = new Map<string, string>();
+  for (const path of paths) {
+    const key = identityKey(path);
+    if (!seen.has(key)) seen.set(key, canonicalPath(path));
+  }
+  return [...seen.values()];
+}
+
+/** Device and inode of `path`, or of its deepest existing folder followed by the missing names. */
+function identityKey(path: string): string {
+  const missing: string[] = [];
+  for (let current = resolve(path); ; current = dirname(current)) {
+    try {
+      const stat = statSync(current);
+      return [`${stat.dev}:${stat.ino}`, ...missing].join(sep);
+    } catch {
+      if (dirname(current) === current) return resolve(path);
+      missing.unshift(basename(current));
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -516,7 +540,7 @@ function resolveProjects(projects: string[] | undefined): string[] | undefined {
     if (!existsSync(full) || !statSync(full).isDirectory()) throw new Error(`project folder ${full} does not exist`);
     return realpathSync(full);
   });
-  return [...new Set(out)];
+  return uniqueTargets(out);
 }
 
 /** Finds the plugin folder for `enable <path-or-id>`. */

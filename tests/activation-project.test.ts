@@ -578,3 +578,21 @@ test("a project that Git confirms is in no repository is still used, with Git pr
     assert.deepEqual(snapshotObject(project), before);
   }
 });
+
+test("project instruction files that are two names (hard links) of one file are one target: planned once, skipped once with the reason", () => {
+  const env = installedEnv(fakeHome());
+  writeFileSync(join(env.T3_BRIDGE_HOME!, "targets.json"), JSON.stringify({ projectInstructionFiles: ["AGENTS.md", "CLAUDE.md"] }));
+  const project = gitRepo();
+  writeFileSync(join(project, "AGENTS.md"), "rules\n");
+  linkSync(join(project, "AGENTS.md"), join(project, "CLAUDE.md"));
+  appendFileSync(join(project, ".git", "info", "exclude"), "/AGENTS.md\n/CLAUDE.md\n");
+  const before = projectState(project);
+
+  const result = ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+  assert.equal(read(join(project, "AGENTS.md")), "rules\n");
+  assert.equal(result.stderr.split("2 names (hard links)").length - 1, 1, `one warning for the one file: ${result.stderr}`);
+  assert.ok(existsSync(join(project, ".agents", "skills", "skilled-entry", "SKILL.md")), "the skills are still added");
+  assert.equal(status(project), "");
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(project), before);
+});

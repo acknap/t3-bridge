@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtures, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
 import { fakeHome, installedEnv, makePlugin } from "./helpers/plugins.ts";
@@ -211,4 +211,49 @@ test("a skill folder that is a symbolic link to another configured skill folder 
   assert.ok(existsSync(join(home, ".agents/skills/skilled-entry/SKILL.md")));
   ok(runCli(["disable", "skilled"], { env }));
   assert.deepEqual(snapshotObject(home), before);
+});
+
+// One instruction edit per distinct file (repair round 4, finding 2): two configured names of one file
+// (hard links) get one block, and disable restores the bytes and keeps the names linked.
+test("an instruction file with two configured names (hard links) gets one block; disable restores it and keeps the link", () => {
+  const home = fakeHome("rules");
+  mkdirSync(join(home, ".codex"));
+  linkSync(join(home, ".claude", "CLAUDE.md"), join(home, ".codex", "AGENTS.md"));
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+  const inode = statSync(join(home, ".claude", "CLAUDE.md")).ino;
+
+  ok(runCli(["enable", skilled], { env }));
+  for (const name of [".claude/CLAUDE.md", ".codex/AGENTS.md"]) {
+    const text = read(join(home, name));
+    assert.equal(count(text, BEGIN), 1, `${name}: one block`);
+    assert.equal(count(text, END), 1, `${name}: one end marker`);
+    assert.equal(statSync(join(home, name)).ino, inode, `${name}: still the same file`);
+  }
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+  assert.equal(read(join(home, ".codex", "AGENTS.md")), "rules");
+  assert.equal(statSync(join(home, ".codex", "AGENTS.md")).ino, inode, "the names are still one file");
+  assert.equal(statSync(join(home, ".codex", "AGENTS.md")).nlink, 2);
+});
+
+test("distinct existing instruction files each get one block, also next to a hard-linked pair", () => {
+  const home = fakeHome("rules");
+  mkdirSync(join(home, ".codex"));
+  writeFileSync(join(home, ".codex", "AGENTS.md"), "other rules\n");
+  mkdirSync(join(home, "extra"));
+  linkSync(join(home, ".codex", "AGENTS.md"), join(home, "extra", "ALIAS.md"));
+  const env = installedEnv(home);
+  writeFileSync(
+    join(env.T3_BRIDGE_HOME!, "targets.json"),
+    JSON.stringify({ instructionFiles: ["~/.claude/CLAUDE.md", "~/.codex/AGENTS.md", "~/extra/ALIAS.md"] }),
+  );
+  const before = snapshotObject(home);
+  ok(runCli(["enable", skilled], { env }));
+  for (const name of [".claude/CLAUDE.md", ".codex/AGENTS.md", "extra/ALIAS.md"]) {
+    assert.equal(count(read(join(home, name)), BEGIN), 1, `${name}: one block`);
+  }
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+  assert.equal(statSync(join(home, "extra", "ALIAS.md")).ino, statSync(join(home, ".codex", "AGENTS.md")).ino);
 });
