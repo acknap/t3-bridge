@@ -188,3 +188,27 @@ test("uninstall disables every plugin and restores HOME", () => {
   assert.deepEqual(snapshotObject(home), before);
   assert.equal(existsSync(env.T3_BRIDGE_HOME!), false);
 });
+
+test("an instruction file with bytes that are not UTF-8 is restored byte for byte", () => {
+  const home = fakeHome();
+  writeFileSync(join(home, ".claude", "CLAUDE.md"), Buffer.from([0x23, 0x20, 0xff, 0xfe, 0xc3, 0x0a, 0x61]));
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+  ok(runCli(["enable", skilled], { env }));
+  assert.equal(count(read(join(home, ".claude", "CLAUDE.md")), BEGIN), 1);
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+});
+
+test("a skill folder that is a symbolic link to another configured skill folder gets each skill once", () => {
+  const home = fakeHome();
+  mkdirSync(join(home, ".agents", "skills"), { recursive: true });
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  symlinkSync(join(home, ".agents", "skills"), join(home, ".claude", "skills"));
+  const env = installedEnv(home);
+  const before = snapshotObject(home);
+  ok(runCli(["enable", skilled, "--activation", "auto"], { env }));
+  assert.ok(existsSync(join(home, ".agents/skills/skilled-entry/SKILL.md")));
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(home), before);
+});

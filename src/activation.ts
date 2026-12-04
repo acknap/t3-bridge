@@ -214,7 +214,7 @@ function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
   if (!statSync(operation.file).isFile()) {
     throw new Error(`cannot enable "${id}": ${operation.file} is not a regular file`);
   }
-  if (readFileSync(operation.file, "utf8").includes(beginMarker(id))) {
+  if (readFileSync(operation.file).includes(beginMarker(id))) {
     throw new Error(`cannot enable "${id}": ${operation.file} already contains a t3-bridge block for "${id}"`);
   }
 }
@@ -246,14 +246,15 @@ function copySkill(id: string, source: string, folder: string, added: Ledger): L
 }
 
 function appendBlock(id: string, file: string, block: string, added: Ledger): LedgerEntry {
-  let content = "";
-  if (pathExists(file)) content = readFileSync(file, "utf8");
+  // Bytes, not text: the file may hold bytes that are not UTF-8, and removal must restore it exactly.
+  let content = Buffer.alloc(0);
+  if (pathExists(file)) content = readFileSync(file);
   else {
     ensureDir(dirname(file), added);
     writeFileSync(file, "", { flag: "wx" });
     added.createdFiles.push(file);
   }
-  const separator = content === "" ? "" : content.endsWith("\n") ? "\n" : "\n\n";
+  const separator = content.length === 0 ? "" : content[content.length - 1] === 0x0a ? "\n" : "\n\n";
   const text = `${separator}${block}\n`;
   appendFileSync(file, text);
   return { plugin: id, kind: "block", path: file, text };
@@ -302,13 +303,14 @@ function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Rep
     report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
     return;
   }
-  const content = readFileSync(entry.path, "utf8");
-  const index = content.lastIndexOf(entry.text);
+  const content = readFileSync(entry.path);
+  const text = Buffer.from(entry.text, "utf8");
+  const index = content.lastIndexOf(text);
   if (index < 0) {
     report.warnings.push(`the ${entry.plugin} block in ${entry.path} was changed or removed; left the file as it is`);
     return;
   }
-  writeFileSync(entry.path, content.slice(0, index) + content.slice(index + entry.text.length));
+  writeFileSync(entry.path, Buffer.concat([content.subarray(0, index), content.subarray(index + text.length)]));
   report.notes.push(`removed the ${entry.plugin} block from ${entry.path}`);
 }
 
