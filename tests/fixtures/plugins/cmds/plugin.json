@@ -1,0 +1,17 @@
+{
+  "apiVersion": 1,
+  "id": "cmds",
+  "version": "0.2.0",
+  "description": "Fixture plugin with commands that succeed and fail in every documented way.",
+  "commands": {
+    "cmds.echo": { "run": "bin/echo.mjs", "description": "Returns the request it received." },
+    "cmds.text": { "run": "bin/text.sh", "description": "A POSIX shell command that returns a string." },
+    "cmds.fail": { "run": "bin/fail.mjs", "description": "Answers ok: false." },
+    "cmds.bad-json": { "run": "bin/bad-json.mjs", "description": "Prints text that is not JSON." },
+    "cmds.exit": { "run": "bin/exit.mjs", "description": "Prints a valid response, then exits with code 3." },
+    "cmds.slow": { "run": "bin/slow.sh", "description": "A POSIX shell command that sleeps for 20 seconds." }
+  },
+  "config": {
+    "greeting": { "type": "string", "description": "A greeting.", "default": "hi" }
+  }
+}

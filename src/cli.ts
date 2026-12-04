@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { disablePlugin, enablePlugin, type EnableOptions, type Report } from "./activation.ts";
+import { runCommand } from "./commands.ts";
 import { bridgeHome, install, readConfig, removeHome } from "./home.ts";
 import { ACTIVATIONS, type Activation } from "./manifest.ts";
 
@@ -42,7 +43,27 @@ const handlers: Record<string, Handler> = {
   list: cmdList,
   enable: cmdEnable,
   disable: cmdDisable,
+  call: cmdCall,
 };
+
+async function cmdCall(args: string[]): Promise<number> {
+  const { positionals } = parse({ args, allowPositionals: true, options: {} });
+  if (positionals.length < 1 || positionals.length > 2) throw new UsageError("expected a command name and an optional JSON input");
+  const [name, json] = positionals as [string, string | undefined];
+  let input: unknown = {};
+  if (json !== undefined) {
+    try {
+      input = JSON.parse(json);
+    } catch (error) {
+      throw new UsageError(`input must be JSON: ${(error as Error).message}`);
+    }
+  }
+  const output = await runCommand(name, input);
+  if (output === undefined) return EXIT_OK;
+  const text = typeof output === "string" ? output : JSON.stringify(output, null, 2);
+  process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+  return EXIT_OK;
+}
 
 function printReport(report: Report): void {
   for (const note of report.notes) process.stdout.write(`  ${note}\n`);
