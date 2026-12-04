@@ -596,3 +596,142 @@ test("project instruction files that are two names (hard links) of one file are 
   ok(runCli(["disable", "skilled"], { env }));
   assert.deepEqual(projectState(project), before);
 });
+
+// The exclude file's exception is a location allowance for real Git metadata only (repair round 4,
+// finding 3): an exclude file that resolves elsewhere gets every protection of any other project path.
+
+/** Replaces the repository's exclude file with a symbolic link to `target`, moving its content there. */
+function linkExclude(project: string, target: string): void {
+  const exclude = join(project, ".git", "info", "exclude");
+  writeFileSync(target, readFileSync(exclude));
+  rmSync(exclude);
+  symlinkSync(target, exclude);
+}
+
+test("enable never appends to a Git-tracked file that the exclude file links to; the additions that need it are skipped and reported", () => {
+  const env = installedEnv(fakeHome());
+  const project = gitRepo();
+  linkExclude(project, join(project, "project.ignore"));
+  git(project, "add", "project.ignore");
+  git(project, "commit", "-q", "-m", "ignore rules");
+  const bytes = readFileSync(join(project, "project.ignore"));
+  const before = projectState(project);
+  assert.equal(status(project), "");
+
+  const result = ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+  assert.deepEqual(readFileSync(join(project, "project.ignore")), bytes, "the tracked file is unchanged");
+  assert.deepEqual(projectState(project), before, "nothing that would need the exclude file was added");
+  assert.equal(status(project), "");
+  const exclude = escape(join(realpathSync(project), ".git", "info", "exclude"));
+  assert.match(result.stderr, new RegExp(`skipped ${exclude}: .*tracked by Git`));
+  assert.match(result.stderr, /nothing that it would have to list was added: .*skilled-entry.*AGENTS\.md/);
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(join(project, "project.ignore")), bytes);
+  assert.deepEqual(projectState(project), before);
+});
+
+test("disable never strips a block from a Git-tracked file that the exclude file came to link to, and says why", () => {
+  const env = installedEnv(fakeHome());
+  const project = gitRepo();
+  ok(runCli(["enable", skilled, "--activation", "auto", "--project", project], { env }));
+  linkExclude(project, join(project, "project.ignore"));
+  git(project, "add", "project.ignore");
+  git(project, "commit", "-q", "-m", "ignore rules");
+  const bytes = readFileSync(join(project, "project.ignore"));
+
+  const result = ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(join(project, "project.ignore")), bytes, "the tracked file is unchanged");
+  assert.equal(status(project), "");
+  assert.match(result.stderr, new RegExp(`skipped ${escape(join(realpathSync(project), ".git", "info", "exclude"))}: .*tracked by Git`));
+  assert.equal(existsSync(join(project, ".agents")), false, "the skills are still removed");
+});
+
+test("enable never writes through an exclude file that links outside the project and its Git directory", () => {
+  const env = installedEnv(fakeHome());
+  const other = gitRepo({ "shared.ignore": "# shared\n" });
+  const project = gitRepo();
+  linkExclude(project, join(other, "outside.ignore"));
+  writeFileSync(join(other, "outside.ignore"), "# outside\n");
+  const otherBefore = snapshotObject(other);
+  const before = projectState(project);
+
+  const result = ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+  assert.deepEqual(snapshotObject(other), otherBefore, "the file outside is unchanged");
+  assert.deepEqual(projectState(project), before);
+  assert.match(result.stderr, /skipped .*\.git\/info\/exclude: it resolves to .*outside\.ignore, outside the project/);
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(snapshotObject(other), otherBefore);
+});
+
+test("the exclude file still works in a linked worktree and when it links to another file inside the Git directory", () => {
+  {
+    const env = installedEnv(fakeHome());
+    const main = gitRepo();
+    const worktree = join(tempDir("t3b-wt-"), "wt");
+    git(main, "worktree", "add", "-q", worktree);
+    const mainExclude = join(main, ".git", "info", "exclude");
+    const excludeBefore = read(mainExclude);
+    const treeBefore = snapshotObject(worktree);
+
+    ok(runCli(["enable", skilled, "--activation", "always", "--project", worktree], { env }));
+    assert.match(read(mainExclude), /^\/AGENTS\.md$/m, "the shared exclude file lists the created file");
+    assert.match(read(mainExclude), /^\/\.agents\/skills\/skilled-entry\/$/m);
+    assert.ok(read(join(worktree, "AGENTS.md")).includes(BEGIN));
+    assert.equal(status(worktree), "", "the linked worktree stays clean");
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.equal(read(mainExclude), excludeBefore);
+    assert.deepEqual(snapshotObject(worktree), treeBefore);
+  }
+  {
+    const env = installedEnv(fakeHome());
+    const project = gitRepo();
+    linkExclude(project, join(project, ".git", "info", "exclude.real"));
+    const before = projectState(project);
+    ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+    assert.match(read(join(project, ".git", "info", "exclude.real")), /^\/AGENTS\.md$/m);
+    assert.equal(status(project), "");
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(projectState(project), before);
+  }
+});
+
+test("the exclude file of a submodule (a Git directory inside the superproject's .git) still works", () => {
+  const env = installedEnv(fakeHome());
+  const source = gitRepo();
+  const superproject = gitRepo();
+  git(superproject, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "sub");
+  git(superproject, "commit", "-q", "-m", "submodule");
+  const sub = join(superproject, "sub");
+  const exclude = join(superproject, ".git", "modules", "sub", "info", "exclude");
+  const excludeBefore = read(exclude);
+  const treeBefore = snapshotObject(superproject);
+
+  ok(runCli(["enable", skilled, "--activation", "always", "--project", sub], { env }));
+  assert.match(read(exclude), /^\/AGENTS\.md$/m);
+  assert.equal(status(sub), "");
+  assert.equal(status(superproject), "");
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.equal(read(exclude), excludeBefore);
+  assert.deepEqual(snapshotObject(superproject), treeBefore);
+});
+
+test("an exclude file in a separate Git directory that another repository tracks is never changed; dependent additions are skipped", () => {
+  const env = installedEnv(fakeHome());
+  const outer = gitRepo();
+  const project = join(tempDir("t3b-sep-"), "project");
+  git(outer, "init", "-q", `--separate-git-dir=${join(outer, "gitdata")}`, project);
+  git(project, "commit", "-q", "--allow-empty", "-m", "initial");
+  git(outer, "add", "-f", "gitdata/info/exclude");
+  git(outer, "commit", "-q", "-m", "tracked metadata");
+  const exclude = join(outer, "gitdata", "info", "exclude");
+  const bytes = readFileSync(exclude);
+  const treeBefore = snapshotObject(project);
+
+  const result = ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+  assert.deepEqual(readFileSync(exclude), bytes);
+  assert.deepEqual(snapshotObject(project), treeBefore, "nothing that needs the exclude file was added");
+  assert.match(result.stderr, /gitdata\/info\/exclude: .*tracked by Git.*nothing that it would have to list was added/);
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(exclude), bytes);
+});

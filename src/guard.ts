@@ -11,9 +11,11 @@ import { isInside } from "./manifest.ts";
  * and the file system, then and there:
  * - which repository holds the project, and which holds the path (a repository created inside the project
  *   after enable counts); if Git cannot answer definitively, it throws GitError and nothing is changed;
- * - that the path resolves inside the selected project (the repository's exclude file and its info folder
- *   are the one exception), and, for an addition, into the project's own repository;
- * - that Git does not track the path (or, for a folder, any path below it) in the repository holding it;
+ * - that the path resolves inside the selected project, and, for an addition, into the project's own
+ *   repository; the one exception is a location allowance for real Git metadata: a path that resolves
+ *   inside the project repository's Git directory (its common directory, so linked worktrees are covered);
+ * - that Git does not track the path (or, for a folder, any path below it) in the repository whose working
+ *   tree holds the path it resolves to (for Git metadata, the working tree around the Git directory);
  * - for a change in place (appending or stripping a block), that the file has no other name (hard link),
  *   because Git could track the other name.
  * Whether t3-bridge created what it removes is the caller's part: the ledger and each file's recorded
@@ -26,8 +28,10 @@ export class GitError extends Error {}
 export interface Repository {
   /** The top folder of the working tree. */
   top: string;
-  /** The repository's info/exclude file. */
+  /** The repository's info/exclude file, as Git names it (an absolute path; links in it are not resolved). */
   exclude: string;
+  /** The repository's Git directory shared by all its worktrees (canonical). */
+  gitDir: string;
 }
 
 /**
@@ -73,8 +77,15 @@ export class Guard {
     const root = canonicalPath(project);
     const repo = this.repository(root);
     const canonical = canonicalPath(path);
-    if (repo !== null && (canonical === repo.exclude || canonical === dirname(repo.exclude))) {
-      // The exclude file, or its info folder: written outside the project, as decision 7 requires.
+    if (repo !== null && canonical !== repo.gitDir && isInside(repo.gitDir, canonical)) {
+      // Real Git metadata (the exclude file or its info folder, as decision 7 requires): allowed to be
+      // outside the project, but never a path Git tracks in the working tree around the Git directory.
+      if (change !== "use") {
+        const owner = workTreeRepository(canonical, this.env);
+        if (owner !== null && isTracked(owner.top, relative(owner.top, canonical), this.env)) {
+          return `it resolves to ${canonical}, which is tracked by Git, and t3-bridge never edits a file tracked by Git`;
+        }
+      }
       return inPlace(change) ? sharedReason(canonical) : undefined;
     }
     if (canonical === root || !isInside(root, canonical)) {
@@ -90,7 +101,7 @@ export class Guard {
     if (here !== null && change !== "use") {
       if (canonical === here.top) return `it is the top folder of the Git repository ${here.top}`;
       if (isTracked(here.top, relative(here.top, canonical), this.env)) {
-        return `it is tracked by Git, and t3-bridge never edits a file tracked by Git`;
+        return `${canonical === resolve(path) ? "it" : `it resolves to ${canonical}, which`} is tracked by Git, and t3-bridge never edits a file tracked by Git`;
       }
     }
     return inPlace(change) ? sharedReason(canonical) : undefined;
@@ -137,16 +148,38 @@ const NOT_A_REPOSITORY = /^fatal: not a git repository \(or any (of the parent d
 export function discoverRepository(dir: string, env: Env): Repository | null {
   let result: SpawnSyncReturns<string>;
   try {
-    result = spawnGit(dir, ["rev-parse", "--show-toplevel", "--git-path", "info/exclude"], env);
+    result = spawnGit(dir, ["rev-parse", "--show-toplevel", "--git-path", "info/exclude", "--git-common-dir"], env);
   } catch (error) {
     if (error instanceof GitError && /\bENOENT\b/.test(error.message) && noRepositoryOnDisk(dir, env)) return null;
     throw new GitError(`cannot tell which Git repository holds ${dir}: ${(error as Error).message}`);
   }
   if (result.status === 128 && NOT_A_REPOSITORY.test(result.stderr)) return null;
   if (result.status !== 0) throw new GitError(`cannot tell which Git repository holds ${dir}: ${gitMessage(result)}`);
-  const [top, exclude] = result.stdout.split("\n");
-  if (!top || !exclude) throw new GitError(`cannot tell which Git repository holds ${dir}: unexpected answer ${JSON.stringify(result.stdout)}`);
-  return { top: canonicalPath(top), exclude: canonicalPath(resolve(dir, exclude)) };
+  const [top, exclude, common] = result.stdout.split("\n");
+  if (!top || !exclude || !common) {
+    throw new GitError(`cannot tell which Git repository holds ${dir}: unexpected answer ${JSON.stringify(result.stdout)}`);
+  }
+  return { top: canonicalPath(top), exclude: resolve(dir, exclude), gitDir: canonicalPath(resolve(dir, common)) };
+}
+
+/**
+ * The repository whose working tree holds `path` (canonical), or null if none does. A path inside a Git
+ * directory belongs to the working tree around that Git directory, if any: this goes up from the deepest
+ * existing folder, past Git directories and past repositories whose working tree is elsewhere (a Git
+ * directory with core.worktree, as for a submodule), to the first working tree that contains `path`.
+ * Throws GitError if Git cannot answer.
+ */
+export function workTreeRepository(path: string, env: Env): Repository | null {
+  for (let current = nearestExistingFolder(path); ; current = dirname(current)) {
+    const result = spawnGit(current, ["rev-parse", "--is-inside-git-dir"], env);
+    if (result.status === 128 && NOT_A_REPOSITORY.test(result.stderr)) return null;
+    if (result.status !== 0) throw new GitError(`cannot tell which Git repository holds ${current}: ${gitMessage(result)}`);
+    if (result.stdout.trim() !== "true") {
+      const repo = discoverRepository(current, env);
+      if (repo === null || isInside(repo.top, path)) return repo;
+    }
+    if (dirname(current) === current) return null;
+  }
 }
 
 function noRepositoryOnDisk(dir: string, env: Env): boolean {
