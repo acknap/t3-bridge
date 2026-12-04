@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { disablePlugin, enablePlugin, type Report } from "./activation.ts";
+import { disablePlugin, enablePlugin, type EnableOptions, type Report } from "./activation.ts";
 import { bridgeHome, install, readConfig, removeHome } from "./home.ts";
 import { ACTIVATIONS, type Activation } from "./manifest.ts";
 
@@ -53,14 +53,16 @@ function cmdEnable(args: string[]): number {
   const { values, positionals } = parse({
     args,
     allowPositionals: true,
-    options: { activation: { type: "string" } },
+    options: { activation: { type: "string" }, project: { type: "string", multiple: true } },
   });
   if (positionals.length !== 1) throw new UsageError("expected one plugin folder or id");
   const activation = values.activation;
   if (activation !== undefined && !(ACTIVATIONS as readonly string[]).includes(activation)) {
     throw new UsageError(`--activation must be one of ${ACTIVATIONS.join(", ")}`);
   }
-  const options = activation === undefined ? {} : { activation: activation as Activation };
+  const options: EnableOptions = {};
+  if (activation !== undefined) options.activation = activation as Activation;
+  if (values.project !== undefined) options.projects = values.project;
   const report = enablePlugin(positionals[0]!, options);
   process.stdout.write(`Enabled ${report.id}.\n`);
   printReport(report);

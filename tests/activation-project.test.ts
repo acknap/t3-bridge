@@ -1,0 +1,146 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fixtures, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
+import { fakeHome, git, gitRepo, installedEnv } from "./helpers/plugins.ts";
+
+const skilled = join(fixtures, "plugins", "skilled");
+const read = (path: string) => readFileSync(path, "utf8");
+const BEGIN = "<!-- BEGIN t3-bridge:skilled -->";
+
+function ok(result: { status: number | null; stdout: string; stderr: string }) {
+  assert.equal(result.status, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
+  return result;
+}
+
+/** The project's working tree (without .git) plus the exclude file. */
+function projectState(dir: string) {
+  const tree = snapshotObject(dir);
+  for (const key of Object.keys(tree)) if (key === ".git" || key.startsWith(".git/")) delete tree[key];
+  const exclude = join(dir, ".git", "info", "exclude");
+  return { tree, exclude: existsSync(exclude) ? read(exclude) : null };
+}
+
+test("project scope: skills and block in the project, created paths excluded, git status clean, disable restores", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo();
+  const homeBefore = snapshotObject(home);
+  const before = projectState(project);
+
+  ok(runCli(["enable", skilled, "--project", project], { env }));
+  for (const folder of [".agents/skills", ".claude/skills"]) {
+    assert.equal(read(join(project, folder, "skilled-entry/SKILL.md")), read(join(skilled, "skills/skilled-entry/SKILL.md")));
+    assert.ok(existsSync(join(project, folder, "skilled-extra/SKILL.md")));
+  }
+  assert.ok(read(join(project, "AGENTS.md")).startsWith(BEGIN));
+  const exclude = read(join(project, ".git", "info", "exclude"));
+  for (const path of [
+    "/.agents/skills/skilled-entry/",
+    "/.agents/skills/skilled-extra/",
+    "/.claude/skills/skilled-entry/",
+    "/.claude/skills/skilled-extra/",
+    "/AGENTS.md",
+  ]) {
+    assert.match(exclude, new RegExp(`^${path.replace(/[.]/g, "\\.")}$`, "m"), path);
+  }
+  assert.equal(git(project, "status", "--porcelain"), "");
+  assert.deepEqual(snapshotObject(home), homeBefore, "nothing global changes");
+  assert.match(ok(runCli(["list"], { env })).stdout, new RegExp(`^skilled\\t.*projects: ${realpathSync(project)}\\t`, "m"));
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(project), before);
+  assert.equal(git(project, "status", "--porcelain"), "");
+  assert.deepEqual(snapshotObject(home), homeBefore);
+});
+
+test("project scope never edits a tracked AGENTS.md and says why", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo({ "AGENTS.md": "# team rules\n" });
+  const before = projectState(project);
+
+  const result = ok(runCli(["enable", skilled, "--project", project], { env }));
+  assert.equal(read(join(project, "AGENTS.md")), "# team rules\n");
+  assert.match(result.stderr, new RegExp(`${join(realpathSync(project), "AGENTS.md").replace(/[.]/g, "\\.")}.*tracked by Git`));
+  assert.ok(existsSync(join(project, ".agents/skills/skilled-entry/SKILL.md")), "skills are still added");
+  assert.doesNotMatch(read(join(project, ".git", "info", "exclude")), /^\/AGENTS\.md$/m);
+  assert.equal(git(project, "status", "--porcelain"), "");
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(project), before);
+});
+
+test("project scope with an untracked AGENTS.md appends the block and does not exclude the user's file", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo();
+  writeFileSync(join(project, "AGENTS.md"), "local notes\n");
+  const before = projectState(project);
+  const statusBefore = git(project, "status", "--porcelain");
+
+  ok(runCli(["enable", skilled, "--project", project], { env }));
+  assert.ok(read(join(project, "AGENTS.md")).startsWith("local notes\n\n" + BEGIN));
+  assert.equal(git(project, "status", "--porcelain"), statusBefore);
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(project), before);
+});
+
+test("a missing exclude file is created and removed again", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo();
+  rmSync(join(project, ".git", "info"), { recursive: true });
+  const before = projectState(project);
+
+  ok(runCli(["enable", skilled, "--project", project, "--activation", "auto"], { env }));
+  assert.match(read(join(project, ".git", "info", "exclude")), /^\/\.agents\/skills\/skilled-entry\/$/m);
+  assert.equal(git(project, "status", "--porcelain"), "");
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(project), before);
+  assert.equal(existsSync(join(project, ".git", "info")), false);
+});
+
+test("several projects, one of them in a subfolder of a repository and one outside Git", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const repo = gitRepo({ "app/README.md": "app\n" });
+  const sub = join(repo, "app");
+  const plain = tempDir("t3b-plain-");
+  mkdirSync(join(plain, "src"));
+  const beforeRepo = projectState(repo);
+  const beforePlain = snapshotObject(plain);
+
+  ok(runCli(["enable", skilled, "--project", sub, "--project", plain], { env }));
+  assert.ok(existsSync(join(sub, ".agents/skills/skilled-entry/SKILL.md")));
+  assert.match(read(join(repo, ".git", "info", "exclude")), /^\/app\/\.agents\/skills\/skilled-entry\/$/m);
+  assert.match(read(join(repo, ".git", "info", "exclude")), /^\/app\/AGENTS\.md$/m);
+  assert.equal(git(repo, "status", "--porcelain"), "");
+  assert.ok(read(join(plain, "AGENTS.md")).startsWith(BEGIN));
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(repo), beforeRepo);
+  assert.deepEqual(snapshotObject(plain), beforePlain);
+});
+
+test("a project folder that does not exist is refused", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const result = runCli(["enable", skilled, "--project", join(tempDir(), "missing")], { env });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /project folder .*missing.* does not exist/);
+});
+
+test("a project subfolder with gitignore special characters stays clean in git status", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const repo = gitRepo({ "my [app] #1 !x/README.md": "app\n" });
+  const sub = join(repo, "my [app] #1 !x");
+  const before = projectState(repo);
+  ok(runCli(["enable", skilled, "--project", sub], { env }));
+  assert.ok(existsSync(join(sub, "AGENTS.md")));
+  assert.equal(git(repo, "status", "--porcelain"), "");
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(repo), before);
+});

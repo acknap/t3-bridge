@@ -13,7 +13,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   readConfig,
   readLedger,
@@ -30,6 +31,8 @@ import { loadTargets, type Targets } from "./targets.ts";
 
 export interface ApplyOptions {
   activation: Activation;
+  /** Absolute project folders; absent or empty means global scope. */
+  projects?: string[];
 }
 
 export interface Context {
@@ -57,29 +60,48 @@ export function instructionBlock(manifest: Manifest, entrySkill: string): string
   ].join("\n");
 }
 
+/** The block added to a repository's .git/info/exclude, listing the paths t3-bridge created. */
+export function excludeBlock(id: string, lines: string[]): string {
+  return [`# BEGIN t3-bridge:${id}`, ...lines, `# END t3-bridge:${id}`].join("\n");
+}
+
 type Operation =
   | { type: "skill"; name: string; source: string; folder: string }
-  | { type: "block"; file: string; text: string };
+  /** `exclusive`: the file must not already hold a block of this plugin. */
+  | { type: "block"; file: string; text: string; exclusive: boolean };
 
 /**
- * Copies the plugin's skills and adds its instruction blocks as its activation requires, recording each
- * addition in `ctx.ledger`. Checks every conflict before writing; if a write fails, undoes what it added.
+ * Copies the plugin's skills and adds its instruction blocks as its activation requires, globally or in
+ * each project, recording each addition in `ctx.ledger`. Checks every conflict before writing; if a write
+ * fails, undoes what it added.
  */
 export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Context): Report {
   const report: Report = { notes: [], warnings: [] };
   const entrySkill = requireEntrySkill(manifest, options.activation);
-  const operations: Operation[] = [];
+  const skillsDir = options.activation !== "manual" ? manifest.skills : undefined;
+  const block = options.activation === "always" && entrySkill !== undefined ? instructionBlock(manifest, entrySkill) : undefined;
+  const plan = (skillFolders: string[], instructionFiles: string[]): Operation[] => [
+    ...(skillsDir === undefined
+      ? []
+      : uniqueCanonical(skillFolders).flatMap((folder) =>
+          manifest.skillNames.map((name): Operation => ({ type: "skill", name, source: join(skillsDir, name), folder })),
+        )),
+    ...(block === undefined
+      ? []
+      : uniqueCanonical(instructionFiles).map((file): Operation => ({ type: "block", file, text: block, exclusive: true }))),
+  ];
 
-  if (options.activation !== "manual" && manifest.skills !== undefined) {
-    for (const folder of uniqueCanonical(ctx.targets.skillFolders)) {
-      for (const name of manifest.skillNames) {
-        operations.push({ type: "skill", name, source: join(manifest.skills, name), folder });
-      }
+  const operations: Operation[] = [];
+  if (options.projects === undefined || options.projects.length === 0) {
+    operations.push(...plan(ctx.targets.skillFolders, ctx.targets.instructionFiles));
+  } else {
+    for (const project of options.projects) {
+      const planned = plan(
+        ctx.targets.projectSkillFolders.map((folder) => join(project, folder)),
+        ctx.targets.projectInstructionFiles.map((file) => join(project, file)),
+      );
+      operations.push(...projectOperations(manifest.id, project, planned, ctx.env, report));
     }
-  }
-  if (options.activation === "always" && entrySkill !== undefined) {
-    const text = instructionBlock(manifest, entrySkill);
-    for (const file of uniqueCanonical(ctx.targets.instructionFiles)) operations.push({ type: "block", file, text });
   }
 
   for (const operation of operations) checkConflict(manifest.id, operation, ctx.ledger);
@@ -103,6 +125,61 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   ctx.ledger.createdDirs.push(...added.createdDirs);
   ctx.ledger.createdFiles.push(...added.createdFiles);
   return report;
+}
+
+/**
+ * In a Git repository: drops operations on tracked paths (with a warning), and lists every path the
+ * remaining operations will create in .git/info/exclude, so that `git status` does not change.
+ */
+function projectOperations(id: string, project: string, planned: Operation[], env: Env, report: Report): Operation[] {
+  const repo = gitRepository(project, env);
+  if (repo === undefined) return planned;
+  const kept: Operation[] = [];
+  const excluded: string[] = [];
+  for (const operation of planned) {
+    const path = operation.type === "skill" ? join(operation.folder, operation.name) : operation.file;
+    const rel = relative(repo.top, canonicalPath(path));
+    const inRepo = rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+    if (inRepo && isTracked(repo.top, rel, env)) {
+      report.warnings.push(`skipped ${path}: it is tracked by Git, and t3-bridge never edits a file tracked by Git`);
+      continue;
+    }
+    kept.push(operation);
+    if (inRepo && !pathExists(path)) excluded.push(`/${gitignoreEscape(rel)}${operation.type === "skill" ? "/" : ""}`);
+  }
+  if (excluded.length > 0) {
+    kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false });
+  }
+  return kept;
+}
+
+function git(cwd: string, args: string[], env: Env): string | undefined {
+  const result = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+  return result.status === 0 ? result.stdout : undefined;
+}
+
+/** The repository holding `dir`: its top folder and its info/exclude file, or undefined outside Git. */
+function gitRepository(dir: string, env: Env): { top: string; exclude: string } | undefined {
+  const out = git(dir, ["rev-parse", "--show-toplevel", "--git-path", "info/exclude"], env);
+  if (out === undefined) return undefined;
+  const [top, exclude] = out.split("\n");
+  if (!top || !exclude) return undefined;
+  return { top: canonicalPath(top), exclude: canonicalPath(resolve(dir, exclude)) };
+}
+
+/** True if Git tracks the path, or any file below it. */
+function isTracked(top: string, rel: string, env: Env): boolean {
+  const out = git(top, ["ls-files", "-z", "--", `:(literal)${rel.split(sep).join("/")}`], env);
+  if (out === undefined) throw new Error(`cannot ask Git whether ${join(top, rel)} is tracked`);
+  return out !== "";
+}
+
+function gitignoreEscape(rel: string): string {
+  return rel
+    .split(sep)
+    .join("/")
+    .replace(/[\\*?[\]!#]/g, "\\$&")
+    .replace(/ +$/, (spaces) => spaces.replace(/ /g, "\\ "));
 }
 
 /** Removes exactly what the ledger records for plugin `id`, newest first, and drops those records. */
@@ -133,7 +210,7 @@ function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
     }
     return;
   }
-  if (!pathExists(operation.file)) return;
+  if (!pathExists(operation.file) || !operation.exclusive) return;
   if (!statSync(operation.file).isFile()) {
     throw new Error(`cannot enable "${id}": ${operation.file} is not a regular file`);
   }
@@ -291,6 +368,18 @@ function uniqueCanonical(paths: string[]): string[] {
 
 export interface EnableOptions {
   activation?: Activation;
+  /** Project folders; absent or empty means global scope. */
+  projects?: string[];
+}
+
+function resolveProjects(projects: string[] | undefined): string[] | undefined {
+  if (projects === undefined || projects.length === 0) return undefined;
+  const out = projects.map((project) => {
+    const full = resolve(project);
+    if (!existsSync(full) || !statSync(full).isDirectory()) throw new Error(`project folder ${full} does not exist`);
+    return realpathSync(full);
+  });
+  return [...new Set(out)];
 }
 
 /** Finds the plugin folder for `enable <path-or-id>`. */
@@ -313,11 +402,13 @@ export function enablePlugin(arg: string, options: EnableOptions, env: Env = pro
   }
   const override = options.activation ?? previous?.activation;
   const activation = override ?? manifest.activation;
+  const projects = resolveProjects(options.projects);
   const targets = loadTargets(env);
-  const report = applyPlugin(manifest, { activation }, { env, targets, ledger });
+  const report = applyPlugin(manifest, projects === undefined ? { activation } : { activation, projects }, { env, targets, ledger });
 
   const entry: PluginEntry = { dir: manifest.dir, version: manifest.version, enabled: true, applied: activation };
   if (override !== undefined) entry.activation = override;
+  if (projects !== undefined) entry.projects = projects;
   if (previous?.config !== undefined) entry.config = previous.config;
   config.plugins[manifest.id] = entry;
   writeLedger(ledger, env);

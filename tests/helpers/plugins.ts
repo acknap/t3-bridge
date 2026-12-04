@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanEnv, runCli, tempDir } from "./cli.ts";
@@ -39,4 +40,27 @@ export function makePlugin(parent: string, id: string, fields: Record<string, un
 
 export function link(target: string, path: string): void {
   symlinkSync(target, path);
+}
+
+/** Runs git in `cwd` with a fixed identity; throws on failure. */
+export function git(cwd: string, ...args: string[]): string {
+  const result = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "init.defaultBranch=main", ...args], {
+    cwd,
+    encoding: "utf8",
+  });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+  return result.stdout;
+}
+
+/** A temporary Git repository with one tracked file and one commit. */
+export function gitRepo(files: Record<string, string> = { "README.md": "# project\n" }): string {
+  const dir = tempDir("t3b-project-");
+  git(dir, "init", "-q");
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  }
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "initial");
+  return dir;
 }
