@@ -16,7 +16,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { canonicalPath, GitError, Guard, pathExists, runGit, type Change } from "./guard.ts";
+import { canonicalPath, GitError, Guard, pathExists, runGit, type Change, type Purpose } from "./guard.ts";
 import {
   readConfig,
   readLedger,
@@ -74,8 +74,19 @@ export function excludeBlock(id: string, lines: string[]): string {
 /** `project`: the project folder, for operations of project scope. */
 type Operation =
   | { type: "skill"; name: string; source: string; folder: string; project?: string }
-  /** `exclusive`: the file must not already hold a block of this plugin. */
-  | { type: "block"; file: string; text: string; exclusive: boolean; project?: string };
+  /**
+   * `exclusive`: the file must not already hold a block of this plugin. `purpose`: an instruction file, or
+   * the exclude file of the project's repository (the only block that may go into Git metadata).
+   */
+  | { type: "block"; file: string; text: string; exclusive: boolean; purpose: "instruction" | "exclude"; project?: string };
+
+const purposeOf = (operation: Operation): Purpose => (operation.type === "skill" ? "skill" : operation.purpose);
+
+/** The purpose of a recorded addition; a block recorded before purposes were is told by its marker. */
+function entryPurpose(entry: LedgerEntry): Purpose {
+  if (entry.kind === "skill") return "skill";
+  return entry.purpose ?? (entry.text.includes("# BEGIN t3-bridge:") ? "exclude" : "instruction");
+}
 
 /**
  * Copies the plugin's skills and adds its instruction blocks as its activation requires, globally or in
@@ -95,7 +106,7 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
         )),
     ...(block === undefined
       ? []
-      : uniqueTargets(instructionFiles).map((file): Operation => ({ type: "block", file, text: block, exclusive: true }))),
+      : uniqueTargets(instructionFiles).map((file): Operation => ({ type: "block", file, text: block, exclusive: true, purpose: "instruction" }))),
   ];
 
   const guard = new Guard(ctx.env);
@@ -105,10 +116,10 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
     operations.push(...plan(ctx.targets.skillFolders, ctx.targets.instructionFiles));
   } else {
     for (const project of options.projects) {
-      const inProject = projectTargetFilter(project, guard, report);
+      const inProject = (purpose: Purpose) => projectTargetFilter(project, purpose, guard, report);
       const planned = plan(
-        ctx.targets.projectSkillFolders.map((folder) => join(project, folder)).filter(inProject),
-        ctx.targets.projectInstructionFiles.map((file) => join(project, file)).filter(inProject),
+        ctx.targets.projectSkillFolders.map((folder) => join(project, folder)).filter(inProject("skill")),
+        ctx.targets.projectInstructionFiles.map((file) => join(project, file)).filter(inProject("instruction")),
       ).map((operation) => ({ ...operation, project }));
       operations.push(...projectOperations(manifest.id, project, planned, ctx, guard, report, created));
     }
@@ -122,14 +133,14 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
       // Asks the guard again right before each change; a refusal now fails enable, which undoes its changes.
       const check: Check = (path, change) => {
         if (operation.project === undefined) return;
-        const reason = guard.refuse(operation.project, path, change);
+        const reason = guard.refuse(operation.project, path, change, purposeOf(operation));
         if (reason !== undefined) throw new Error(`cannot enable "${manifest.id}": ${path}: ${reason}`);
       };
       if (operation.type === "skill") {
         added.entries.push(copySkill(manifest.id, operation.source, operation.folder, added, operation.project, check, guard));
         report.notes.push(`added skill ${operation.name} to ${operation.folder}`);
       } else {
-        added.entries.push(appendBlock(manifest.id, operation.file, operation.text, added, operation.project, check));
+        added.entries.push(appendBlock(manifest.id, operation.file, operation.text, operation.purpose, added, operation.project, check));
         report.notes.push(`added the ${manifest.id} block to ${operation.file}`);
       }
     }
@@ -156,9 +167,9 @@ type Check = (path: string, change: Change) => void;
  * keeps a target (skill folder or instruction file) that the guard lets additions use; every other target
  * is dropped and reported with the reason.
  */
-function projectTargetFilter(project: string, guard: Guard, report: Report): (path: string) => boolean {
+function projectTargetFilter(project: string, purpose: Purpose, guard: Guard, report: Report): (path: string) => boolean {
   return (path) => {
-    const reason = guard.refuse(project, path, "use");
+    const reason = guard.refuse(project, path, "use", purpose);
     if (reason === undefined) return true;
     report.warnings.push(`skipped ${path}: ${reason}`);
     return false;
@@ -198,7 +209,7 @@ function projectOperations(
   for (const operation of planned) {
     const path = operation.type === "skill" ? join(operation.folder, operation.name) : operation.file;
     const exists = pathExists(path);
-    const reason = guard.refuse(project, path, operation.type === "block" && exists ? "append" : "create");
+    const reason = guard.refuse(project, path, operation.type === "block" && exists ? "append" : "create", purposeOf(operation));
     if (reason !== undefined) {
       report.warnings.push(`skipped ${path}: ${reason}`);
       continue;
@@ -212,14 +223,14 @@ function projectOperations(
     }
   }
   if (repo === null || excluded.length === 0) return kept;
-  const reason = guard.refuse(project, repo.exclude, pathExists(repo.exclude) ? "append" : "create");
+  const reason = guard.refuse(project, repo.exclude, pathExists(repo.exclude) ? "append" : "create", "exclude");
   if (reason !== undefined) {
     const dropped = [...needExclude].map((operation) => (operation.type === "skill" ? join(operation.folder, operation.name) : operation.file));
     report.warnings.push(`skipped ${repo.exclude}: ${reason}; so nothing that it would have to list was added: ${dropped.join(", ")}`);
     return kept.filter((operation) => !needExclude.has(operation));
   }
   created.push({ top: repo.top, exclude: repo.exclude, rels });
-  kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false, project });
+  kept.unshift({ type: "block", file: repo.exclude, text: excludeBlock(id, excluded), exclusive: false, purpose: "exclude", project });
   return kept;
 }
 
@@ -270,29 +281,42 @@ export function removePlugin(id: string, ledger: Ledger, env?: Env): Report {
   if (guard !== undefined) {
     // Asks Git every question removal will ask, about every path it may change, before changing any:
     // a GitError stops here.
-    for (const [project, path, change] of plannedRemovals(mine, ledger)) guard.refuse(project, path, change);
+    for (const [project, path, change, purpose] of plannedRemovals(mine, ledger)) guard.refuse(project, path, change, purpose);
   }
   ledger.entries = ledger.entries.filter((entry) => entry.plugin !== id);
   undo(mine, ledger, report, guard);
   return report;
 }
 
-/** Every project change that removing `entries` may make: each existing path with its change. */
-function plannedRemovals(entries: LedgerEntry[], ledger: Ledger): [string, string, Change][] {
-  const out: [string, string, Change][] = [];
-  const add = (project: string, path: string, change: Change) => {
-    if (pathExists(path)) out.push([project, path, change]);
+/** Every project change that removing `entries` may make: each existing path with its change and purpose. */
+function plannedRemovals(entries: LedgerEntry[], ledger: Ledger): [string, string, Change, Purpose][] {
+  const out: [string, string, Change, Purpose][] = [];
+  const add = (project: string, path: string, change: Change, purpose: Purpose) => {
+    if (pathExists(path)) out.push([project, path, change, purpose]);
   };
   for (const entry of entries) {
     if (entry.project === undefined) continue;
-    if (entry.kind === "block") add(entry.project, entry.path, "strip");
-    else for (const rel of [...entry.files, ...entry.dirs]) add(entry.project, join(entry.path, rel), "remove");
+    if (entry.kind === "block") add(entry.project, entry.path, "strip", entryPurpose(entry));
+    else for (const rel of [...entry.files, ...entry.dirs]) add(entry.project, join(entry.path, rel), "remove", "skill");
   }
   for (const path of [...ledger.createdFiles, ...ledger.createdDirs]) {
-    const project = entries.find((entry) => entry.project !== undefined && isInside(path, entry.path))?.project;
-    if (project !== undefined) add(project, path, "remove");
+    const owner = createdPathOwner(path, entries);
+    if (owner !== undefined) add(owner.project, path, "remove", owner.purpose);
   }
   return out;
+}
+
+/**
+ * The project and purpose of a file or folder t3-bridge created for `entries` (the entries at it or below
+ * it), or undefined if none is of project scope. The purpose is "exclude" only if every such entry is the
+ * exclude block, so the location allowance of the exclude file never extends to anything else.
+ */
+function createdPathOwner(path: string, entries: LedgerEntry[]): { project: string; purpose: Purpose } | undefined {
+  const inside = entries.filter((entry) => entry.project !== undefined && isInside(path, entry.path));
+  const project = inside[0]?.project;
+  if (project === undefined) return undefined;
+  const other = inside.find((entry) => entryPurpose(entry) !== "exclude");
+  return { project, purpose: other === undefined ? "exclude" : entryPurpose(other) };
 }
 
 function withProject(entry: LedgerEntry, project: string | undefined): LedgerEntry {
@@ -303,11 +327,18 @@ function withProject(entry: LedgerEntry, project: string | undefined): LedgerEnt
  * True if the guard lets `change` of `path` be made; otherwise reports the reason once and returns false.
  * If Git cannot answer, the path is kept: an indeterminate answer never allows a change.
  */
-function allowed(guard: Guard | undefined, project: string | undefined, path: string, change: Change, report: Report): boolean {
+function allowed(
+  guard: Guard | undefined,
+  project: string | undefined,
+  path: string,
+  change: Change,
+  purpose: Purpose,
+  report: Report,
+): boolean {
   if (guard === undefined || project === undefined) return true;
   let reason: string | undefined;
   try {
-    reason = guard.refuse(project, path, change);
+    reason = guard.refuse(project, path, change, purpose);
   } catch (error) {
     if (!(error instanceof GitError)) throw error;
     reason = `Git cannot tell whether it is tracked: ${error.message}`;
@@ -386,7 +417,15 @@ function copySkill(
   return entry;
 }
 
-function appendBlock(id: string, file: string, block: string, added: Ledger, project: string | undefined, check: Check): LedgerEntry {
+function appendBlock(
+  id: string,
+  file: string,
+  block: string,
+  purpose: "instruction" | "exclude",
+  added: Ledger,
+  project: string | undefined,
+  check: Check,
+): LedgerEntry {
   // Bytes, not text: the file may hold bytes that are not UTF-8, and removal must restore it exactly.
   let content = Buffer.alloc(0);
   if (pathExists(file)) {
@@ -401,7 +440,7 @@ function appendBlock(id: string, file: string, block: string, added: Ledger, pro
   const separator = content.length === 0 ? "" : content[content.length - 1] === 0x0a ? "\n" : "\n\n";
   const text = `${separator}${block}\n`;
   appendFileSync(file, text);
-  return withProject({ plugin: id, kind: "block", path: file, text }, project);
+  return withProject({ plugin: id, kind: "block", path: file, text, purpose }, project);
 }
 
 /**
@@ -415,10 +454,12 @@ function undo(entries: LedgerEntry[], ledger: Ledger, report: Report, guard?: Gu
     if (entry.kind === "skill") removeSkill(entry, report, guard);
     else removeBlock(entry, report, guard);
   }
-  // A created file or folder belongs to the project of an entry at it or below it.
-  const projectEntries = [...entries, ...ledger.entries].filter((entry) => entry.project !== undefined);
-  const mayRemove = (path: string): boolean =>
-    allowed(guard, projectEntries.find((entry) => isInside(path, entry.path))?.project, path, "remove", report);
+  // A created file or folder belongs to the project, and has the purpose, of the entries at it or below it.
+  const projectEntries = [...entries, ...ledger.entries];
+  const mayRemove = (path: string): boolean => {
+    const owner = createdPathOwner(path, projectEntries);
+    return allowed(guard, owner?.project, path, "remove", owner?.purpose ?? "skill", report);
+  };
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
     if (!pathExists(file)) return false;
     if (lstatSync(file).isFile() && statSync(file).size === 0) {
@@ -455,7 +496,7 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Rep
   for (const file of entry.files) {
     const path = join(entry.path, file);
     if (!pathExists(path)) continue;
-    if (!allowed(guard, entry.project, path, "remove", report)) continue;
+    if (!allowed(guard, entry.project, path, "remove", "skill", report)) continue;
     const recorded = entry.sha256?.[file];
     if (recorded !== undefined && (!lstatSync(path).isFile() || fileHash(path) !== recorded)) {
       report.warnings.push(`kept ${path}: it was changed after t3-bridge added it`);
@@ -468,7 +509,7 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Rep
   let refused = false;
   for (const dir of dirs) {
     const path = join(entry.path, dir);
-    const keep = isEmptyDir(path) && !allowed(guard, entry.project, path, "remove", report);
+    const keep = isEmptyDir(path) && !allowed(guard, entry.project, path, "remove", "skill", report);
     if ((keep || !removeEmptyDir(path)) && dir === "") {
       removed = false;
       refused = keep;
@@ -487,7 +528,7 @@ function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Rep
     report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
     return;
   }
-  if (!allowed(guard, entry.project, entry.path, "strip", report)) return;
+  if (!allowed(guard, entry.project, entry.path, "strip", entryPurpose(entry), report)) return;
   const content = readFileSync(entry.path);
   const text = Buffer.from(entry.text, "utf8");
   const index = content.lastIndexOf(text);

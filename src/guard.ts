@@ -11,9 +11,12 @@ import { isInside } from "./manifest.ts";
  * and the file system, then and there:
  * - which repository holds the project, and which holds the path (a repository created inside the project
  *   after enable counts); if Git cannot answer definitively, it throws GitError and nothing is changed;
- * - that the path resolves inside the selected project, and, for an addition, into the project's own
- *   repository; the one exception is a location allowance for real Git metadata: a path that resolves
- *   inside the project repository's Git directory (its common directory, so linked worktrees are covered);
+ * - that the path resolves inside the selected project, outside its Git directory, and, for an addition,
+ *   into the project's own repository; the one exception is a location allowance that only the maintenance
+ *   of the exclude file gets: Git's designated exclude file of the project's repository, once its resolved
+ *   destination is validated to be inside that repository's common Git directory (so linked worktrees are
+ *   covered), and the folders on the way to it inside that directory; an instruction file or skill folder
+ *   never gets it, wherever it resolves;
  * - that no index that can track the path tracks it (or, for a folder, any path below it): the index of every
  *   working tree that contains the path it resolves to, the nearest one and every one enclosing it (for Git
  *   metadata, the working trees around the Git directory); each is asked, and if any cannot answer, it
@@ -48,6 +51,13 @@ export interface Repository {
  */
 export type Change = "use" | "create" | "append" | "strip" | "remove";
 
+/**
+ * What the change is for, carried from planning through the change to its removal: a skill folder or file,
+ * an instruction file, or the exclude file of the project's repository (the only purpose that may reach
+ * Git metadata).
+ */
+export type Purpose = "skill" | "instruction" | "exclude";
+
 const inPlace = (change: Change) => change === "append" || change === "strip";
 const isAddition = (change: Change) => change === "use" || change === "create" || change === "append";
 
@@ -64,20 +74,23 @@ export class Guard {
   }
 
   /**
-   * Why `change` of `path` in `project` must not be made now, or undefined if it may be made.
+   * Why `change` of `path` (for `purpose`) in `project` must not be made now, or undefined if it may be made.
    * Throws GitError if Git cannot tell.
    */
-  refuse(project: string, path: string, change: Change): string | undefined {
+  refuse(project: string, path: string, change: Change, purpose: Purpose): string | undefined {
     const root = canonicalPath(project);
     const repo = this.repository(root);
     const canonical = canonicalPath(path);
-    // Real Git metadata (the exclude file or its info folder, as decision 7 requires) may be outside the project.
-    const metadata = repo !== null && canonical !== repo.gitDir && isInside(repo.gitDir, canonical);
+    // The exclude file (or a folder on the way to it), as decision 7 requires, may be outside the project.
+    const metadata = purpose === "exclude" && repo !== null && isExcludeLocation(repo, canonical);
     if (!metadata) {
       if (canonical === root || !isInside(root, canonical)) {
         return `it resolves to ${canonical}, outside the project ${root}; project scope writes only inside the selected project`;
       }
-      const here = this.repository(canonical);
+      if (repo !== null && isInside(repo.gitDir, canonical)) {
+        return `it resolves to ${canonical}, inside the Git directory ${repo.gitDir}; project scope changes Git metadata only to maintain the exclude file`;
+      }
+      const here = enclosingWorkTrees(canonical, this.env, false)[0] ?? null;
       if (isAddition(change) && here?.top !== repo?.top) {
         return (
           `it resolves to ${canonical}, inside another Git repository (${here?.top ?? "none"}) than the project's; ` +
@@ -106,6 +119,16 @@ function trackedReason(path: string, canonical: string, env: Env): string | unde
     }
   }
   return undefined;
+}
+
+/**
+ * True if `canonical` is the repository's designated exclude file or a folder on the way to it inside its
+ * Git directory, and the exclude file resolves inside that Git directory (not to the directory itself).
+ */
+function isExcludeLocation(repo: Repository, canonical: string): boolean {
+  const destination = canonicalPath(repo.exclude);
+  if (destination === repo.gitDir || !isInside(repo.gitDir, destination)) return false;
+  return canonical === destination || (canonical !== repo.gitDir && isInside(repo.gitDir, canonical) && isInside(canonical, destination));
 }
 
 /** Why the file at `canonical` must not be changed in place, or undefined. */
@@ -167,13 +190,14 @@ export function discoverRepository(dir: string, env: Env): Repository | null {
  * that can track it. This goes up from the deepest existing folder to the root, past Git directories (a
  * path inside one belongs to the working trees around it) and past repositories whose working tree is
  * elsewhere (a Git directory with core.worktree, as for a submodule); after each working tree found, it
- * goes on above that working tree's top folder. Discovery here crosses file system boundaries and ignores
- * GIT_CEILING_DIRECTORIES, because an index can track a path across both. Without git on PATH, a path with
- * no `.git` in or above its folder has none. Throws GitError if Git cannot answer for one of the folders.
+ * goes on above that working tree's top folder. With `all`, discovery crosses file system boundaries and
+ * ignores GIT_CEILING_DIRECTORIES, because an index can track a path across both; without it, discovery
+ * is Git's own and only the nearest working tree is looked for. Without git on PATH, a path with no `.git`
+ * in or above its folder has none. Throws GitError if Git cannot answer for one of the folders.
  */
-export function enclosingWorkTrees(path: string, env: Env): Repository[] {
-  const walkEnv: Env = { ...env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" };
-  delete walkEnv.GIT_CEILING_DIRECTORIES;
+export function enclosingWorkTrees(path: string, env: Env, all = true): Repository[] {
+  const walkEnv: Env = all ? { ...env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" } : env;
+  if (all) delete walkEnv.GIT_CEILING_DIRECTORIES;
   const trees: Repository[] = [];
   for (let current = nearestExistingFolder(path); ; ) {
     let result: SpawnSyncReturns<string>;
@@ -190,6 +214,7 @@ export function enclosingWorkTrees(path: string, env: Env): Repository[] {
       const repo = discoverRepository(current, walkEnv);
       if (repo !== null && isInside(repo.top, path)) {
         if (!trees.some((tree) => tree.top === repo.top)) trees.push(repo);
+        if (!all) return trees;
         next = dirname(repo.top);
       }
     }

@@ -50,7 +50,8 @@ export interface Config {
  */
 export type LedgerEntry =
   | { plugin: string; kind: "skill"; path: string; files: string[]; dirs: string[]; sha256?: Record<string, string>; project?: string }
-  | { plugin: string; kind: "block"; path: string; text: string; project?: string };
+  /** `purpose`: "exclude" for a block in a repository's exclude file; absent in ledgers written before it was recorded. */
+  | { plugin: string; kind: "block"; path: string; text: string; project?: string; purpose?: "instruction" | "exclude" };
 
 export interface Ledger {
   entries: LedgerEntry[];

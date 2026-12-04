@@ -349,3 +349,101 @@ test("rollback after a failed enable keeps the file an enclosing repository trac
   assert.equal(trackedStatus(outer), "");
   assert.deepEqual(snapshotObject(env.T3_BRIDGE_HOME!), stateBefore);
 });
+
+// Repair round 5, finding 2: the location allowance for Git metadata belongs to exclude-file maintenance
+// only. Instruction files and skill folders must resolve inside the selected project on their own.
+
+/** A main repository and a linked worktree of it; returns both and the shared exclude file. */
+function linkedWorktree(): { main: string; worktree: string; exclude: string } {
+  const main = gitRepo();
+  const worktree = join(tempDir("t3b-wt-"), "wt");
+  git(main, "worktree", "add", "-q", worktree);
+  return { main, worktree, exclude: join(main, ".git", "info", "exclude") };
+}
+
+test("the reported case: in a linked worktree, an instruction file linking into the common Git directory is skipped, not written", () => {
+  const env = installedEnv(fakeHome());
+  const { main, worktree, exclude } = linkedWorktree();
+  const notes = join(main, ".git", "agent-notes.md");
+  writeFileSync(notes, "# notes\n");
+  symlinkSync(notes, join(worktree, "AGENTS.md"));
+  const notesBytes = readFileSync(notes);
+  const excludeBefore = read(exclude);
+  const before = tree(worktree);
+  const statusBefore = status(worktree);
+
+  const result = ok(runCli(["enable", skilled, "--activation", "always", "--project", worktree], { env }));
+  assert.deepEqual(readFileSync(notes), notesBytes, "the file in the Git directory is byte-identical");
+  assert.match(result.stderr, new RegExp(`skipped ${escape(join(realpathSync(worktree), "AGENTS.md"))}: it resolves to ${escape(realpathSync(notes))}, outside the project`));
+  assert.doesNotMatch(result.stdout, /added the skilled block to .*agent-notes\.md/);
+  assert.ok(existsSync(join(worktree, ".agents/skills/skilled-entry/SKILL.md")), "valid targets are enabled");
+  assert.match(read(exclude), /^\/\.agents\/skills\/skilled-entry\/$/m, "exclude maintenance still works");
+  assert.equal(status(worktree), statusBefore);
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(notes), notesBytes);
+  assert.equal(read(exclude), excludeBefore);
+  assert.deepEqual(tree(worktree), before);
+});
+
+test("instruction files and skill folders that resolve into a Git directory are skipped, in a linked worktree and in a main worktree", () => {
+  for (const linked of [true, false]) {
+    const env = installedEnv(fakeHome());
+    const { main, worktree, exclude } = linked ? linkedWorktree() : { main: gitRepo(), worktree: "", exclude: "" };
+    const project = linked ? worktree : main;
+    const excludeFile = linked ? exclude : join(main, ".git", "info", "exclude");
+    const store = join(main, ".git", "skill-store");
+    mkdirSync(store);
+    // The instruction file links to the exclude file itself; the skill folder links to a folder in the Git directory.
+    symlinkSync(excludeFile, join(project, "AGENTS.md"));
+    mkdirSync(join(project, ".claude"));
+    symlinkSync(store, join(project, ".claude", "skills"));
+    const gitDirBefore = snapshotObject(join(main, ".git"));
+    const before = tree(project);
+
+    const result = ok(runCli(["enable", skilled, "--activation", "always", "--project", project], { env }));
+    const name = linked ? "linked worktree" : "main worktree";
+    assert.doesNotMatch(read(excludeFile), /<!-- BEGIN t3-bridge/, `${name}: no instruction block in the exclude file`);
+    assert.deepEqual(snapshotObject(store), {}, `${name}: nothing copied into the Git directory`);
+    for (const rel of ["AGENTS.md", ".claude/skills"]) {
+      assert.match(result.stderr, new RegExp(`skipped ${escape(join(realpathSync(project), rel))}: it resolves to .*\\.git`), `${name}: ${rel}`);
+    }
+    assert.ok(existsSync(join(project, ".agents/skills/skilled-entry/SKILL.md")), `${name}: valid targets are enabled`);
+    assert.match(read(excludeFile), /^\/\.agents\/skills\/skilled-entry\/$/m, `${name}: exclude maintenance still works`);
+
+    ok(runCli(["disable", "skilled"], { env }));
+    assert.deepEqual(snapshotObject(join(main, ".git")), gitDirBefore, name);
+    assert.deepEqual(tree(project), before, name);
+  }
+});
+
+test("in a linked worktree, exclude maintenance still creates and removes a missing info folder, also when enable is undone", () => {
+  {
+    const env = installedEnv(fakeHome());
+    const { main, worktree } = linkedWorktree();
+    rmSync(join(main, ".git", "info"), { recursive: true });
+    const gitDirBefore = snapshotObject(join(main, ".git"));
+    const before = tree(worktree);
+    ok(runCli(["enable", skilled, "--activation", "always", "--project", worktree], { env }));
+    assert.match(read(join(main, ".git", "info", "exclude")), /^\/AGENTS\.md$/m);
+    assert.equal(status(worktree), "");
+    const result = ok(runCli(["disable", "skilled"], { env }));
+    assert.equal(result.stderr, "", "nothing is kept");
+    assert.deepEqual(snapshotObject(join(main, ".git")), gitDirBefore);
+    assert.deepEqual(tree(worktree), before);
+  }
+  {
+    const env = installedEnv(fakeHome());
+    const { main, worktree, exclude } = linkedWorktree();
+    writeFileSync(join(worktree, ".gitignore"), "!/AGENTS.md\n");
+    const excludeBefore = read(exclude);
+    const before = tree(worktree);
+    const result = runCli(["enable", skilled, "--activation", "always", "--project", worktree], { env });
+    assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /would show in git status/);
+    assert.doesNotMatch(result.stderr, /undoing what enable added/, "rollback kept nothing");
+    assert.equal(read(exclude), excludeBefore, "rollback removed the exclude block");
+    assert.deepEqual(tree(worktree), before);
+    assert.ok(existsSync(join(main, ".git")));
+  }
+});
