@@ -155,3 +155,23 @@ test("a project-scoped plugin's commands work in a subfolder whose name starts w
   ok(runCli(["enable", cmds, "--project", project], { env }));
   assert.equal(ok(runCli(["call", "cmds.text"], { env, cwd: join(project, "..sub") })).stdout, "hello from sh\n");
 });
+
+test("call takes a negative number as its JSON input, with or without --, and still rejects malformed JSON", () => {
+  const env = enabledEnv();
+  const input = (args: string[]) => JSON.parse(ok(runCli(["call", "cmds.echo", ...args], { env })).stdout).request.input;
+  for (const [text, value] of [["-1", -1], ["-0.5", -0.5], ["-2e3", -2000], ["-1.5E-2", -0.015]] as const) {
+    assert.equal(input([text]), value, text);
+    assert.equal(input(["--", text]), value, `-- ${text}`);
+  }
+  for (const args of [["{bad"], ["-1x"], ["--", "-"]]) {
+    const result = runCli(["call", "cmds.echo", ...args], { env });
+    assert.equal(result.status, 2, `${args.join(" ")}: ${result.stderr}`);
+    assert.match(result.stderr, /input must be JSON/, args.join(" "));
+  }
+  const tooMany = runCli(["call", "cmds.echo", "-1", "2"], { env });
+  assert.equal(tooMany.status, 2);
+  assert.match(tooMany.stderr, /expected a command name and an optional JSON input/);
+  const unknown = runCli(["call", "cmds.echo", "--verbose"], { env });
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.stderr, /Unknown option '--verbose'/);
+});

@@ -79,8 +79,26 @@ async function cmdPlugin(args: string[]): Promise<number> {
   throw new UsageError(sub === undefined ? "expected new or check" : `unknown plugin command: ${sub}`);
 }
 
+/**
+ * The operands of `call`, which takes no options: a word that starts with "-" and a digit is a JSON number
+ * (for example -1, -0.5 or -2e3), not an option. Every word after "--" is an operand; any other word that
+ * starts with "-" is an unknown option.
+ */
+function callOperands(args: string[]): string[] {
+  const operands: string[] = [];
+  for (const [index, arg] of args.entries()) {
+    if (arg === "--") return [...operands, ...args.slice(index + 1)];
+    if (arg.startsWith("-") && arg !== "-" && !/^-\d/.test(arg)) {
+      parse({ args: [arg], allowPositionals: true, options: {} }); // throws parseArgs' usage error for the option
+      throw new UsageError(`unknown option: ${arg}`);
+    }
+    operands.push(arg);
+  }
+  return operands;
+}
+
 async function cmdCall(args: string[]): Promise<number> {
-  const { positionals } = parse({ args, allowPositionals: true, options: {} });
+  const positionals = callOperands(args);
   if (positionals.length < 1 || positionals.length > 2) throw new UsageError("expected a command name and an optional JSON input");
   const [name, json] = positionals as [string, string | undefined];
   let input: unknown = {};
