@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { cliPath, fixtures, repoRoot, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
@@ -285,4 +285,55 @@ test("a project folder whose name starts with two dots keeps Git protection; a n
     ok(runCli(["disable", "skilled"], { env }));
     assert.deepEqual(projectState(repo), before, name);
   }
+});
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+test("project scope never writes through a link to a path outside the selected project, and says why", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const other = gitRepo({ "AGENTS.md": "# other rules\n", "skills/README.md": "other skills\n" });
+  const project = gitRepo();
+  symlinkSync(join(other, "AGENTS.md"), join(project, "AGENTS.md"));
+  mkdirSync(join(project, ".claude"));
+  symlinkSync(join(other, "skills"), join(project, ".claude", "skills"));
+  git(project, "add", "-A");
+  git(project, "commit", "-q", "-m", "links");
+  const before = projectState(project);
+  const otherBefore = projectState(other);
+
+  const result = ok(runCli(["enable", skilled, "--project", project], { env }));
+  assert.deepEqual(projectState(other), otherBefore, "the other repository is unchanged");
+  assert.equal(git(other, "status", "--porcelain"), "");
+  for (const path of ["AGENTS.md", ".claude/skills"]) {
+    assert.match(result.stderr, new RegExp(`skipped ${escape(join(realpathSync(project), path))}: .*outside the project`), path);
+  }
+  assert.ok(existsSync(join(project, ".agents/skills/skilled-entry/SKILL.md")), "targets inside the project are still used");
+  assert.equal(git(project, "status", "--porcelain"), "");
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(project), before);
+  assert.deepEqual(projectState(other), otherBefore);
+});
+
+test("project scope never writes through a link into another Git repository inside the project", () => {
+  const home = fakeHome();
+  const env = installedEnv(home);
+  const project = gitRepo();
+  const nested = join(project, "vendor");
+  mkdirSync(nested);
+  git(nested, "init", "-q");
+  writeFileSync(join(nested, "AGENTS.md"), "# vendor rules\n");
+  git(nested, "add", "-A");
+  git(nested, "commit", "-q", "-m", "vendor");
+  symlinkSync(join("vendor", "AGENTS.md"), join(project, "AGENTS.md"));
+  const nestedBefore = projectState(nested);
+
+  const result = ok(runCli(["enable", skilled, "--project", project], { env }));
+  assert.deepEqual(projectState(nested), nestedBefore, "the nested repository is unchanged");
+  assert.equal(git(nested, "status", "--porcelain"), "");
+  assert.match(result.stderr, new RegExp(`skipped ${escape(join(realpathSync(project), "AGENTS.md"))}: .*another Git repository`));
+
+  ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(projectState(nested), nestedBefore);
 });

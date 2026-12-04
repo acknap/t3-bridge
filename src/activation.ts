@@ -101,9 +101,10 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
     operations.push(...plan(ctx.targets.skillFolders, ctx.targets.instructionFiles));
   } else {
     for (const project of options.projects) {
+      const inProject = projectTargetFilter(project, ctx.env, report);
       const planned = plan(
-        ctx.targets.projectSkillFolders.map((folder) => join(project, folder)),
-        ctx.targets.projectInstructionFiles.map((file) => join(project, file)),
+        ctx.targets.projectSkillFolders.map((folder) => join(project, folder)).filter(inProject),
+        ctx.targets.projectInstructionFiles.map((file) => join(project, file)).filter(inProject),
       ).map((operation) => ({ ...operation, project }));
       operations.push(...projectOperations(manifest.id, project, planned, ctx.env, report, created));
     }
@@ -131,6 +132,43 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
   ctx.ledger.createdDirs.push(...added.createdDirs);
   ctx.ledger.createdFiles.push(...added.createdFiles);
   return report;
+}
+
+/**
+ * Project scope writes only inside the selected project and its own Git repository. Returns a filter that
+ * keeps a target (skill folder or instruction file) whose resolved path is inside the project and in the
+ * same repository as the project (or, outside Git, in no repository); every other target is dropped and
+ * reported with the reason.
+ */
+function projectTargetFilter(project: string, env: Env, report: Report): (path: string) => boolean {
+  const root = canonicalPath(project);
+  const repoTop = gitRepository(root, env)?.top;
+  return (path) => {
+    const canonical = canonicalPath(path);
+    let reason: string | undefined;
+    if (!isInside(root, canonical) || canonical === root) {
+      reason = `it resolves to ${canonical}, outside the project ${root}`;
+    } else {
+      const nearest = nearestExisting(canonical);
+      const top = nearest === root ? repoTop : gitRepository(nearest, env)?.top;
+      if (top !== repoTop) {
+        reason = `it resolves to ${canonical}, inside another Git repository (${top ?? "none"}) than the project's`;
+      }
+    }
+    if (reason === undefined) return true;
+    report.warnings.push(`skipped ${path}: ${reason}; project scope writes only inside the selected project`);
+    return false;
+  };
+}
+
+/** The deepest existing folder on the way to `path` (or `path` itself if it is an existing folder). */
+function nearestExisting(path: string): string {
+  let current = path;
+  while (!existsSync(current) || !statSync(current).isDirectory()) {
+    if (dirname(current) === current) break;
+    current = dirname(current);
+  }
+  return current;
 }
 
 /** Paths (relative to `top`, with "/") that enabling creates in one repository and lists in its exclude file. */
