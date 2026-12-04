@@ -363,3 +363,45 @@ test("an instruction file created for several plugins stays excluded until the l
     }
   }
 });
+
+test("disable never deletes an empty created instruction file that Git tracks now, and says why", () => {
+  const env = installedEnv(fakeHome());
+  const one = makePlugin(tempDir("t3b-plugins-"), "one");
+  const project = gitRepo();
+  ok(runCli(["enable", one, "--project", project], { env }));
+  writeFileSync(join(project, "AGENTS.md"), "");
+  git(project, "add", "-f", "AGENTS.md");
+  git(project, "commit", "-q", "-m", "keep an empty AGENTS.md");
+
+  const result = ok(runCli(["disable", "one"], { env }));
+  const path = join(realpathSync(project), "AGENTS.md");
+  assert.equal(existsSync(path), true, "the tracked file is still there");
+  assert.equal(git(project, "status", "--porcelain"), "");
+  assert.match(result.stderr, new RegExp(`${escape(path)}.*tracked by Git`));
+  assert.doesNotMatch(result.stdout + result.stderr, new RegExp(`removed ${escape(path)}`));
+  assert.equal(existsSync(join(project, ".agents/skills")), false, "the rest is still removed");
+});
+
+test("disable never deletes a committed skill file or a created folder that Git tracks now", () => {
+  const env = installedEnv(fakeHome());
+  const project = gitRepo();
+  ok(runCli(["enable", skilled, "--project", project, "--activation", "auto"], { env }));
+  const kept = ".claude/skills/skilled-extra/SKILL.md";
+  const deleted = ".agents/skills/skilled-entry/references/details.md";
+  git(project, "add", "-f", kept, deleted);
+  git(project, "commit", "-q", "-m", "track two installed files");
+  rmSync(join(project, deleted));
+  const keptBytes = readFileSync(join(project, kept));
+  const status = git(project, "status", "--porcelain");
+  assert.equal(status, ` D ${deleted}\n`);
+
+  const result = ok(runCli(["disable", "skilled"], { env }));
+  assert.deepEqual(readFileSync(join(project, kept)), keptBytes, "the tracked skill file is kept");
+  assert.match(result.stderr, new RegExp(`${escape(join(realpathSync(project), kept))}.*tracked by Git`));
+  for (const folder of [".agents/skills/skilled-entry/references", ".agents/skills/skilled-entry", ".agents/skills", ".agents"]) {
+    assert.ok(existsSync(join(project, folder)), `${folder}: Git tracks a file in it, so it stays`);
+  }
+  assert.match(result.stderr, new RegExp(`${escape(join(realpathSync(project), ".agents/skills/skilled-entry/references"))}.*tracked by Git`));
+  assert.equal(existsSync(join(project, ".agents/skills/skilled-entry/SKILL.md")), false, "untracked copies are still removed");
+  assert.equal(git(project, "status", "--porcelain"), status);
+});

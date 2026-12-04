@@ -382,15 +382,29 @@ function appendBlock(id: string, file: string, block: string, added: Ledger): Le
   return { plugin: id, kind: "block", path: file, text };
 }
 
-/** Removes the given entries (newest first), then the created files and folders that became empty. */
+/**
+ * Removes the given entries (newest first), then the created files and folders that became empty.
+ * With `tracking`, nothing in a project that Git tracks at removal time is removed: a file Git tracks, or a
+ * folder holding a path Git tracks, is left as it is, reported, and no longer recorded.
+ */
 function undo(entries: LedgerEntry[], ledger: Ledger, report: Report, tracking?: Tracking): void {
   for (const entry of [...entries].reverse()) {
     if (entry.kind === "skill") removeSkill(entry, report, tracking);
     else removeBlock(entry, report, tracking);
   }
+  // A created file or folder belongs to the project of an entry at it or below it.
+  const projectEntries = [...entries, ...ledger.entries].filter((entry) => entry.project !== undefined);
+  const trackedNow = (path: string): boolean => {
+    if (tracking === undefined) return false;
+    const project = projectEntries.find((entry) => isInside(path, entry.path))?.project;
+    if (project === undefined || !tracking(project, [path]).has(path)) return false;
+    warnOnce(report, trackedWarning(path));
+    return true;
+  };
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
     if (!pathExists(file)) return false;
     if (lstatSync(file).isFile() && statSync(file).size === 0) {
+      if (trackedNow(file)) return false;
       unlinkSync(file);
       report.notes.push(`removed ${file}`);
       return false;
@@ -399,8 +413,24 @@ function undo(entries: LedgerEntry[], ledger: Ledger, report: Report, tracking?:
   });
   ledger.createdDirs = [...ledger.createdDirs]
     .sort((a, b) => b.length - a.length)
-    .filter((dir) => !removeEmptyDir(dir))
+    .filter((dir) => {
+      if (isEmptyDir(dir) && trackedNow(dir)) return false;
+      return !removeEmptyDir(dir);
+    })
     .reverse();
+}
+
+function warnOnce(report: Report, warning: string): void {
+  if (!report.warnings.includes(warning)) report.warnings.push(warning);
+}
+
+/** True if `dir` is an existing, empty folder. */
+function isEmptyDir(dir: string): boolean {
+  try {
+    return readdirSync(dir).length === 0;
+  } catch {
+    return false;
+  }
 }
 
 function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report, tracking?: Tracking): void {
@@ -422,11 +452,19 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Rep
   }
   const dirs = [...entry.dirs].sort((a, b) => b.split(sep).length - a.split(sep).length || b.length - a.length);
   let removed = true;
+  let keptTracked = false;
   for (const dir of dirs) {
-    if (!removeEmptyDir(join(entry.path, dir)) && dir === "") removed = false;
+    const path = join(entry.path, dir);
+    const keep =
+      tracking !== undefined && entry.project !== undefined && isEmptyDir(path) && tracking(entry.project, [path]).has(path);
+    if (keep) warnOnce(report, trackedWarning(path));
+    if ((keep || !removeEmptyDir(path)) && dir === "") {
+      removed = false;
+      keptTracked = keep;
+    }
   }
   if (removed) report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
-  else report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add or that changed since`);
+  else if (!keptTracked) report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add or that changed since`);
 }
 
 function fileHash(path: string): string {
