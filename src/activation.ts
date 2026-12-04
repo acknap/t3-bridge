@@ -16,7 +16,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { canonicalPath, Guard, pathExists, runGit, type Change } from "./guard.ts";
+import { canonicalPath, GitError, Guard, pathExists, runGit, type Change } from "./guard.ts";
 import {
   readConfig,
   readLedger,
@@ -135,7 +135,11 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
     }
     for (const paths of created) verifyIgnored(manifest.id, paths, ctx.env);
   } catch (error) {
-    undo(added.entries, added, { notes: [], warnings: [] }, guard);
+    const rollback: Report = { notes: [], warnings: [] };
+    undo(added.entries, added, rollback, guard);
+    if (rollback.warnings.length > 0 && error instanceof Error) {
+      error.message += `; undoing what enable added, ${rollback.warnings.join("; ")}`;
+    }
     throw error;
   }
   ctx.ledger.entries.push(...added.entries);
@@ -264,24 +268,50 @@ export function removePlugin(id: string, ledger: Ledger, env?: Env): Report {
   const mine = ledger.entries.filter((entry) => entry.plugin === id);
   const guard = env === undefined ? undefined : new Guard(env);
   if (guard !== undefined) {
-    // Asks Git about every place the plugin changed before changing any: a GitError stops here.
-    for (const entry of mine) {
-      if (entry.project !== undefined) guard.probe(entry.project, entry.path);
-    }
+    // Asks Git every question removal will ask, about every path it may change, before changing any:
+    // a GitError stops here.
+    for (const [project, path, change] of plannedRemovals(mine, ledger)) guard.refuse(project, path, change);
   }
   ledger.entries = ledger.entries.filter((entry) => entry.plugin !== id);
   undo(mine, ledger, report, guard);
   return report;
 }
 
+/** Every project change that removing `entries` may make: each existing path with its change. */
+function plannedRemovals(entries: LedgerEntry[], ledger: Ledger): [string, string, Change][] {
+  const out: [string, string, Change][] = [];
+  const add = (project: string, path: string, change: Change) => {
+    if (pathExists(path)) out.push([project, path, change]);
+  };
+  for (const entry of entries) {
+    if (entry.project === undefined) continue;
+    if (entry.kind === "block") add(entry.project, entry.path, "strip");
+    else for (const rel of [...entry.files, ...entry.dirs]) add(entry.project, join(entry.path, rel), "remove");
+  }
+  for (const path of [...ledger.createdFiles, ...ledger.createdDirs]) {
+    const project = entries.find((entry) => entry.project !== undefined && isInside(path, entry.path))?.project;
+    if (project !== undefined) add(project, path, "remove");
+  }
+  return out;
+}
+
 function withProject(entry: LedgerEntry, project: string | undefined): LedgerEntry {
   return project === undefined ? entry : { ...entry, project };
 }
 
-/** True if the guard lets `change` of `path` be made; otherwise reports the reason once and returns false. */
+/**
+ * True if the guard lets `change` of `path` be made; otherwise reports the reason once and returns false.
+ * If Git cannot answer, the path is kept: an indeterminate answer never allows a change.
+ */
 function allowed(guard: Guard | undefined, project: string | undefined, path: string, change: Change, report: Report): boolean {
   if (guard === undefined || project === undefined) return true;
-  const reason = guard.refuse(project, path, change);
+  let reason: string | undefined;
+  try {
+    reason = guard.refuse(project, path, change);
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error;
+    reason = `Git cannot tell whether it is tracked: ${error.message}`;
+  }
   if (reason === undefined) return true;
   warnOnce(report, `skipped ${path}: ${reason}`);
   return false;
