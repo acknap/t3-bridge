@@ -1,0 +1,31 @@
+{
+  "name": "t3-bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "t3-bridge": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "config",
+    "examples",
+    "docs"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "cron-parser": "5.10.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  }
+}

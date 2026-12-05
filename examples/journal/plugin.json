@@ -1,0 +1,15 @@
+{
+  "apiVersion": 1,
+  "id": "journal",
+  "version": "0.1.0",
+  "description": "Keep a local record of recent T3 turns.",
+  "activation": "auto",
+  "skills": "skills",
+  "entrySkill": "journal",
+  "commands": {
+    "journal.show": { "run": "journal.mjs", "description": "Show the last 20 journal entries." }
+  },
+  "hooks": {
+    "run.finished": "journal.mjs"
+  }
+}
