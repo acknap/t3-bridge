@@ -17,7 +17,7 @@ const interruptPath = join(repoRoot, "tests", "helpers", "interrupt.mjs");
 type Signal = "SIGINT" | "SIGKILL";
 interface Point {
   fn: string;
-  match: string;
+  match?: string;
   nth: number;
 }
 
@@ -143,7 +143,8 @@ enablePoints.forEach(([name, point], index) => {
 
 const disablePoints: [string, Point][] = [
   ["right after the intent is recorded, before any change", { fn: "renameSync", match: "ledger.json", nth: 1 }],
-  ["after removing the first block", { fn: "writeFileSync", match: "CLAUDE.md", nth: 1 }],
+  // Since round 12 a block is cut in place with a truncation of the file (no path: it is a call on a descriptor).
+  ["after removing the first block", { fn: "ftruncateSync", nth: 1 }],
   ["after removing the first copied file", { fn: "unlinkSync", match: "/skills/", nth: 1 }],
   ["after removing a copied folder", { fn: "rmdirSync", match: "/skills/", nth: 2 }],
   ["after the configuration is written, before the ledger is final", { fn: "renameSync", match: "config.json", nth: 1 }],

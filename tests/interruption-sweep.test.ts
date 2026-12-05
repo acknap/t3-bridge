@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { linkSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanEnv, fixtures, repoRoot, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
+import { makePlugin } from "./helpers/plugins.ts";
 import { CHANGING_FS, changingCalls, killAt } from "./helpers/sweep.ts";
 
 // Repair round 9, findings 1 and 3 (decisions 4 and 7): an interrupted operation is recoverable. For install,
@@ -283,8 +284,83 @@ for (const recovery of recoveries) {
   });
 }
 
+// Repair round 12 (plan change): kill points of the marker-based edit path for a block that is followed by other text.
+// `tail` (activation always) is enabled after `skilled`, so skilled's block is followed by tail's block: the cut moves
+// the rest of the file forward and skilled's block to the end in one write, then truncates. The sweeps kill after
+// every call that changes the file system, including the open, the move and the truncation of each instruction file.
+const tail = makePlugin(tempDir("t3b-plugins-"), "tail");
+
+/** HOME after an uninterrupted `disable skilled` with skilled and tail enabled, per variant. */
+const tailOnly = new Map<Variant, Record<string, string>>();
+for (const variant of ["created", "linked"] as const) {
+  const w = installed(variant, skilled, tail);
+  ok(runCli(["disable", "skilled"], { env: w.env }));
+  tailOnly.set(variant, snapshotObject(w.home));
+}
+
+/** HOME is as after an uninterrupted `disable skilled` (tail's block only), through every name of the user's file. */
+function assertHomeTailOnly(w: World, variant: Variant, where: string) {
+  assert.deepEqual(snapshotObject(w.home), tailOnly.get(variant), `${where}: HOME is as after an uninterrupted disable`);
+  const inode = statSync(w.names[0]!).ino;
+  for (const name of w.names) {
+    const content = readFileSync(name);
+    assert.deepEqual(content.subarray(0, USER.length), USER, `${where}: ${name} starts with the user's bytes`);
+    assert.equal(statSync(name).ino, inode, `${where}: ${name} is still the same file`);
+  }
+}
+
+/** After the checks of a two-block sweep: uninstall restores HOME and removes the bridge home. */
+function assertUninstalls(w: World, variant: Variant, where: string) {
+  ok(runCli(["uninstall"], { env: w.env }), `${where}: uninstall`);
+  assertHomeRestored(w, variant, `${where}, after uninstall`);
+  assertBridgeGone(w, `${where}, after uninstall`);
+}
+
+for (const variant of ["created", "linked"] as const) {
+  const name = variant === "created" ? "a created AGENTS.md" : "AGENTS.md a hard link to CLAUDE.md";
+  test(`sweep: disable of a block followed by another block (${name})`, (t) => {
+    sweep(t, `disable before another block, ${variant}`, () => installed(variant, skilled, tail), ["disable", "skilled"], (w, where) => {
+      retried(w, ["disable", "skilled"], where, /is not enabled/);
+      const listing = enabledList(w);
+      assert.doesNotMatch(listing, /^skilled\t/m, where);
+      assert.match(listing, /^tail\t/m, `${where}: the other plugin stays enabled`);
+      assertHomeTailOnly(w, variant, `${where}, after the retry`);
+      assertUninstalls(w, variant, where);
+    });
+  });
+}
+
+test("sweep: uninstall with a block followed by another block (AGENTS.md a hard link to CLAUDE.md)", (t) => {
+  sweep(t, "uninstall with two blocks, linked", () => installed("linked", skilled, tail), ["uninstall"], (w, where) => {
+    retried(w, ["uninstall"], where, /is not installed/);
+    assertHomeRestored(w, "linked", `${where}, after the retry`);
+    assertBridgeGone(w, `${where}, after the retry`);
+    assert.match(ok(runCli(["install"], { env: w.env }), where).stdout, /^Installed t3-bridge in /, where);
+    ok(runCli(["enable", skilled], { env: w.env }), where);
+    assertHomeEnabled(w, "linked", `${where}, after install and enable`);
+  });
+});
+
+test("sweep of the recovery: disable killed right after it moved its block to the end of CLAUDE.md; a retried disable", (t) => {
+  const probe = installed("linked", skilled, tail);
+  const { calls, points } = changingCalls(["disable", "skilled"], probe.env);
+  const open = calls.findIndex(([fn, path]) => fn === "openSync" && path.endsWith("CLAUDE.md"));
+  const moved = calls.findIndex(([fn], index) => index > open && fn === "writeSync");
+  assert.ok(open >= 0 && moved > open, JSON.stringify(calls));
+  const prepare = () => {
+    const w = installed("linked", skilled, tail);
+    killAt(["disable", "skilled"], w.env, points[moved]!, `first interruption ${JSON.stringify(calls[moved])}`);
+    return w;
+  };
+  sweep(t, "disable killed right after it moved its block; a retried disable", prepare, ["disable", "skilled"], (w, where) => {
+    retried(w, ["disable", "skilled"], where, /is not enabled/);
+    assertHomeTailOnly(w, "linked", `${where}, after the retry`);
+    assertUninstalls(w, "linked", where);
+  });
+});
+
 test("the sweep covers every node:fs function that changes the file system and that src/ imports", () => {
-  const readOnly = new Set(["accessSync", "constants", "existsSync", "lstatSync", "readdirSync", "readFileSync", "readlinkSync", "realpathSync", "statSync"]);
+  const readOnly = new Set(["accessSync", "closeSync", "constants", "existsSync", "lstatSync", "readdirSync", "readFileSync", "readlinkSync", "realpathSync", "statSync"]);
   const changing = new Set(CHANGING_FS);
   const dir = join(repoRoot, "src");
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".ts"))) {

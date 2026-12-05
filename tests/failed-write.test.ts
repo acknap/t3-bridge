@@ -116,7 +116,8 @@ for (const command of ["disable", "uninstall"] as const) {
       assert.match(first.stderr, /run "t3-bridge disable skilled" again/);
     } else {
       assert.equal(first.status, 1, first.stdout + first.stderr);
-      assert.match(first.stderr, /make it writable and run uninstall again/);
+      // Since round 12 there is no write record: the blocked block is pending cleanup, like any blocked removal.
+      assert.match(first.stderr, /run "t3-bridge uninstall" again/);
     }
     assert.match(readFileSync(rules, "utf8"), /BEGIN t3-bridge:skilled/, "the file is left as it was");
     chmodSync(rules, 0o644);

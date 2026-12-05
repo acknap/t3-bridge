@@ -44,7 +44,9 @@ export interface Config {
  *   `sha256` holds the SHA-256 of each copied file, so that removal keeps files changed since; `source` is
  *   the plugin's skill folder it was copied from, so that a copy interrupted while writing a file is
  *   recognised (see removeSkill in activation.ts).
- * - `block`: `text` appended to the file at `path`.
+ * - `block`: `text` appended to the file at `path`: the separator t3-bridge put before the block (none, or a blank
+ *   line), then the block from its BEGIN marker to its END marker and newline. Removal finds the block by its markers
+ *   and cuts it only if it is byte-identical (see findBlock in activation.ts); the user's text is never recorded.
  */
 export type LedgerEntry =
   | {
@@ -67,23 +69,6 @@ export type LedgerEntry =
 export interface Pending {
   action: "enable" | "disable";
   plugin: string;
-}
-
-/**
- * A write of an instruction file that t3-bridge has started and not finished: the bytes the file held before
- * (`before`) and the bytes t3-bridge is writing (`after`), both base64, and the operation it belongs to (`op`).
- * It is recorded in the ledger before the file is changed, and cleared once the write is done, so that a process
- * that dies while the file is truncated or half written leaves what the next command needs to finish the write.
- * When its operation fails or is rolled back, the record is reverted or cleared in the same step; it is replayed
- * only while its operation is still in progress (see the rule above endOperation in activation.ts).
- */
-export interface Edit {
-  path: string;
-  before: string;
-  after: string;
-  op: Pending;
-  /** The file system error of the last attempt that could not do this write, if any. */
-  error?: string;
 }
 
 /** A path whose removal a file system error blocked, with that error. */
@@ -113,13 +98,6 @@ export interface Ledger {
   installation?: Installation;
   /** The operation that was interrupted, if any. */
   pending?: Pending;
-  /** The instruction-file writes that were started and not done, if any. */
-  edits?: Edit[];
-  /**
-   * Removals (a disable, or the undoing of an enable) that ended with a write not done because of a file system
-   * error: they are still in progress, and the next command finishes their writes once it can.
-   */
-  unfinished?: Pending[];
   /** Plugins whose removal a file system error blocked, if any (see Cleanup). */
   cleanup?: Cleanup[];
 }
@@ -698,21 +676,6 @@ export function readLedger(env: Env = process.env): Ledger {
   if (installation !== undefined) out.installation = installation; // kept on every rewrite of the ledger
   const pending = asPending(ledger.pending);
   if (pending !== undefined) out.pending = pending;
-  // A record without a valid operation belongs to no operation in progress; it is kept here so that recovery
-  // names it and drops it without replaying it.
-  const edits = (Array.isArray(ledger.edits) ? ledger.edits : []).filter(
-    (edit): edit is Edit =>
-      typeof edit === "object" && edit !== null && typeof edit.path === "string" && typeof edit.before === "string" && typeof edit.after === "string",
-  );
-  if (edits.length > 0) {
-    out.edits = edits.map((edit) => {
-      const read: Edit = { path: edit.path, before: edit.before, after: edit.after, op: asPending(edit.op) ?? NO_OP };
-      if (typeof edit.error === "string") read.error = edit.error;
-      return read;
-    });
-  }
-  const unfinished = (Array.isArray(ledger.unfinished) ? ledger.unfinished : []).map(asPending).filter((op) => op !== undefined);
-  if (unfinished.length > 0) out.unfinished = unfinished;
   const cleanup = (Array.isArray(ledger.cleanup) ? ledger.cleanup : []).map(asCleanup).filter((record) => record !== undefined);
   if (cleanup.length > 0) out.cleanup = cleanup;
   return out;
@@ -726,9 +689,6 @@ function asCleanup(value: unknown): Cleanup | undefined {
   );
   return { plugin: record.plugin, blocked: blocked.map(({ path, error }) => ({ path, error })) };
 }
-
-/** The operation of a write record that names none: no operation is ever in progress under it. */
-export const NO_OP: Pending = Object.freeze({ action: "enable", plugin: "" }) as Pending;
 
 function asPending(value: unknown): Pending | undefined {
   const pending = value as Partial<Pending> | undefined;

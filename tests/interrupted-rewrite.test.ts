@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import { existsSync, linkSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanEnv, fixtures, runCli, snapshotObject, tempDir } from "./helpers/cli.ts";
-import { killAtCall } from "./helpers/sweep.ts";
+import { makePlugin } from "./helpers/plugins.ts";
+import { changingCalls, killAt, killAtCall } from "./helpers/sweep.ts";
 
-// Finding 1 of repair round 9 (decision 7). Every rewrite of a shared instruction file is recoverable before
-// its first destructive write: t3-bridge first records, in its own ledger, the bytes the file holds and the
-// bytes it is about to write, then writes the file in place (so every hard link keeps sharing it), then clears
-// the record. A command that finds such a record finishes the write, so the bytes outside t3-bridge's block are
-// kept, also through a second interruption.
+// Finding 1 of repair round 9 (decision 7): an interrupted removal of a block from a shared instruction file must keep
+// every byte outside the block. Since repair round 12 (plan change, owner option c) t3-bridge records no bytes of the
+// user's: a removal finds the block by its markers in the file as it is now and cuts it in place (so every hard link
+// keeps sharing the file). A cut at the end of the file is one truncation; a block followed by other text is first
+// moved to the end in one write, then truncated. A process killed after any of these calls leaves a file whose next
+// removal gives the same result, also through a second interruption.
 
 function ok(result: { status: number | null; stdout: string; stderr: string }) {
   assert.equal(result.status, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
@@ -74,9 +76,9 @@ const finishers: [string, string[]][] = [
 ];
 
 for (const [finisher, args] of finishers) {
-  test(`the reported case: disable killed right after it truncated the instruction file; ${finisher} restores the user's bytes`, () => {
+  test(`the reported case: disable killed right after it opened the instruction file to change it; ${finisher} restores the user's bytes`, () => {
     const setup = enabled(PERSONAL);
-    // The first open for writing of CLAUDE.md is the one that truncates it.
+    // The first open for writing of CLAUDE.md is the one that cuts the block (until round 12, it truncated the file).
     killAtCall(["disable", "skilled"], setup.env, "openSync", "CLAUDE.md");
     ok(runCli(args, { env: setup.env }));
     assertUserContent(setup, PERSONAL);
@@ -84,19 +86,36 @@ for (const [finisher, args] of finishers) {
   });
 }
 
-const points: [string, string, string, number][] = [
-  ["right after it truncated it", "openSync", "CLAUDE.md", 1],
-  ["after it wrote the new content, before it cleared its record", "writeFileSync", "CLAUDE.md", 1],
-  ["after it recorded the edit, before it changed the file", "renameSync", "ledger.json", 2],
+type Call = [string, string];
+/** The index (in the trace of an uninterrupted disable) of the call after which the process is killed. */
+type Point = (calls: Call[]) => number;
+/** The open of CLAUDE.md for the cut, and the first call of `fn` on that descriptor after it. */
+const openOfRules: Point = (calls) => calls.findIndex(([fn, path]) => fn === "openSync" && path.endsWith("CLAUDE.md"));
+const afterOpen = (name: string): Point => (calls) => {
+  const open = openOfRules(calls);
+  return calls.findIndex(([fn], index) => index > open && fn === name);
+};
+
+const points: [string, Point][] = [
+  ["right after it opened the file to cut the block", openOfRules],
+  ["right after it truncated the file (the cut)", afterOpen("ftruncateSync")],
 ];
+
+/** Kills `args` after the call `point` selects in the trace of the same command in an identical world from `probe`. */
+function killAtPoint(args: string[], env: Record<string, string>, probe: () => Setup, point: Point) {
+  const { calls, points: numbers } = changingCalls(args, probe().env);
+  const index = point(calls);
+  assert.ok(index >= 0, JSON.stringify(calls));
+  killAt(args, env, numbers[index]!, JSON.stringify(calls[index]));
+}
 
 for (const agentsLink of [false, true]) {
   const variant = agentsLink ? " (the two configured names are hard links to one file)" : " (with a hard link under another name)";
-  for (const [when, fn, match, nth] of points) {
+  for (const [when, point] of points) {
     for (const [finisher, args] of finishers) {
       test(`disable killed ${when}${variant}; ${finisher} keeps every byte outside the block`, () => {
         const setup = enabled(UNUSUAL, agentsLink);
-        killAtCall(["disable", "skilled"], setup.env, fn, match, nth);
+        killAtPoint(["disable", "skilled"], setup.env, () => enabled(UNUSUAL, agentsLink), point);
         ok(runCli(args, { env: setup.env }));
         assertUserContent(setup, UNUSUAL);
         assertRestored(setup);
@@ -106,10 +125,57 @@ for (const agentsLink of [false, true]) {
   }
 }
 
-test("a second interruption: the recovery itself is killed while it rewrites the file; the next command still restores the user's bytes", () => {
+// A block followed by other text (here, the block of a second plugin and a line the user added at the end): the
+// cut moves the rest of the file forward and the block to the end in one write, then truncates.
+const tail = makePlugin(tempDir("t3b-plugins-"), "tail");
+
+/** `enabled`, plus the plugin `tail` (activation always) enabled after `skilled`, and a line the user appended. */
+function twoBlocks(agentsLink: boolean): Setup {
+  const setup = enabled(UNUSUAL, agentsLink);
+  ok(runCli(["enable", tail], { env: setup.env }));
+  const rules = setup.names[0]!;
+  writeFileSync(rules, Buffer.concat([readFileSync(rules), Buffer.from("a line the user appended\n")]));
+  return setup;
+}
+
+/** CLAUDE.md after an uninterrupted `disable skilled` in a world from twoBlocks. */
+function afterCleanDisable(agentsLink: boolean): Buffer {
+  const setup = twoBlocks(agentsLink);
+  ok(runCli(["disable", "skilled"], { env: setup.env }));
+  return readFileSync(setup.names[0]!);
+}
+
+const movePoints: [string, Point][] = [
+  ["right after it opened the file to cut the block", openOfRules],
+  ["right after it moved the block to the end of the file", afterOpen("writeSync")],
+  ["right after it truncated the file (the cut)", afterOpen("ftruncateSync")],
+];
+
+for (const agentsLink of [false, true]) {
+  const variant = agentsLink ? " (the two configured names are hard links to one file)" : " (with a hard link under another name)";
+  const expected = afterCleanDisable(agentsLink);
+  assert.equal(expected.toString("latin1").includes("t3-bridge:skilled"), false);
+  for (const [when, point] of movePoints) {
+    test(`a block followed by other text: disable killed ${when}${variant}; a retried disable gives the uninterrupted result, uninstall the user's bytes`, () => {
+      const setup = twoBlocks(agentsLink);
+      killAtPoint(["disable", "skilled"], setup.env, () => twoBlocks(agentsLink), point);
+      const retried = runCli(["disable", "skilled"], { env: setup.env });
+      if (retried.status !== 0) assert.match(retried.stderr, /is not enabled/);
+      const inode = statSync(setup.names[0]!).ino;
+      for (const name of setup.names) {
+        assert.deepEqual(readFileSync(name), expected, `${name}: as after an uninterrupted disable`);
+        assert.equal(statSync(name).ino, inode, `${name} is still the same file`);
+      }
+      ok(runCli(["uninstall"], { env: setup.env }));
+      assertUserContent(setup, Buffer.concat([UNUSUAL, Buffer.from("\na line the user appended\n")]));
+    });
+  }
+}
+
+test("a second interruption: the recovery itself is killed right after it opened the file to cut the block; the next command still restores the user's bytes", () => {
   const setup = enabled(UNUSUAL, true);
   killAtCall(["disable", "skilled"], setup.env, "openSync", "CLAUDE.md");
-  // The recovery rewrites the file in place: kill it right after it truncated it again.
+  // The recovery cuts the block in place: kill it right after it opened the file for that.
   killAtCall(["uninstall"], setup.env, "openSync", "CLAUDE.md");
   ok(runCli(["uninstall"], { env: setup.env }));
   assertUserContent(setup, UNUSUAL);
@@ -129,11 +195,20 @@ test("enable killed right after it opened the instruction file to add its block:
   assertRestored(setup);
 });
 
-test("an instruction file the user changed after the interruption is left as it is and named", () => {
+test("an instruction file the user rewrote after the interruption is left as the user wrote it", () => {
   const setup = enabled(PERSONAL);
   killAtCall(["disable", "skilled"], setup.env, "openSync", "CLAUDE.md");
   writeFileSync(setup.names[0]!, "rewritten by the user\n");
-  const result = ok(runCli(["uninstall"], { env: setup.env }));
-  assert.match(result.stderr, /CLAUDE\.md/);
+  ok(runCli(["uninstall"], { env: setup.env }));
   assert.equal(readFileSync(setup.names[0]!, "utf8"), "rewritten by the user\n");
+});
+
+test("a block the user changed after the interruption is kept and named", () => {
+  const setup = enabled(PERSONAL);
+  killAtCall(["disable", "skilled"], setup.env, "openSync", "CLAUDE.md");
+  const changed = readFileSync(setup.names[0]!, "utf8").replace("and follow it.", "and follow it closely.");
+  writeFileSync(setup.names[0]!, changed);
+  const result = ok(runCli(["uninstall"], { env: setup.env }));
+  assert.match(result.stderr, /kept .*CLAUDE\.md: the skilled block in it was changed after t3-bridge added it/);
+  assert.equal(readFileSync(setup.names[0]!, "utf8"), changed);
 });
