@@ -30,7 +30,8 @@ export interface Redirection {
 
 /**
  * The first symbolic link on the way to `path`, from the root down to `path` itself, or undefined if there is
- * none before the path ends. t3-bridge records the canonical path of everything it adds (see canonicalPath),
+ * none before the path ends. A part of the path that cannot be examined (other than a missing one) throws the file
+ * system error, so that the caller keeps the object and names it. t3-bridge records the canonical path of everything it adds (see canonicalPath),
  * which has no symbolic link on the way, so a link found later means the path was redirected after it was
  * recorded and no longer reaches what t3-bridge added: nothing may be removed or edited through it.
  */
@@ -45,8 +46,10 @@ export function redirection(path: string): Redirection | undefined {
     let isLink: boolean;
     try {
       isLink = lstatSync(current).isSymbolicLink();
-    } catch {
-      return undefined; // the path ends here: nothing below it to remove
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined; // the path ends here: nothing below it to remove
+      throw error; // a part of the path cannot be reached (for example, permission denied): the caller names it
     }
     if (isLink) return { at: current, to: linkTarget(current) };
   }

@@ -285,13 +285,19 @@ class Keeper {
     return this.named.has(path);
   }
 
-  /** Runs one removal step; a file system error keeps that object, names it with the error, and removal goes on. */
-  attempt(path: string, step: () => void, what = "it"): void {
+  /**
+   * Runs one removal step on one object; a file system error on it (its type check, the walk over its parents,
+   * or the removal itself) keeps that object, names it with the error, and removal goes on. Returns false if
+   * the step failed so.
+   */
+  attempt(path: string, step: () => void, what = "it"): boolean {
     try {
       step();
+      return true;
     } catch (error) {
       if (!isFileSystemError(error)) throw error;
       this.keep(path, `t3-bridge could not remove ${what} (${error.message})`);
+      return false;
     }
   }
 }
@@ -309,45 +315,35 @@ function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper): void {
     else keeper.attempt(entry.path, () => removeBlock(entry, keeper), `the ${entry.plugin} block from it`);
   }
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
-    const redirected = redirection(file);
-    if (redirected !== undefined) {
-      keeper.keep(file, redirectedText(redirected));
-      return false;
-    }
-    const kind = kindAt(file);
-    if (kind === undefined) return false;
-    if (kind !== "file") {
-      keeper.keep(file, `it is now ${kindName(kind)}, not the file t3-bridge created`);
-      return false;
-    }
-    let removed = false;
+    let keepRecord = false;
     keeper.attempt(file, () => {
-      if (statSync(file).size !== 0) return;
+      const redirected = redirection(file);
+      if (redirected !== undefined) return keeper.keep(file, redirectedText(redirected));
+      const kind = kindAt(file);
+      if (kind === undefined) return;
+      if (kind !== "file") return keeper.keep(file, `it is now ${kindName(kind)}, not the file t3-bridge created`);
+      if (statSync(file).size !== 0) {
+        keepRecord = true; // still holds blocks of other plugins, or content of the user
+        return;
+      }
       unlinkSync(file);
       report.notes.push(`removed ${file}`);
-      removed = true;
     });
-    return !removed && !keeper.has(file);
+    return keepRecord && !keeper.has(file);
   });
   ledger.createdDirs = [...ledger.createdDirs]
     .sort((a, b) => b.length - a.length)
     .filter((dir) => {
-      const redirected = redirection(dir);
-      if (redirected !== undefined) {
-        keeper.keep(dir, redirectedText(redirected));
-        return false;
-      }
-      const kind = kindAt(dir);
-      if (kind === undefined) return false;
-      if (kind !== "folder") {
-        keeper.keep(dir, `it is now ${kindName(kind)}, not the folder t3-bridge created`);
-        return false;
-      }
-      let removed = false;
+      let keepRecord = false;
       keeper.attempt(dir, () => {
-        removed = removeEmptyDir(dir);
+        const redirected = redirection(dir);
+        if (redirected !== undefined) return keeper.keep(dir, redirectedText(redirected));
+        const kind = kindAt(dir);
+        if (kind === undefined) return;
+        if (kind !== "folder") return keeper.keep(dir, `it is now ${kindName(kind)}, not the folder t3-bridge created`);
+        keepRecord = !removeEmptyDir(dir);
       });
-      return !removed && !keeper.has(dir);
+      return keepRecord && !keeper.has(dir);
     })
     .reverse();
 }
@@ -384,8 +380,8 @@ function kindName(kind: Kind): string {
 function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Keeper): void {
   // Everything reached through a redirected path is kept; the kept part of the copy is named once: the
   // redirected folder if it is inside the copy, else the whole copy. An object of another type than
-  // t3-bridge copied there is kept and named too, with everything below it.
-  const existed = kindAt(entry.path) !== undefined;
+  // t3-bridge copied there is kept and named too, with everything below it. A copy that cannot be reached
+  // (a folder on the way to it cannot be read) is kept whole and named with the error.
   const redirected = (path: string): boolean => {
     const found = redirection(path);
     if (found === undefined) return false;
@@ -393,10 +389,19 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Kee
     keeper.keep(kept, redirectedText(found));
     return true;
   };
+  let existed = false;
+  const reached = keeper.attempt(
+    entry.path,
+    () => {
+      existed = kindAt(entry.path) !== undefined;
+    },
+    "the copied skill",
+  );
+  if (!reached) return;
   for (const file of entry.files) {
     const path = join(entry.path, file);
-    if (redirected(path)) continue;
     keeper.attempt(path, () => {
+      if (redirected(path)) return;
       const kind = kindAt(path);
       if (kind === undefined) return;
       if (kind !== "file") {
@@ -416,14 +421,13 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Kee
   for (const dir of dirs) {
     const path = join(entry.path, dir);
     let gone = false;
-    if (!redirected(path)) {
-      keeper.attempt(path, () => {
-        const kind = kindAt(path);
-        if (kind === undefined) gone = true;
-        else if (kind !== "folder") keeper.keep(path, `it is now ${kindName(kind)}, not the folder t3-bridge copied`);
-        else gone = removeEmptyDir(path);
-      });
-    }
+    keeper.attempt(path, () => {
+      if (redirected(path)) return;
+      const kind = kindAt(path);
+      if (kind === undefined) gone = true;
+      else if (kind !== "folder") keeper.keep(path, `it is now ${kindName(kind)}, not the folder t3-bridge copied`);
+      else gone = removeEmptyDir(path);
+    });
     if (!gone && dir === "") removed = false;
   }
   if (removed) {
