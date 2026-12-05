@@ -44,12 +44,33 @@ export interface Config {
 /**
  * Everything t3-bridge added outside its own folder, so that removal is exact.
  * - `skill`: a skill folder copied into a skill folder; `files` and `dirs` are relative to `path`;
- *   `sha256` holds the SHA-256 of each copied file, so that removal keeps files changed since.
+ *   `sha256` holds the SHA-256 of each copied file, so that removal keeps files changed since; `source` is
+ *   the plugin's skill folder it was copied from, so that a copy interrupted while writing a file is
+ *   recognised (see removeSkill in activation.ts).
  * - `block`: `text` appended to the file at `path`.
  */
 export type LedgerEntry =
-  | { plugin: string; kind: "skill"; path: string; files: string[]; dirs: string[]; sha256?: Record<string, string> }
+  | {
+      plugin: string;
+      kind: "skill";
+      path: string;
+      files: string[];
+      dirs: string[];
+      sha256?: Record<string, string>;
+      source?: string;
+    }
   | { plugin: string; kind: "block"; path: string; text: string };
+
+/**
+ * An enable or disable that has started changing files outside t3-bridge's folder and not finished. It is
+ * recorded, with every addition the operation makes, before the first such change, and cleared when the
+ * operation has finished; if the process dies in between, the next command that takes the lock finishes or
+ * undoes it (see recoverInterrupted in activation.ts).
+ */
+export interface Pending {
+  action: "enable" | "disable";
+  plugin: string;
+}
 
 export interface Ledger {
   entries: LedgerEntry[];
@@ -59,6 +80,8 @@ export interface Ledger {
   createdFiles: string[];
   /** The installation record `install` wrote; without it, the folder holds no installation. */
   installation?: Installation;
+  /** The operation that was interrupted, if any. */
+  pending?: Pending;
 }
 
 /**
@@ -374,6 +397,15 @@ export function readLedger(env: Env = process.env): Ledger {
   };
   const installation = installationRecord(env);
   if (installation !== undefined) out.installation = installation; // kept on every rewrite of the ledger
+  const pending = ledger.pending as Partial<Pending> | undefined;
+  if (
+    typeof pending === "object" &&
+    pending !== null &&
+    (pending.action === "enable" || pending.action === "disable") &&
+    typeof pending.plugin === "string"
+  ) {
+    out.pending = { action: pending.action, plugin: pending.plugin };
+  }
   return out;
 }
 

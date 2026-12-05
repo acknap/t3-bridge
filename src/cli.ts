@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { disablePlugin, enablePlugin, uninstallAll, type EnableOptions, type Report } from "./activation.ts";
+import { disablePlugin, enablePlugin, interruptedNote, uninstallAll, type EnableOptions, type Report } from "./activation.ts";
 import { checkPlugin } from "./check.ts";
 import { runCommand } from "./commands.ts";
 import { newPlugin } from "./scaffold.ts";
@@ -164,10 +164,14 @@ function cmdInstall(args: string[]): number {
 function cmdUninstall(args: string[]): number {
   noArguments(args);
   // Fails with a clear message when not installed.
-  const { left, existedBefore, redirected } = uninstallAll((id, report) => {
-    process.stdout.write(`Disabled ${id}.\n`);
-    printReport(report);
-  });
+  const { left, existedBefore, redirected } = uninstallAll(
+    (id, report) => {
+      process.stdout.write(`Disabled ${id}.\n`);
+      printReport(report);
+    },
+    process.env,
+    printReport,
+  );
   if (redirected !== undefined) {
     process.stdout.write(
       `Removed t3-bridge's configuration. Kept ${redirected.at}: it is now a symbolic link to ${redirected.to}, ` +
@@ -194,6 +198,8 @@ function cmdList(args: string[]): number {
     process.stdout.write(`${id}\t${entry.version}\tactivation: ${entry.applied}\tglobal\t${entry.dir}\n`);
   }
   if (disabled.length > 0) process.stdout.write(`Disabled: ${disabled.map(([id]) => id).join(", ")}\n`);
+  const interrupted = interruptedNote();
+  if (interrupted !== undefined) process.stdout.write(`${interrupted}\n`);
   return EXIT_OK;
 }
 

@@ -1,7 +1,6 @@
 import {
   appendFileSync,
-  copyFileSync,
-  constants,
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -28,6 +27,7 @@ import {
   type HomeRemoval,
   type Ledger,
   type LedgerEntry,
+  type Pending,
   type PluginEntry,
 } from "./home.ts";
 import { ID_PATTERN, loadManifest, loadRecordedManifest, type Activation, type Manifest } from "./manifest.ts";
@@ -67,13 +67,32 @@ export function instructionBlock(manifest: Manifest, entrySkill: string): string
 /** What enabling adds: a skill folder copied into a skill folder, or a block appended to an instruction file. */
 type Operation = { type: "skill"; name: string; source: string; folder: string } | { type: "block"; file: string; text: string };
 
+/** One change outside t3-bridge's folder, in the order enabling makes them. */
+type Step =
+  | { type: "dir"; path: string }
+  | { type: "copy"; source: string; dest: string; sha256: string; mode: number }
+  | { type: "file"; path: string }
+  | { type: "append"; path: string; text: string };
+
 /**
- * Copies the plugin's skills and adds its instruction blocks as its activation requires, into the
- * user-level targets, recording each addition in `ctx.ledger`. Checks every conflict before writing; if a
- * write fails, undoes what it added.
+ * Everything enabling a plugin adds, worked out before any change: the ledger records (each skill copy with
+ * the SHA-256 of every file it will hold, each block with its exact text), the folders and files it will
+ * create, and the steps that make the changes.
  */
-export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Context): Report {
-  const report: Report = { notes: [], warnings: [] };
+export interface Plan {
+  entries: LedgerEntry[];
+  createdDirs: string[];
+  createdFiles: string[];
+  steps: Step[];
+  notes: string[];
+}
+
+/**
+ * Works out what enabling the plugin adds to the user-level targets, as its activation requires. Checks every
+ * conflict first and changes nothing. The plan is recorded in the ledger before applyPlan makes any change,
+ * so that a process that dies part way leaves records of everything it may have added.
+ */
+export function planPlugin(manifest: Manifest, options: ApplyOptions, ctx: Context): Plan {
   const entrySkill = requireEntrySkill(manifest, options.activation);
   const skillsDir = options.activation !== "manual" ? manifest.skills : undefined;
   const block = options.activation === "always" && entrySkill !== undefined ? instructionBlock(manifest, entrySkill) : undefined;
@@ -88,29 +107,116 @@ export function applyPlugin(manifest: Manifest, options: ApplyOptions, ctx: Cont
 
   for (const operation of operations) checkConflict(manifest.id, operation, ctx.ledger);
 
-  const added: Ledger = { entries: [], createdDirs: [], createdFiles: [] };
-  try {
-    for (const operation of operations) {
-      if (operation.type === "skill") {
-        added.entries.push(copySkill(manifest.id, operation.source, operation.folder, added));
-        report.notes.push(`added skill ${operation.name} to ${operation.folder}`);
-      } else {
-        added.entries.push(appendBlock(manifest.id, operation.file, operation.text, added));
-        report.notes.push(`added the ${manifest.id} block to ${operation.file}`);
-      }
+  const plan: Plan = { entries: [], createdDirs: [], createdFiles: [], steps: [], notes: [] };
+  const planner = new Planner(plan);
+  for (const operation of operations) {
+    if (operation.type === "skill") {
+      plan.entries.push(planner.skill(manifest.id, operation.source, operation.folder));
+      plan.notes.push(`added skill ${operation.name} to ${operation.folder}`);
+    } else {
+      plan.entries.push(planner.block(manifest.id, operation.file, operation.text));
+      plan.notes.push(`added the ${manifest.id} block to ${operation.file}`);
     }
-  } catch (error) {
-    const rollback: Report = { notes: [], warnings: [] };
-    undo(added.entries, added, rollback);
-    if (rollback.warnings.length > 0 && error instanceof Error) {
-      error.message += `; undoing what enable added, ${rollback.warnings.join("; ")}`;
-    }
-    throw error;
   }
-  ctx.ledger.entries.push(...added.entries);
-  ctx.ledger.createdDirs.push(...added.createdDirs);
-  ctx.ledger.createdFiles.push(...added.createdFiles);
-  return report;
+  return plan;
+}
+
+class Planner {
+  private readonly plan: Plan;
+  /** Folders the plan creates, so that two additions in one new folder create it once. */
+  private readonly planned = new Set<string>();
+  /** SHA-256 and mode of each source file read, so that a skill copied to several folders is read once here. */
+  private readonly sources = new Map<string, { sha256: string; mode: number }>();
+
+  constructor(plan: Plan) {
+    this.plan = plan;
+  }
+
+  /** Plans the creation of `dir` and its missing parents, outermost first. */
+  dir(dir: string): void {
+    const missing: string[] = [];
+    for (let current = dir; !pathExists(current) && !this.planned.has(current); current = dirname(current)) {
+      missing.unshift(current);
+      if (dirname(current) === current) break;
+    }
+    for (const folder of missing) {
+      this.planned.add(folder);
+      this.plan.createdDirs.push(folder);
+      this.plan.steps.push({ type: "dir", path: folder });
+    }
+  }
+
+  skill(id: string, source: string, folder: string): LedgerEntry {
+    this.dir(folder);
+    const dest = join(folder, basename(source));
+    const sha256 = emptyRecord<string>();
+    const entry: Extract<LedgerEntry, { kind: "skill" }> = { plugin: id, kind: "skill", path: dest, files: [], dirs: [], sha256, source };
+    const walk = (from: string, rel: string) => {
+      entry.dirs.push(rel);
+      this.plan.steps.push({ type: "dir", path: join(dest, rel) });
+      for (const item of readdirSync(from).sort()) {
+        const itemRel = rel === "" ? item : join(rel, item);
+        const itemPath = join(from, item);
+        const stat = statSync(itemPath);
+        if (stat.isDirectory()) walk(itemPath, itemRel);
+        else {
+          let known = this.sources.get(itemPath);
+          if (known === undefined) {
+            known = { sha256: bufferHash(readFileSync(itemPath)), mode: stat.mode & 0o7777 };
+            this.sources.set(itemPath, known);
+          }
+          entry.files.push(itemRel);
+          sha256[itemRel] = known.sha256;
+          this.plan.steps.push({ type: "copy", source: itemPath, dest: join(dest, itemRel), ...known });
+        }
+      }
+    };
+    walk(source, "");
+    return entry;
+  }
+
+  block(id: string, file: string, block: string): LedgerEntry {
+    // Bytes, not text: the file may hold bytes that are not UTF-8, and removal must restore it exactly.
+    let content = Buffer.alloc(0);
+    if (pathExists(file)) {
+      content = readFileSync(file);
+    } else {
+      this.dir(dirname(file));
+      this.plan.createdFiles.push(file);
+      this.plan.steps.push({ type: "file", path: file });
+    }
+    const separator = content.length === 0 ? "" : content[content.length - 1] === 0x0a ? "\n" : "\n\n";
+    const text = `${separator}${block}\n`;
+    this.plan.steps.push({ type: "append", path: file, text });
+    return { plugin: id, kind: "block", path: file, text };
+  }
+}
+
+/** Makes the changes of a plan, in order. Each creation fails rather than replace an object that appeared meanwhile. */
+export function applyPlan(plan: Plan): void {
+  for (const step of plan.steps) {
+    switch (step.type) {
+      case "dir":
+        mkdirSync(step.path);
+        break;
+      case "copy": {
+        // Exactly the bytes whose SHA-256 the ledger already records, so removal recognises the copy.
+        const data = readFileSync(step.source);
+        if (bufferHash(data) !== step.sha256) {
+          throw new Error(`${step.source} changed while t3-bridge was enabling its plugin; try again`);
+        }
+        writeFileSync(step.dest, data, { flag: "wx", mode: step.mode });
+        chmodSync(step.dest, step.mode);
+        break;
+      }
+      case "file":
+        writeFileSync(step.path, "", { flag: "wx" });
+        break;
+      case "append":
+        appendFileSync(step.path, step.text);
+        break;
+    }
+  }
 }
 
 /** The entry skill required by the activation, or undefined when there is nothing to point at. */
@@ -141,56 +247,16 @@ function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
   }
 }
 
-function copySkill(id: string, source: string, folder: string, added: Ledger): LedgerEntry {
-  ensureDir(folder, added);
-  const dest = join(folder, basename(source));
-  const sha256 = emptyRecord<string>();
-  const entry: Extract<LedgerEntry, { kind: "skill" }> = { plugin: id, kind: "skill", path: dest, files: [], dirs: [], sha256 };
-  const walk = (from: string, rel: string) => {
-    mkdirSync(join(dest, rel));
-    entry.dirs.push(rel);
-    for (const item of readdirSync(from).sort()) {
-      const itemRel = rel === "" ? item : join(rel, item);
-      const itemPath = join(from, item);
-      if (statSync(itemPath).isDirectory()) walk(itemPath, itemRel);
-      else {
-        copyFileSync(itemPath, join(dest, itemRel), constants.COPYFILE_EXCL);
-        entry.files.push(itemRel);
-        sha256[itemRel] = fileHash(join(dest, itemRel));
-      }
-    }
-  };
-  try {
-    walk(source, "");
-  } catch (error) {
-    if (entry.dirs.length > 0) undo([entry], added, { notes: [], warnings: [] });
-    throw error;
-  }
-  return entry;
-}
-
-function appendBlock(id: string, file: string, block: string, added: Ledger): LedgerEntry {
-  // Bytes, not text: the file may hold bytes that are not UTF-8, and removal must restore it exactly.
-  let content = Buffer.alloc(0);
-  if (pathExists(file)) {
-    content = readFileSync(file);
-  } else {
-    ensureDir(dirname(file), added);
-    writeFileSync(file, "", { flag: "wx" });
-    added.createdFiles.push(file);
-  }
-  const separator = content.length === 0 ? "" : content[content.length - 1] === 0x0a ? "\n" : "\n\n";
-  const text = `${separator}${block}\n`;
-  appendFileSync(file, text);
-  return { plugin: id, kind: "block", path: file, text };
-}
-
-/** Removes exactly what the ledger records for plugin `id`, newest first, and drops those records. */
-export function removePlugin(id: string, ledger: Ledger): Report {
+/**
+ * Removes exactly what the ledger records for plugin `id`, newest first, and drops those records. With
+ * `resuming`, the records are those of an interrupted (or failed) enable or disable: an addition that is not
+ * there was never made, or was already removed, and is not reported.
+ */
+export function removePlugin(id: string, ledger: Ledger, resuming?: Pending["action"]): Report {
   const report: Report = { notes: [], warnings: [] };
   const mine = ledger.entries.filter((entry) => entry.plugin === id);
   ledger.entries = ledger.entries.filter((entry) => entry.plugin !== id);
-  undo(mine, ledger, report);
+  undo(mine, ledger, new Keeper(report, resuming));
   return report;
 }
 
@@ -201,9 +267,12 @@ export function removePlugin(id: string, ledger: Ledger): Report {
 class Keeper {
   private readonly named = new Set<string>();
   readonly report: Report;
+  /** Removing the additions of an interrupted enable or disable: what is not there is not reported. */
+  readonly resuming: Pending["action"] | undefined;
 
-  constructor(report: Report) {
+  constructor(report: Report, resuming?: Pending["action"]) {
     this.report = report;
+    this.resuming = resuming;
   }
 
   keep(path: string, reason: string): void {
@@ -233,8 +302,8 @@ class Keeper {
  * t3-bridge recorded there (see kindAt): anything else is kept and named once, and its record is dropped like
  * that of any other object kept on removal. No single object stops the removal of the others.
  */
-function undo(entries: LedgerEntry[], ledger: Ledger, report: Report): void {
-  const keeper = new Keeper(report);
+function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper): void {
+  const report = keeper.report;
   for (const entry of [...entries].reverse()) {
     if (entry.kind === "skill") removeSkill(entry, keeper);
     else keeper.attempt(entry.path, () => removeBlock(entry, keeper), `the ${entry.plugin} block from it`);
@@ -316,6 +385,7 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Kee
   // Everything reached through a redirected path is kept; the kept part of the copy is named once: the
   // redirected folder if it is inside the copy, else the whole copy. An object of another type than
   // t3-bridge copied there is kept and named too, with everything below it.
+  const existed = kindAt(entry.path) !== undefined;
   const redirected = (path: string): boolean => {
     const found = redirection(path);
     if (found === undefined) return false;
@@ -334,7 +404,7 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Kee
         return;
       }
       const recorded = own(entry.sha256, file);
-      if (recorded !== undefined && fileHash(path) !== recorded) {
+      if (recorded !== undefined && fileHash(path) !== recorded && !(keeper.resuming === "enable" && partlyWritten(path, entry, file, recorded))) {
         keeper.keep(path, "it was changed after t3-bridge added it");
         return;
       }
@@ -356,12 +426,37 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Kee
     }
     if (!gone && dir === "") removed = false;
   }
-  if (removed) keeper.report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
+  if (removed) {
+    if (existed || !keeper.resuming) keeper.report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
+  }
   else keeper.keep(entry.path, "it holds files t3-bridge did not add or that changed since"); // unless named already
 }
 
+/**
+ * True if the file at `path` is a copy that an interrupted or failed enable was writing (used only when
+ * undoing one; only enable writes copies): its content is a strict prefix
+ * (possibly empty) of the source file it was copied from, and that source still has the SHA-256 recorded for
+ * the copy. Anything else is not recognised as t3-bridge's.
+ */
+function partlyWritten(path: string, entry: Extract<LedgerEntry, { kind: "skill" }>, file: string, recorded: string): boolean {
+  if (entry.source === undefined) return false;
+  let source: Buffer;
+  try {
+    source = readFileSync(join(entry.source, file));
+  } catch {
+    return false;
+  }
+  if (bufferHash(source) !== recorded) return false;
+  const copy = readFileSync(path);
+  return copy.length < source.length && source.subarray(0, copy.length).equals(copy);
+}
+
 function fileHash(path: string): string {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+  return bufferHash(readFileSync(path));
+}
+
+function bufferHash(data: Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
 }
 
 function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, keeper: Keeper): void {
@@ -373,7 +468,7 @@ function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, keeper: Kee
   }
   const kind = kindAt(entry.path);
   if (kind === undefined) {
-    report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
+    if (!keeper.resuming) report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
     return;
   }
   if (kind !== "file") {
@@ -384,7 +479,7 @@ function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, keeper: Kee
   const text = Buffer.from(entry.text, "utf8");
   const index = content.lastIndexOf(text);
   if (index < 0) {
-    report.warnings.push(`the ${entry.plugin} block in ${entry.path} was changed or removed; left the file as it is`);
+    if (!keeper.resuming) report.warnings.push(`the ${entry.plugin} block in ${entry.path} was changed or removed; left the file as it is`);
     return;
   }
   writeFileSync(entry.path, Buffer.concat([content.subarray(0, index), content.subarray(index + text.length)]));
@@ -408,19 +503,6 @@ function removeEmptyDir(dir: string): boolean {
 function isFileSystemError(error: unknown): error is NodeJS.ErrnoException {
   const errno = error as NodeJS.ErrnoException;
   return error instanceof Error && typeof errno.code === "string" && typeof errno.syscall === "string";
-}
-
-/** Creates `dir` and its missing parents, recording each folder it creates. */
-function ensureDir(dir: string, added: Ledger): void {
-  const missing: string[] = [];
-  for (let current = dir; !pathExists(current); current = dirname(current)) {
-    missing.unshift(current);
-    if (dirname(current) === current) break;
-  }
-  for (const folder of missing) {
-    mkdirSync(folder);
-    added.createdDirs.push(folder);
-  }
 }
 
 /**
@@ -473,9 +555,18 @@ function loadPluginArg(arg: string, config: Config): Manifest {
 
 /** Enables a plugin; holds the lock of t3-bridge's folder throughout. */
 export function enablePlugin(arg: string, options: EnableOptions, env: Env = process.env): Report & { id: string } {
-  return withLock(env, () => enableLocked(arg, options, env));
+  return withLock(env, () => {
+    const recovered = recoverInterrupted(env);
+    const report = enableLocked(arg, options, env);
+    return { ...merge(recovered, report), id: report.id };
+  });
 }
 
+/**
+ * Records the plan with the operation marked pending before the first change outside t3-bridge's folder,
+ * applies it, records the plugin as enabled (from then on, the enable has happened), and clears the mark.
+ * A failure undoes what the plan added; a process that dies part way leaves the mark for recoverInterrupted.
+ */
 function enableLocked(arg: string, options: EnableOptions, env: Env): Report & { id: string } {
   const config = readConfig(env);
   const ledger = readLedger(env);
@@ -487,30 +578,60 @@ function enableLocked(arg: string, options: EnableOptions, env: Env): Report & {
   const override = options.activation ?? previous?.activation;
   const activation = override ?? manifest.activation;
   const targets = loadTargets(env);
-  const report = applyPlugin(manifest, { activation }, { env, targets, ledger });
+  const plan = planPlugin(manifest, { activation }, { env, targets, ledger });
 
-  const entry: PluginEntry = { dir: manifest.dir, version: manifest.version, enabled: true, applied: activation };
-  if (override !== undefined) entry.activation = override;
-  if (previous?.config !== undefined) entry.config = previous.config;
-  config.plugins[manifest.id] = entry;
+  ledger.entries.push(...plan.entries);
+  ledger.createdDirs.push(...plan.createdDirs);
+  ledger.createdFiles.push(...plan.createdFiles);
+  ledger.pending = { action: "enable", plugin: manifest.id };
   writeLedger(ledger, env);
-  writeConfig(config, env);
-  return { ...report, id: manifest.id };
+  try {
+    applyPlan(plan);
+    const entry: PluginEntry = { dir: manifest.dir, version: manifest.version, enabled: true, applied: activation };
+    if (override !== undefined) entry.activation = override;
+    if (previous?.config !== undefined) entry.config = previous.config;
+    config.plugins[manifest.id] = entry;
+    writeConfig(config, env);
+  } catch (error) {
+    const rollback = removePlugin(manifest.id, ledger, "enable");
+    delete ledger.pending;
+    writeLedger(ledger, env);
+    if (rollback.warnings.length > 0 && error instanceof Error) {
+      error.message += `; undoing what enable added, ${rollback.warnings.join("; ")}`;
+    }
+    throw error;
+  }
+  delete ledger.pending;
+  writeLedger(ledger, env);
+  return { notes: plan.notes, warnings: [], id: manifest.id };
 }
 
 /** Disables a plugin; holds the lock of t3-bridge's folder throughout. */
 export function disablePlugin(id: string, env: Env = process.env): Report {
-  return withLock(env, () => disableLocked(id, env));
+  return withLock(env, () => {
+    const recovered = recoverInterrupted(env);
+    // An interrupted enable of `id` that was just undone, or an interrupted disable of it just finished, leaves
+    // it disabled: that is what was asked.
+    if (recovered.recovered?.plugin === id && own(readConfig(env).plugins, id)?.enabled !== true) return recovered;
+    return merge(recovered, disableLocked(id, env));
+  });
 }
 
 /**
  * Disables every enabled plugin (passing each report to `onDisabled`) and removes the files the installation
  * record says install created, holding the lock throughout so that no other command adds anything meanwhile.
- * Once the lock is released, removes the folders install created if they are empty. Returns what was left of
+ * An interrupted enable or disable is finished or undone first (its report goes to `onRecovered`). Once the
+ * lock is released, removes the folders install created if they are empty. Returns what was left of
  * t3-bridge's folder (see removeHomeDirs).
  */
-export function uninstallAll(onDisabled: (id: string, report: Report) => void, env: Env = process.env): HomeRemoval {
+export function uninstallAll(
+  onDisabled: (id: string, report: Report) => void,
+  env: Env = process.env,
+  onRecovered: (report: Report) => void = () => {},
+): HomeRemoval {
   const homeDirs = withLock(env, () => {
+    const recovered = recoverInterrupted(env);
+    if (recovered.recovered !== undefined) onRecovered(recovered);
     const config = readConfig(env);
     for (const [id, entry] of Object.entries(config.plugins)) {
       if (entry.enabled) onDisabled(id, disableLocked(id, env));
@@ -520,14 +641,64 @@ export function uninstallAll(onDisabled: (id: string, report: Report) => void, e
   return removeHomeDirs(homeDirs, env);
 }
 
+/** Marks the disable pending, removes what the plugin added, records it as disabled, and clears the mark. */
 function disableLocked(id: string, env: Env): Report {
   const config = readConfig(env);
   const entry = own(config.plugins, id);
   if (entry === undefined || !entry.enabled) throw new Error(`plugin "${id}" is not enabled`);
   const ledger = readLedger(env);
+  ledger.pending = { action: "disable", plugin: id };
+  writeLedger(ledger, env);
   const report = removePlugin(id, ledger);
   entry.enabled = false;
-  writeLedger(ledger, env);
   writeConfig(config, env);
+  delete ledger.pending;
+  writeLedger(ledger, env);
   return report;
+}
+
+/**
+ * Finishes or undoes an enable or disable that a process died in (see Pending), holding the lock. An enable is
+ * complete once config.json records the plugin as enabled; before that, everything its records name is
+ * removed as on disable (only what t3-bridge added; changed or foreign content is kept and named). A disable
+ * is finished: what is left of the plugin's additions is removed, and it is recorded as disabled.
+ */
+export function recoverInterrupted(env: Env): Report & { recovered?: Pending } {
+  const ledger = readLedger(env);
+  const pending = ledger.pending;
+  if (pending === undefined) return { notes: [], warnings: [] };
+  const config = readConfig(env);
+  const entry = own(config.plugins, pending.plugin);
+  let report: Report = { notes: [], warnings: [] };
+  if (pending.action === "enable" && entry?.enabled === true) {
+    report.notes.push(`the interrupted enable of "${pending.plugin}" had finished`);
+  } else {
+    const removal = removePlugin(pending.plugin, ledger, pending.action);
+    if (pending.action === "disable" && entry?.enabled === true) {
+      entry.enabled = false;
+      writeConfig(config, env);
+    }
+    const what = pending.action === "enable" ? `undid the interrupted enable of "${pending.plugin}"` : `finished the interrupted disable of "${pending.plugin}"`;
+    report = merge({ notes: [what], warnings: [] }, removal);
+  }
+  delete ledger.pending;
+  writeLedger(ledger, env);
+  return { ...report, recovered: pending };
+}
+
+/** What an interrupted operation left, for `list`: a line saying what the next command will do, or undefined. */
+export function interruptedNote(env: Env = process.env): string | undefined {
+  const pending = readLedger(env).pending;
+  if (pending === undefined) return undefined;
+  const enabled = own(readConfig(env).plugins, pending.plugin)?.enabled === true;
+  if (pending.action === "enable") {
+    return enabled
+      ? undefined
+      : `Interrupted: enabling "${pending.plugin}" did not finish; the next enable, disable or uninstall undoes what it added.`;
+  }
+  return `Interrupted: disabling "${pending.plugin}" did not finish; the next enable, disable or uninstall finishes it.`;
+}
+
+function merge(first: Report, second: Report): Report {
+  return { notes: [...first.notes, ...second.notes], warnings: [...first.warnings, ...second.warnings] };
 }
