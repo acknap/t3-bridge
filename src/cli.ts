@@ -187,8 +187,9 @@ function cmdUninstall(args: string[]): number {
     );
   } else if (existedBefore) {
     process.stdout.write(`Uninstalled t3-bridge; kept the empty folder ${bridgeHome()}, which existed before install.\n`);
-  } else if (finished === "install" && !existsSync(bridgeHome())) {
-    process.stdout.write(`Removed what an interrupted install left next to ${bridgeHome()}; t3-bridge is not installed.\n`);
+  } else if (finished === "install") {
+    const where = existsSync(bridgeHome()) ? "in" : "next to";
+    process.stdout.write(`Removed what an interrupted install left ${where} ${bridgeHome()}; t3-bridge is not installed.\n`);
   } else if (finished === "uninstall" && !existsSync(bridgeHome())) {
     process.stdout.write(`Finished the interrupted uninstall. Uninstalled t3-bridge; removed ${bridgeHome()}.\n`);
   } else process.stdout.write(`Uninstalled t3-bridge; removed ${bridgeHome()}.\n`);

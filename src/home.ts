@@ -71,14 +71,17 @@ export interface Pending {
 
 /**
  * A write of an instruction file that t3-bridge has started and not finished: the bytes the file held before
- * (`before`) and the bytes t3-bridge is writing (`after`), both base64. It is recorded in the ledger before the
- * file is changed, and cleared once the write is done, so that a process that dies while the file is truncated
- * or half written leaves what the next command needs to finish the write (see finishEdits in activation.ts).
+ * (`before`) and the bytes t3-bridge is writing (`after`), both base64, and the operation it belongs to (`op`).
+ * It is recorded in the ledger before the file is changed, and cleared once the write is done, so that a process
+ * that dies while the file is truncated or half written leaves what the next command needs to finish the write.
+ * When its operation fails or is rolled back, the record is reverted or cleared in the same step; it is replayed
+ * only while its operation is still in progress (see the rule above endOperation in activation.ts).
  */
 export interface Edit {
   path: string;
   before: string;
   after: string;
+  op: Pending;
 }
 
 export interface Ledger {
@@ -91,8 +94,13 @@ export interface Ledger {
   installation?: Installation;
   /** The operation that was interrupted, if any. */
   pending?: Pending;
-  /** The instruction-file write that was interrupted, if any. */
+  /** The instruction-file writes that were started and not done, if any. */
   edits?: Edit[];
+  /**
+   * Removals (a disable, or the undoing of an enable) that ended with a write not done because of a file system
+   * error: they are still in progress, and the next command finishes their writes once it can.
+   */
+  unfinished?: Pending[];
 }
 
 /**
@@ -232,6 +240,32 @@ function isOwnTemp(home: string, name: string, record?: Installation): boolean {
   return record === undefined || JSON.stringify(installation.homeDirs) === JSON.stringify(record.homeDirs);
 }
 
+/**
+ * True if `name` is a staging record of an install: a temporary ledger (empty, or holding an installation record)
+ * that an install killed before its installation record was in place left (see isOwnTemp).
+ */
+function isInstallTemp(home: string, name: string): boolean {
+  return name.startsWith("ledger.json.") && isOwnTemp(home, name);
+}
+
+/**
+ * Removes what an install that was killed before its installation record was in place left in the bridge home,
+ * if that is all the t3-bridge state the folder holds: its temporary ledgers (see isInstallTemp). Returns true if it
+ * removed any. Anything else with a state name means the folder is not t3-bridge's to change, and nothing is removed.
+ */
+function removeInstallTemps(home: string): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(home);
+  } catch {
+    return false;
+  }
+  const state = names.filter(isStateFile);
+  if (state.length === 0 || !state.every((name) => isInstallTemp(home, name))) return false;
+  for (const name of state) unlinkFile(join(home, name));
+  return true;
+}
+
 /** Removes the temporary files t3-bridge commands that were killed left in its folder (see isOwnTemp). */
 function removeOwnTemps(home: string, record?: Installation): void {
   let names: string[];
@@ -345,7 +379,7 @@ export function install(env: Env = process.env): InstallResult {
   }
   // A temporary ledger holding an installation record is what an install killed before its first rename left.
   const existing = readdirSync(home).filter(isStateFile).sort();
-  const foreign = existing.filter((name) => !(name.startsWith("ledger.json.") && isOwnTemp(home, name)));
+  const foreign = existing.filter((name) => !isInstallTemp(home, name));
   if (foreign.length > 0) {
     throw new Error(
       `cannot install: ${home} already holds ${foreign.join(", ")}, which existed before install without an ` +
@@ -371,12 +405,22 @@ function installStaged(home: string): void {
     if (dir === top) break;
   }
   mkdirSync(stage);
-  const stagedHome = join(stage, relative(top, home));
-  if (stagedHome !== stage) mkdirSync(stagedHome, { recursive: true });
-  const installation: Installation = { createdBy: CREATED_BY, files: [...INSTALL_FILES], homeDirs };
-  writeJsonExclusive(join(stagedHome, "ledger.json"), { ...emptyLedger(), installation } satisfies Ledger);
-  writeJsonExclusive(join(stagedHome, "config.json"), { plugins: {} } satisfies Config);
-  renameSync(stage, top);
+  try {
+    const stagedHome = join(stage, relative(top, home));
+    if (stagedHome !== stage) mkdirSync(stagedHome, { recursive: true });
+    const installation: Installation = { createdBy: CREATED_BY, files: [...INSTALL_FILES], homeDirs };
+    writeJsonExclusive(join(stagedHome, "ledger.json"), { ...emptyLedger(), installation } satisfies Ledger);
+    writeJsonExclusive(join(stagedHome, "config.json"), { plugins: {} } satisfies Config);
+    renameSync(stage, top);
+  } catch (error) {
+    // The staging folder belongs to this install only; a failed install clears it in the same step.
+    try {
+      removeTree(stage);
+    } catch {
+      // what is left is a staging folder removeStaleStages recognises
+    }
+    throw error;
+  }
 }
 
 /** What `uninstall` left of t3-bridge's folder. */
@@ -435,11 +479,13 @@ export function tearDown(env: Env = process.env): HomeRemoval {
 
 /**
  * Finishes an uninstall that was killed after it renamed the bridge home out of place, or removes what a killed
- * install left (see removeStaleStages). Returns the kinds of what it removed; empty if there was nothing.
+ * install left (see removeStaleStages and removeInstallTemps). Returns the kinds of what it removed; empty if there was nothing.
  */
 export function finishStaleUninstall(env: Env = process.env): ("install" | "remove")[] {
   if (isInstalled(env)) return [];
-  return removeStaleStages(env);
+  const removed = removeStaleStages(env);
+  if (removeInstallTemps(bridgeHome(env))) removed.push("install");
+  return removed;
 }
 
 function unlinkFile(path: string): void {
@@ -593,21 +639,28 @@ export function readLedger(env: Env = process.env): Ledger {
   };
   const installation = installationRecord(env);
   if (installation !== undefined) out.installation = installation; // kept on every rewrite of the ledger
-  const pending = ledger.pending as Partial<Pending> | undefined;
-  if (
-    typeof pending === "object" &&
-    pending !== null &&
-    (pending.action === "enable" || pending.action === "disable") &&
-    typeof pending.plugin === "string"
-  ) {
-    out.pending = { action: pending.action, plugin: pending.plugin };
-  }
+  const pending = asPending(ledger.pending);
+  if (pending !== undefined) out.pending = pending;
+  // A record without a valid operation belongs to no operation in progress; it is kept here so that recovery
+  // names it and drops it without replaying it.
   const edits = (Array.isArray(ledger.edits) ? ledger.edits : []).filter(
     (edit): edit is Edit =>
       typeof edit === "object" && edit !== null && typeof edit.path === "string" && typeof edit.before === "string" && typeof edit.after === "string",
   );
-  if (edits.length > 0) out.edits = edits;
+  if (edits.length > 0) out.edits = edits.map((edit) => ({ path: edit.path, before: edit.before, after: edit.after, op: asPending(edit.op) ?? NO_OP }));
+  const unfinished = (Array.isArray(ledger.unfinished) ? ledger.unfinished : []).map(asPending).filter((op) => op !== undefined);
+  if (unfinished.length > 0) out.unfinished = unfinished;
   return out;
+}
+
+/** The operation of a write record that names none: no operation is ever in progress under it. */
+export const NO_OP: Pending = Object.freeze({ action: "enable", plugin: "" }) as Pending;
+
+function asPending(value: unknown): Pending | undefined {
+  const pending = value as Partial<Pending> | undefined;
+  if (typeof pending !== "object" || pending === null) return undefined;
+  if ((pending.action !== "enable" && pending.action !== "disable") || typeof pending.plugin !== "string") return undefined;
+  return { action: pending.action, plugin: pending.plugin };
 }
 
 export function writeLedger(ledger: Ledger, env: Env = process.env): void {
@@ -649,6 +702,18 @@ function writeJsonExclusive(path: string, value: unknown): void {
 /** Writes a new temporary file next to `path` (JSON of `value`, or the string itself) and returns its path. */
 function writeTemp(path: string, value: unknown): string {
   const temp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(temp, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`, { flag: "wx" });
+  try {
+    writeFileSync(temp, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`, { flag: "wx" });
+  } catch (error) {
+    // A write that fails after creating the file clears it in the same step (the file is new and only ours).
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      try {
+        unlinkFile(temp);
+      } catch {
+        // left with t3-bridge's generated name: a later uninstall or install recognises it (see isOwnTemp)
+      }
+    }
+    throw error;
+  }
   return temp;
 }

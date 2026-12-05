@@ -205,23 +205,112 @@ export interface Journal {
   write(path: string, before: Buffer, after: Buffer): void;
 }
 
-/** The journal of `ledger`, which writes the ledger (with its records and pending mark as they are) to record an edit. */
+/**
+ * The journal of `ledger`, which writes the ledger (with its records and pending mark as they are) to record an
+ * edit. Every write belongs to the operation in progress (`ledger.pending`). A write that fails puts the file back
+ * to the bytes it held before, if it changed them, and leaves its record for its operation to settle (see
+ * endOperation): the record then states exactly what the file holds and what the write would have made of it.
+ */
 export function ledgerJournal(ledger: Ledger, env: Env): Journal {
   return {
     write(path, before, after) {
-      const edit: Edit = { path, before: before.toString("base64"), after: after.toString("base64") };
+      const op = ledger.pending;
+      if (op === undefined) throw new Error(`t3-bridge wrote ${path} outside an operation`); // a bug, not a file system error
+      const edit: Edit = { path, before: before.toString("base64"), after: after.toString("base64"), op: { ...op } };
       ledger.edits = [...(ledger.edits ?? []), edit];
       writeLedger(ledger, env);
-      if (after.length >= before.length && after.subarray(0, before.length).equals(before)) {
-        appendFileSync(path, after.subarray(before.length));
-      } else {
-        writeFileSync(path, after);
+      try {
+        if (isAddition(before, after)) appendFileSync(path, after.subarray(before.length));
+        else writeFileSync(path, after);
+      } catch (error) {
+        restoreBefore(path, before, after);
+        throw error;
       }
       ledger.edits = ledger.edits.filter((other) => other !== edit);
       if (ledger.edits.length === 0) delete ledger.edits;
       writeLedger(ledger, env);
     },
   };
+}
+
+/** True if the write from `before` to `after` only appends (enable's block), not a rewrite (a removal). */
+function isAddition(before: Buffer, after: Buffer): boolean {
+  return after.length > before.length && after.subarray(0, before.length).equals(before);
+}
+
+/**
+ * Puts back the bytes `before` into a file whose write to `after` failed or was not finished, if the file holds
+ * what such a write can leave (`after`, or a part of it from the start). "restored": the file holds `before`;
+ * "changed": it holds anything else, or is gone, and is left as it is; "failed": it cannot be read or written now.
+ */
+function restoreBefore(path: string, before: Buffer, after: Buffer): "restored" | "changed" | "failed" {
+  let current: Buffer;
+  try {
+    current = readFileSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "changed" : "failed";
+  }
+  if (current.equals(before)) return "restored";
+  if (current.length > after.length || !after.subarray(0, current.length).equals(current)) return "changed";
+  try {
+    writeFileSync(path, before);
+    return "restored";
+  } catch {
+    return "failed";
+  }
+}
+
+const sameOp = (a: Pending, b: Pending) => a.action === b.action && a.plugin === b.plugin;
+
+/** True if write records of `op` may be replayed: it is the operation in progress, or a removal left unfinished. */
+function inProgress(ledger: Ledger, op: Pending): boolean {
+  return (ledger.pending !== undefined && sameOp(ledger.pending, op)) || (ledger.unfinished ?? []).some((other) => sameOp(other, op));
+}
+
+/**
+ * The rule for write records (Class P): every record belongs to one operation (`Edit.op`). When the operation
+ * in progress ends, its records are settled in the same step that clears its pending mark:
+ * - an addition (enable's append) is left only by a failed enable, which is being rolled back: the file is put back
+ *   to the bytes it held before and the record cleared; if the file cannot be put back, the enable stays in progress
+ *   (its pending mark stays) and the next command finishes undoing it;
+ * - a removal (a rewrite that takes a block out) not done because of a file system error stays recorded, and its
+ *   operation is recorded as unfinished, so that it is still in progress and the next command finishes the write.
+ * Recovery (finishEdits) replays only records of an operation in progress (see inProgress). Returns warnings.
+ */
+function endOperation(ledger: Ledger): string[] {
+  const op = ledger.pending;
+  const warnings: string[] = [];
+  if (op === undefined) return warnings;
+  let stays = false;
+  let removalLeft = false;
+  const kept: Edit[] = [];
+  for (const edit of ledger.edits ?? []) {
+    if (!sameOp(edit.op, op)) {
+      kept.push(edit);
+      continue;
+    }
+    const before = Buffer.from(edit.before, "base64");
+    const after = Buffer.from(edit.after, "base64");
+    if (!isAddition(before, after)) {
+      kept.push(edit);
+      removalLeft = true;
+      continue;
+    }
+    const restored = restoreBefore(edit.path, before, after);
+    if (restored === "failed") {
+      kept.push(edit); // cannot be put back now: the enable stays in progress
+      stays = true;
+    } else if (restored === "changed") {
+      warnings.push(`kept ${edit.path}: it changed while t3-bridge was writing it, so t3-bridge left it as it is`);
+    }
+  }
+  if (kept.length > 0) ledger.edits = kept;
+  else delete ledger.edits;
+  if (stays) return warnings;
+  if (removalLeft && !inProgress({ ...ledger, pending: undefined }, op)) ledger.unfinished = [...(ledger.unfinished ?? []), { ...op }];
+  delete ledger.pending;
+  return warnings;
 }
 
 /**
@@ -234,6 +323,11 @@ export function ledgerJournal(ledger: Ledger, env: Env): Journal {
 function finishEdits(ledger: Ledger, keeper: Keeper): void {
   const unfinished: Edit[] = [];
   for (const edit of ledger.edits ?? []) {
+    if (!inProgress(ledger, edit.op)) {
+      // Its operation is over, so the record is not replayed (see endOperation); the file is left as it is.
+      keeper.report.warnings.push(`dropped t3-bridge's record of a write of ${edit.path} that no operation in progress owns; left the file as it is`);
+      continue;
+    }
     const before = Buffer.from(edit.before, "base64");
     const after = Buffer.from(edit.after, "base64");
     const done = keeper.attempt(
@@ -260,6 +354,10 @@ function finishEdits(ledger: Ledger, keeper: Keeper): void {
   }
   if (unfinished.length > 0) ledger.edits = unfinished;
   else delete ledger.edits;
+  // A removal left unfinished whose writes are all done is over.
+  const open = (ledger.unfinished ?? []).filter((op) => unfinished.some((edit) => sameOp(edit.op, op)));
+  if (open.length > 0) ledger.unfinished = open;
+  else delete ledger.unfinished;
 }
 
 /** Makes the changes of a plan, in order. Each creation fails rather than replace an object that appeared meanwhile. */
@@ -673,10 +771,11 @@ function enableLocked(arg: string, options: EnableOptions, env: Env): Report & {
     writeConfig(config, env);
   } catch (error) {
     const rollback = removePlugin(manifest.id, ledger, journal, "enable");
-    delete ledger.pending;
+    rollback.warnings.push(...endOperation(ledger));
     writeLedger(ledger, env);
-    if (rollback.warnings.length > 0 && error instanceof Error) {
-      error.message += `; undoing what enable added, ${rollback.warnings.join("; ")}`;
+    if (error instanceof Error) {
+      if (rollback.warnings.length > 0) error.message += `; undoing what enable added, ${rollback.warnings.join("; ")}`;
+      if (ledger.pending !== undefined) error.message += `; the next enable, disable or uninstall finishes undoing it`;
     }
     throw error;
   }
@@ -749,7 +848,7 @@ function disableLocked(id: string, env: Env): Report {
   const report = removePlugin(id, ledger, ledgerJournal(ledger, env));
   entry.enabled = false;
   writeConfig(config, env);
-  delete ledger.pending;
+  report.warnings.push(...endOperation(ledger));
   writeLedger(ledger, env);
   return report;
 }
@@ -770,6 +869,19 @@ export function recoverInterrupted(env: Env): Report & { recovered?: Pending } {
   }
   const pending = ledger.pending;
   if (pending === undefined) return edited;
+  // An enable whose own write cannot be finished stays in progress: undoing it now would leave that record to a
+  // later command after the enable is over. Nothing else is changed until the write can be finished.
+  const stuck = pending.action === "enable" ? (ledger.edits ?? []).filter((edit) => sameOp(edit.op, pending)) : [];
+  if (stuck.length > 0) {
+    throw new Error(
+      [
+        ...edited.warnings,
+        `t3-bridge could not finish its interrupted write of ${stuck.map((edit) => edit.path).join(", ")} while undoing the ` +
+          `interrupted enable of "${pending.plugin}", and changed nothing else; make ${stuck.length === 1 ? "it" : "them"} ` +
+          `readable and writable and run the command again`,
+      ].join("; "),
+    );
+  }
   const config = readConfig(env);
   const entry = own(config.plugins, pending.plugin);
   let report: Report = edited;
@@ -784,7 +896,7 @@ export function recoverInterrupted(env: Env): Report & { recovered?: Pending } {
     const what = pending.action === "enable" ? `undid the interrupted enable of "${pending.plugin}"` : `finished the interrupted disable of "${pending.plugin}"`;
     report = merge(merge(edited, { notes: [what], warnings: [] }), removal);
   }
-  delete ledger.pending;
+  report.warnings.push(...endOperation(ledger));
   writeLedger(ledger, env);
   return { ...report, recovered: pending };
 }
