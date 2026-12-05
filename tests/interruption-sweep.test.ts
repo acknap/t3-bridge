@@ -209,7 +209,7 @@ for (const bridgeExists of [false, true]) {
  */
 const recoveries: { label: string; variant: Variant; plugins: string[]; first: string[]; at: (call: [string, string]) => boolean; second: string[] }[] = [
   {
-    label: "disable killed right after it truncated CLAUDE.md; a retried disable",
+    label: "disable killed right after it opened CLAUDE.md to cut its block; a retried disable",
     variant: "linked",
     plugins: [skilled, cmds],
     first: ["disable", "skilled"],
@@ -217,7 +217,7 @@ const recoveries: { label: string; variant: Variant; plugins: string[]; first: s
     second: ["disable", "skilled"],
   },
   {
-    label: "disable killed right after it truncated CLAUDE.md; uninstall",
+    label: "disable killed right after it opened CLAUDE.md to cut its block; uninstall",
     variant: "created",
     plugins: [skilled, cmds],
     first: ["disable", "skilled"],
