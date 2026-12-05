@@ -164,11 +164,16 @@ function cmdInstall(args: string[]): number {
 function cmdUninstall(args: string[]): number {
   noArguments(args);
   // Fails with a clear message when not installed.
-  const { left, existedBefore } = uninstallAll((id, report) => {
+  const { left, existedBefore, redirected } = uninstallAll((id, report) => {
     process.stdout.write(`Disabled ${id}.\n`);
     printReport(report);
   });
-  if (left.length > 0) {
+  if (redirected !== undefined) {
+    process.stdout.write(
+      `Removed t3-bridge's configuration. Kept ${redirected.at}: it is now a symbolic link to ${redirected.to}, ` +
+        `so t3-bridge removes nothing through it.\n`,
+    );
+  } else if (left.length > 0) {
     process.stdout.write(
       `Removed t3-bridge's configuration. Kept ${bridgeHome()} because it holds files t3-bridge did not add: ${left.join(", ")}\n`,
     );

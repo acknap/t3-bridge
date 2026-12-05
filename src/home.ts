@@ -18,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Activation } from "./manifest.ts";
+import { linkAt, type Redirection } from "./paths.ts";
 import { toRecord } from "./records.ts";
 
 export type Env = Record<string, string | undefined>;
@@ -186,6 +187,8 @@ export interface HomeRemoval {
   left: string[];
   /** True if the folder is kept because it existed before `install`. */
   existedBefore: boolean;
+  /** A folder `install` created that is now a symbolic link; it and every created folder below it are kept. */
+  redirected?: Redirection;
 }
 
 /**
@@ -204,7 +207,9 @@ export function removeInstalledFiles(env: Env = process.env): string[] {
 
 /**
  * Removes, once empty, exactly the folders `install` created for t3-bridge's folder (innermost first). A
- * folder that existed before install, or that holds anything t3-bridge did not create, is kept.
+ * folder that existed before install, or that holds anything t3-bridge did not create, is kept. The folders
+ * install created were real folders; if one is now a symbolic link, the path was redirected since, so that
+ * folder and the created folders below it are kept and named, and nothing is removed through it.
  */
 export function removeHomeDirs(homeDirs: string[], env: Env = process.env): HomeRemoval {
   const home = bridgeHome(env);
@@ -212,6 +217,10 @@ export function removeHomeDirs(homeDirs: string[], env: Env = process.env): Home
   const left = readdirSync(home).sort();
   if (left.length > 0) return { left, existedBefore: false };
   if (!homeDirs.includes(home)) return { left: [], existedBefore: true };
+  for (const dir of homeDirs) {
+    const redirected = linkAt(dir);
+    if (redirected !== undefined) return { left: [], existedBefore: false, redirected };
+  }
   for (const dir of [...homeDirs].reverse()) {
     try {
       rmdirSync(dir);

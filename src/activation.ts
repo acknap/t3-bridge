@@ -30,7 +30,7 @@ import {
   type PluginEntry,
 } from "./home.ts";
 import { ID_PATTERN, loadManifest, type Activation, type Manifest } from "./manifest.ts";
-import { canonicalPath, pathExists } from "./paths.ts";
+import { canonicalPath, pathExists, redirection, type Redirection } from "./paths.ts";
 import { emptyRecord, own } from "./records.ts";
 import { loadTargets, type Targets } from "./targets.ts";
 
@@ -193,13 +193,22 @@ export function removePlugin(id: string, ledger: Ledger): Report {
   return report;
 }
 
-/** Removes the given entries (newest first), then the created files and folders that became empty. */
+/**
+ * Removes the given entries (newest first), then the created files and folders that became empty. Every
+ * removal goes only through the path t3-bridge recorded (see redirection): what a redirected path leads to
+ * is kept and named once, and its record is dropped like that of any other object kept on removal.
+ */
 function undo(entries: LedgerEntry[], ledger: Ledger, report: Report): void {
   for (const entry of [...entries].reverse()) {
     if (entry.kind === "skill") removeSkill(entry, report);
     else removeBlock(entry, report);
   }
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
+    const redirected = redirection(file);
+    if (redirected !== undefined) {
+      report.warnings.push(`kept ${file}: ${redirectedText(redirected)}`);
+      return false;
+    }
     if (!pathExists(file)) return false;
     if (lstatSync(file).isFile() && statSync(file).size === 0) {
       unlinkSync(file);
@@ -210,14 +219,37 @@ function undo(entries: LedgerEntry[], ledger: Ledger, report: Report): void {
   });
   ledger.createdDirs = [...ledger.createdDirs]
     .sort((a, b) => b.length - a.length)
-    .filter((dir) => !removeEmptyDir(dir))
+    .filter((dir) => {
+      const redirected = redirection(dir);
+      if (redirected === undefined) return !removeEmptyDir(dir);
+      report.warnings.push(`kept ${dir}: ${redirectedText(redirected)}`);
+      return false;
+    })
     .reverse();
 }
 
+/** Why nothing is removed through a redirected path, for the user. */
+function redirectedText({ at, to }: Redirection): string {
+  return `${at} is now a symbolic link to ${to}, so t3-bridge removes nothing through it`;
+}
+
 function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report): void {
+  // Everything reached through a redirected path is kept; the kept part of the copy is named once: the
+  // redirected folder if it is inside the copy, else the whole copy.
+  const named = new Set<string>();
+  const redirected = (path: string): boolean => {
+    const found = redirection(path);
+    if (found === undefined) return false;
+    const kept = found.at === entry.path || found.at.startsWith(entry.path + sep) ? found.at : entry.path;
+    if (!named.has(kept)) {
+      named.add(kept);
+      report.warnings.push(`kept ${kept}: ${redirectedText(found)}`);
+    }
+    return true;
+  };
   for (const file of entry.files) {
     const path = join(entry.path, file);
-    if (!pathExists(path)) continue;
+    if (redirected(path) || !pathExists(path)) continue;
     const recorded = own(entry.sha256, file);
     if (recorded !== undefined && (!lstatSync(path).isFile() || fileHash(path) !== recorded)) {
       report.warnings.push(`kept ${path}: it was changed after t3-bridge added it`);
@@ -228,10 +260,15 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Rep
   const dirs = [...entry.dirs].sort((a, b) => b.split(sep).length - a.split(sep).length || b.length - a.length);
   let removed = true;
   for (const dir of dirs) {
-    if (!removeEmptyDir(join(entry.path, dir)) && dir === "") removed = false;
+    const path = join(entry.path, dir);
+    if (redirected(path) || !removeEmptyDir(path)) {
+      if (dir === "") removed = false;
+    }
   }
   if (removed) report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
-  else report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add or that changed since`);
+  else if (redirection(entry.path) === undefined) {
+    report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add or that changed since`);
+  }
 }
 
 function fileHash(path: string): string {
@@ -239,6 +276,11 @@ function fileHash(path: string): string {
 }
 
 function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Report): void {
+  const redirected = redirection(entry.path);
+  if (redirected !== undefined) {
+    report.warnings.push(`kept the ${entry.plugin} block in ${entry.path}: ${redirectedText(redirected)}`);
+    return;
+  }
   if (!pathExists(entry.path)) {
     report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
     return;
