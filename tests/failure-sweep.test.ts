@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { cleanEnv, fixtures, runCli, snapshotObject, tempDir, type CliResult } from "./helpers/cli.ts";
 
 // Repair round 10, Class P (findings 1 and 4): a failed operation must not leave state that a later command
@@ -10,9 +10,10 @@ import { cleanEnv, fixtures, runCli, snapshotObject, tempDir, type CliResult } f
 // permission is restored, and then the command is retried and disable, uninstall and install run. Checks:
 // - the user's instruction file keeps the user's bytes, and the user's own skill is untouched, at every step;
 // - no command crashes (no stack trace), and each command that fails says why;
-// - after uninstall, HOME is exactly as before install, except an object a removal named as kept with the file
-//   system error that kept it (round 9's rule for removal: such an object is kept, named, and its record dropped)
-//   and the folders that hold it; a failed enable or install leaves no such exception;
+// - after the retry and uninstall, no t3-bridge content is left anywhere: HOME and the folder holding the bridge
+//   home are exactly as before install. Since repair round 11 (lead decision, option b), an object a removal could
+//   not remove because of a file system error keeps its ownership records, and the retry with the permission
+//   restored removes it, so there is no exception for objects named as kept;
 // - install then works again and gives a fresh installation.
 
 const skilled = join(fixtures, "plugins", "skilled");
@@ -103,13 +104,6 @@ function assertNoCrash(result: CliResult, where: string) {
   if (result.status !== 0) assert.match(result.stderr, /^t3-bridge \S+: ./m, `${where}: a failure says why`);
 }
 
-/** Paths an output names as kept with a file system error (`kept <path>: ... (E...: ...)`). */
-function keptPaths(output: string): string[] {
-  const out: string[] = [];
-  for (const match of output.matchAll(/kept (?:the \S+ block in )?(\/\S+?): [^\n]*\(E[A-Z]+\b/g)) out.push(match[1]!);
-  return out;
-}
-
 let cases = 0;
 for (const command of ["enable", "disable", "uninstall", "install"] as Command[]) {
   for (const target of targets[command]) {
@@ -149,14 +143,9 @@ for (const command of ["enable", "disable", "uninstall", "install"] as Command[]
         if (uninstalled!.status !== 0) assert.match(uninstalled!.stderr, /is not installed in \S+ \(no installation record\)/, `${where}: ${output}`);
         assert.equal(existsSync(join(w.bridge, "ledger.json")), false, `${where}: no installation is left`);
 
-        // HOME is as before install, except objects a removal named as kept (and the folders that hold them).
-        const kept = command === "enable" || command === "install" ? [] : keptPaths(output).map((p) => relative(w.home, p));
-        const allowed = (rel: string) => kept.some((k) => k === rel || k.startsWith(`${rel}${sep}`) || rel.startsWith(`${k}${sep}`));
-        const after = snapshotObject(w.home);
-        for (const rel of new Set([...Object.keys(after), ...Object.keys(w.before)])) {
-          if (after[rel] === w.before[rel]) continue;
-          assert.ok(allowed(rel), `${where}: ${rel} differs after uninstall (${w.before[rel]} -> ${after[rel]}); kept: ${kept}\n${output}`);
-        }
+        // Strict: no t3-bridge content is left anywhere, HOME and the bridge home's folder are exactly as before install.
+        assert.deepEqual(snapshotObject(w.home), w.before, `${where}: HOME is exactly as before install\n${output}`);
+        assert.deepEqual(snapshotObject(w.state), w.stateBefore, `${where}: the bridge home's folder is exactly as before install\n${output}`);
 
         const installed = ok(runCli(["install"], { env: w.env }), `${where}, then install`);
         assertNoCrash(installed, where);
