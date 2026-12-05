@@ -13,10 +13,10 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
-import type { Activation } from "./manifest.ts";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { ACTIVATIONS, ID_PATTERN, type Activation } from "./manifest.ts";
 import { linkAt, type Redirection } from "./paths.ts";
-import { toRecord } from "./records.ts";
+import { emptyRecord, toRecord } from "./records.ts";
 
 export type Env = Record<string, string | undefined>;
 
@@ -48,6 +48,9 @@ export interface Config {
  *   line), then the block from its BEGIN marker to its END marker and newline. Removal finds the block by its markers
  *   and cuts it only if it is byte-identical (see findBlock in activation.ts); the user's text is never recorded.
  */
+export const beginMarker = (id: string) => `<!-- BEGIN t3-bridge:${id} -->`;
+export const endMarker = (id: string) => `<!-- END t3-bridge:${id} -->`;
+
 export type LedgerEntry =
   | {
       plugin: string;
@@ -637,12 +640,44 @@ export function readConfig(env: Env = process.env): Config {
   const record = installationRecord(env);
   if (record === undefined) throw new NotInstalledError(bridgeHome(env));
   if (record.uninstalling) throw new TeardownError(bridgeHome(env));
-  const config = readJson(configPath(env)) as Config;
-  if (typeof config !== "object" || config === null || typeof config.plugins !== "object" || config.plugins === null) {
-    throw new Error(`${configPath(env)}: expected an object with "plugins"`);
-  }
+  return validConfig(readJson(configPath(env)), configPath(env));
+}
+
+/**
+ * config.json checked member by member: it describes which plugins are enabled and how, so a command that reads it
+ * must not act on an entry it cannot read. A problem names the file and the field.
+ */
+function validConfig(value: unknown, path: string): Config {
+  const fail = (field: string, problem: string): never => {
+    throw new Error(`${path}: "${field}" ${problem}; t3-bridge changed nothing (fix or remove that entry, or run "t3-bridge uninstall")`);
+  };
+  if (!isObject(value)) throw new Error(`${path}: expected an object with "plugins"; t3-bridge changed nothing`);
+  const plugins = (value as { plugins?: unknown }).plugins;
+  if (!isObject(plugins)) fail("plugins", "must be an object that maps plugin ids to their entries");
   // Keyed by plugin ids, which may name a prototype property such as "constructor".
-  return { ...config, plugins: toRecord(config.plugins) };
+  const out = emptyRecord<PluginEntry>();
+  for (const [id, entry] of Object.entries(plugins as Record<string, unknown>)) {
+    const field = `plugins.${id}`;
+    if (!isObject(entry)) fail(field, "must be an object");
+    const fields = entry as Record<string, unknown>;
+    if (typeof fields.enabled !== "boolean") fail(`${field}.enabled`, "must be true or false");
+    if (typeof fields.dir !== "string") fail(`${field}.dir`, "must be the path of the plugin folder");
+    if (typeof fields.version !== "string") fail(`${field}.version`, "must be a version string");
+    if (!isActivation(fields.applied)) fail(`${field}.applied`, `must be one of ${ACTIVATIONS.join(", ")}`);
+    if (fields.activation !== undefined && !isActivation(fields.activation)) fail(`${field}.activation`, `must be one of ${ACTIVATIONS.join(", ")}`);
+    if (fields.config !== undefined && !isObject(fields.config)) fail(`${field}.config`, "must be an object");
+    out[id] = entry as PluginEntry;
+  }
+  return { ...(value as object), plugins: out };
+}
+
+/** A JSON object (not null, not a list). */
+function isObject(value: unknown): value is object {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isActivation(value: unknown): value is Activation {
+  return typeof value === "string" && (ACTIVATIONS as readonly string[]).includes(value);
 }
 
 /**
@@ -663,38 +698,139 @@ export function writeConfig(config: Config, env: Env = process.env): void {
   writeJsonAtomic(configPath(env), config);
 }
 
+/**
+ * Ownership evidence in ledger.json that cannot be used: a collection or a member of it that is missing or of the
+ * wrong shape. Every command that changes anything reads the ledger first and refuses, before any change.
+ */
+export class LedgerError extends Error {}
+
+/**
+ * The ledger, checked member by member before any command uses it. The ledger alone says what t3-bridge added, so a
+ * command must not act on it, nor take a missing or misshapen part for "nothing recorded": a problem names the file
+ * and the field, and the command changes nothing. A well-formed empty collection records nothing, so it authorises no
+ * removal.
+ */
 export function readLedger(env: Env = process.env): Ledger {
-  if (!isInstalled(env)) throw new NotInstalledError(bridgeHome(env));
-  if (!existsSync(ledgerPath(env))) return emptyLedger();
-  const ledger = readJson(ledgerPath(env)) as Partial<Ledger>;
-  const out: Ledger = {
-    entries: Array.isArray(ledger.entries) ? ledger.entries : [],
-    createdDirs: Array.isArray(ledger.createdDirs) ? ledger.createdDirs : [],
-    createdFiles: Array.isArray(ledger.createdFiles) ? ledger.createdFiles : [],
-  };
   const installation = installationRecord(env);
-  if (installation !== undefined) out.installation = installation; // kept on every rewrite of the ledger
-  const pending = asPending(ledger.pending);
-  if (pending !== undefined) out.pending = pending;
-  const cleanup = (Array.isArray(ledger.cleanup) ? ledger.cleanup : []).map(asCleanup).filter((record) => record !== undefined);
-  if (cleanup.length > 0) out.cleanup = cleanup;
+  if (installation === undefined) throw new NotInstalledError(bridgeHome(env));
+  const path = ledgerPath(env);
+  const raw = readJson(path) as Record<string, unknown>;
+  const check = new LedgerCheck(path);
+  const out: Ledger = {
+    entries: check.list(raw, "entries", (item, field) => check.entry(item, field)),
+    createdDirs: check.list(raw, "createdDirs", (item, field) => check.absolute(item, field)),
+    createdFiles: check.list(raw, "createdFiles", (item, field) => check.absolute(item, field)),
+    installation, // kept on every rewrite of the ledger
+  };
+  if (raw.pending !== undefined) out.pending = check.pending(raw.pending, "pending");
+  if (raw.cleanup !== undefined) {
+    const cleanup = check.list(raw, "cleanup", (item, field) => check.cleanup(item, field));
+    if (cleanup.length > 0) out.cleanup = cleanup;
+  }
+  for (const field of ["edits", "unfinished"]) {
+    // Write records of the journal that repair round 12 removed. An empty list records nothing.
+    const value = raw[field];
+    if (value !== undefined && !(Array.isArray(value) && value.length === 0)) {
+      check.fail(field, "holds a record of an unfinished instruction-file write from an earlier build of t3-bridge, which this build does not replay");
+    }
+  }
   return out;
 }
 
-function asCleanup(value: unknown): Cleanup | undefined {
-  const record = value as Partial<Cleanup> | undefined;
-  if (typeof record !== "object" || record === null || typeof record.plugin !== "string" || !Array.isArray(record.blocked)) return undefined;
-  const blocked = record.blocked.filter(
-    (item): item is Blocked => typeof item === "object" && item !== null && typeof item.path === "string" && typeof item.error === "string",
-  );
-  return { plugin: record.plugin, blocked: blocked.map(({ path, error }) => ({ path, error })) };
-}
+/** Checks the members of a ledger read from `path`; each problem names the file and the field. */
+class LedgerCheck {
+  private readonly path: string;
 
-function asPending(value: unknown): Pending | undefined {
-  const pending = value as Partial<Pending> | undefined;
-  if (typeof pending !== "object" || pending === null) return undefined;
-  if ((pending.action !== "enable" && pending.action !== "disable") || typeof pending.plugin !== "string") return undefined;
-  return { action: pending.action, plugin: pending.plugin };
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  fail(field: string, problem: string): never {
+    throw new LedgerError(
+      `${this.path}: "${field}" ${problem}, so t3-bridge cannot tell from it what it added; it changed nothing. ` +
+        `Restore that field of ledger.json; t3-bridge removes only what the ledger records`,
+    );
+  }
+
+  list<T>(raw: Record<string, unknown>, field: string, item: (value: unknown, field: string) => T): T[] {
+    const value = raw[field];
+    if (value === undefined) this.fail(field, "is missing");
+    if (!Array.isArray(value)) this.fail(field, "must be a list");
+    return (value as unknown[]).map((member, index) => item(member, `${field}[${index}]`));
+  }
+
+  object(value: unknown, field: string): Record<string, unknown> {
+    if (!isObject(value)) this.fail(field, "must be an object");
+    return value as Record<string, unknown>;
+  }
+
+  string(value: unknown, field: string): string {
+    if (typeof value !== "string") this.fail(field, "must be a string");
+    return value as string;
+  }
+
+  absolute(value: unknown, field: string): string {
+    if (typeof value !== "string" || !isAbsolute(value)) this.fail(field, "must be an absolute path");
+    return value as string;
+  }
+
+  plugin(value: unknown, field: string): string {
+    if (typeof value !== "string" || !ID_PATTERN.test(value)) this.fail(field, "must be a plugin id");
+    return value as string;
+  }
+
+  /** A path inside a copied skill folder: relative, without "..", and (for a file) not empty. */
+  relative(value: unknown, field: string, emptyAllowed: boolean): string {
+    const ok = typeof value === "string" && !isAbsolute(value) && (emptyAllowed || value !== "") && !value.split(sep).includes("..");
+    if (!ok) this.fail(field, "must be a path inside the copied skill folder");
+    return value as string;
+  }
+
+  entry(value: unknown, field: string): LedgerEntry {
+    const entry = this.object(value, field);
+    const plugin = this.plugin(entry.plugin, `${field}.plugin`);
+    const path = this.absolute(entry.path, `${field}.path`);
+    if (entry.kind === "block") {
+      const text = this.string(entry.text, `${field}.text`);
+      const at = text.indexOf(beginMarker(plugin));
+      const separator = at < 0 ? undefined : text.slice(0, at);
+      if (separator === undefined || !["", "\n", "\n\n"].includes(separator) || !text.endsWith(`${endMarker(plugin)}\n`)) {
+        this.fail(`${field}.text`, `must be the separator and the block of plugin "${plugin}", from its BEGIN marker to its END marker`);
+      }
+      return { plugin, kind: "block", path, text };
+    }
+    if (entry.kind !== "skill") this.fail(`${field}.kind`, 'must be "skill" or "block"');
+    if (!Array.isArray(entry.files)) this.fail(`${field}.files`, "must be a list");
+    if (!Array.isArray(entry.dirs)) this.fail(`${field}.dirs`, "must be a list");
+    const files = (entry.files as unknown[]).map((file, index) => this.relative(file, `${field}.files[${index}]`, false));
+    const dirs = (entry.dirs as unknown[]).map((dir, index) => this.relative(dir, `${field}.dirs[${index}]`, true));
+    const skill: LedgerEntry = { plugin, kind: "skill", path, files, dirs };
+    if (entry.sha256 !== undefined) {
+      const hashes = this.object(entry.sha256, `${field}.sha256`);
+      const sha256 = emptyRecord<string>();
+      for (const [file, hash] of Object.entries(hashes)) sha256[file] = this.string(hash, `${field}.sha256.${file}`);
+      skill.sha256 = sha256;
+    }
+    if (entry.source !== undefined) skill.source = this.absolute(entry.source, `${field}.source`);
+    return skill;
+  }
+
+  pending(value: unknown, field: string): Pending {
+    const pending = this.object(value, field);
+    if (pending.action !== "enable" && pending.action !== "disable") this.fail(`${field}.action`, 'must be "enable" or "disable"');
+    return { action: pending.action as Pending["action"], plugin: this.plugin(pending.plugin, `${field}.plugin`) };
+  }
+
+  cleanup(value: unknown, field: string): Cleanup {
+    const record = this.object(value, field);
+    const plugin = this.plugin(record.plugin, `${field}.plugin`);
+    if (!Array.isArray(record.blocked)) this.fail(`${field}.blocked`, "must be a list");
+    const blocked = (record.blocked as unknown[]).map((item, index) => {
+      const entry = this.object(item, `${field}.blocked[${index}]`);
+      return { path: this.absolute(entry.path, `${field}.blocked[${index}].path`), error: this.string(entry.error, `${field}.blocked[${index}].error`) };
+    });
+    return { plugin, blocked };
+  }
 }
 
 export function writeLedger(ledger: Ledger, env: Env = process.env): void {

@@ -19,7 +19,9 @@ import {
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
+  beginMarker,
   bridgeHome,
+  endMarker,
   configPath,
   finishStaleUninstall,
   readConfig,
@@ -62,8 +64,7 @@ export interface Report {
   blocked?: Blocked[];
 }
 
-export const beginMarker = (id: string) => `<!-- BEGIN t3-bridge:${id} -->`;
-export const endMarker = (id: string) => `<!-- END t3-bridge:${id} -->`;
+export { beginMarker, endMarker };
 
 /** The marked block added to instruction files for a plugin with activation `always`. */
 export function instructionBlock(manifest: Manifest, entrySkill: string): string {
@@ -394,6 +395,14 @@ function related(a: string, b: string): boolean {
   return a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
 }
 
+/**
+ * True if the ledger holds work of plugin `id`: records of its additions, or its pending cleanup. Only the ledger
+ * says what t3-bridge added; whether config.json calls the plugin enabled grants or removes no authority to remove it.
+ */
+function hasRecords(ledger: Ledger, id: string): boolean {
+  return cleanupOf(ledger, id) !== undefined || ledger.entries.some((entry) => entry.plugin === id);
+}
+
 /** The pending cleanup of plugin `id`, or undefined if it has none. */
 function cleanupOf(ledger: Ledger, id: string): Cleanup | undefined {
   return (ledger.cleanup ?? []).find((record) => record.plugin === id);
@@ -485,8 +494,30 @@ function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper): Map<Ledge
     const done = keeper.attempt(entry.path, () => removeBlock(entry, keeper), `the ${entry.plugin} block from it`);
     if (!done) left.set(entry, entry);
   }
+  sweepCreated(ledger, keeper);
+  return left;
+}
+
+/**
+ * Removes the files and folders t3-bridge created (ledger.createdFiles, ledger.createdDirs) that are empty again, each
+ * only through the path recorded and only if it still has the type recorded. A file system error keeps the object and
+ * its record (blocked). A created object that still holds something keeps its record, for the plugin that still uses
+ * it; with `final` (uninstall, after every plugin's work), it is kept for good and named instead, and its record is
+ * retired, unless it holds a path t3-bridge still has a record of (blocked work, which a retry needs).
+ */
+function sweepCreated(ledger: Ledger, keeper: Keeper, final = false): void {
+  const report = keeper.report;
+  const recorded = [...ledger.entries.map((entry) => entry.path), ...(ledger.cleanup ?? []).flatMap((record) => record.blocked.map((item) => item.path))];
+  const holdsRecorded = (path: string) => [...recorded, ...keeper.blocked.keys()].some((other) => related(other, path));
+  const settle = (path: string, done: boolean, holds: boolean, what: string): boolean => {
+    if (!done) return true;
+    if (!holds || keeper.keptForGood(path)) return false;
+    if (!final || holdsRecorded(path)) return true;
+    keeper.keep(path, `t3-bridge created it, but it holds ${what} t3-bridge did not add`);
+    return false;
+  };
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
-    let keepRecord = false;
+    let holds = false;
     const done = keeper.attempt(
       file,
       () => {
@@ -496,7 +527,7 @@ function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper): Map<Ledge
         if (kind === undefined) return;
         if (kind !== "file") return keeper.keep(file, `it is now ${kindName(kind)}, not the file t3-bridge created`);
         if (statSync(file).size !== 0) {
-          keepRecord = true; // still holds blocks of other plugins, or content of the user
+          holds = true; // still holds blocks of other plugins, or content of the user
           return;
         }
         unlinkSync(file);
@@ -505,12 +536,12 @@ function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper): Map<Ledge
       "it",
       true,
     );
-    return !done || (keepRecord && !keeper.keptForGood(file));
+    return settle(file, done, holds, "content");
   });
   ledger.createdDirs = [...ledger.createdDirs]
     .sort((a, b) => b.length - a.length)
     .filter((dir) => {
-      let keepRecord = false;
+      let holds = false;
       const done = keeper.attempt(
         dir,
         () => {
@@ -519,15 +550,14 @@ function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper): Map<Ledge
           const kind = kindAt(dir);
           if (kind === undefined) return;
           if (kind !== "folder") return keeper.keep(dir, `it is now ${kindName(kind)}, not the folder t3-bridge created`);
-          keepRecord = !removeEmptyDir(dir);
+          holds = !removeEmptyDir(dir);
         },
         "it",
         true,
       );
-      return !done || (keepRecord && !keeper.keptForGood(dir));
+      return settle(dir, done, holds, "files");
     })
     .reverse();
-  return left;
 }
 
 /** Why nothing is removed through a redirected path, for the user. */
@@ -797,7 +827,7 @@ function enableLocked(arg: string, options: EnableOptions, env: Env): Report & {
   // A plugin whose earlier removal a file system error blocked is cleaned up first; while that is still blocked,
   // the enable is refused, so that its new additions never mix with the records of the old ones.
   let retried: Report = { notes: [], warnings: [] };
-  if (cleanupOf(ledger, manifest.id) !== undefined) {
+  if (hasRecords(ledger, manifest.id)) {
     retried = cleanUp(manifest.id, ledger, env);
     const left = cleanupOf(ledger, manifest.id);
     if (left !== undefined) {
@@ -878,11 +908,15 @@ export function pendingCleanup(env: Env = process.env): Cleanup[] {
 }
 
 /**
- * Disables every enabled plugin (passing each report to `onDisabled`), then tears down t3-bridge's folder (see
- * tearDown), holding the lock throughout so that no other command adds anything meanwhile. An interrupted
- * enable, disable or instruction-file write is finished or undone first (its report goes to `onRecovered`).
- * An interrupted uninstall is finished: once its teardown has started, no plugin is enabled, and the teardown is
- * done again from the start. Returns what was left of t3-bridge's folder.
+ * Removes everything t3-bridge added, then tears down t3-bridge's folder (see tearDown), holding the lock throughout
+ * so that no other command adds anything meanwhile. The ledger is validated first (see readLedger): unusable
+ * ownership evidence stops uninstall before any change. An interrupted enable or disable is finished or undone first
+ * (its report goes to `onRecovered`). Then the recorded work of every plugin is done (each report goes to
+ * `onDisabled`): the ledger alone says what t3-bridge added, and config.json, if it can be read, only says which
+ * plugins to record as disabled. Then the created files and folders the ledger records are swept, also when no plugin
+ * is left. While a file system error blocks any of it, t3-bridge stays installed with its records, for a retry; the
+ * installation record goes last. An interrupted uninstall is finished: once its teardown has started, no plugin is
+ * enabled, and the teardown is done again from the start. Returns what was left of t3-bridge's folder.
  */
 export function uninstallAll(
   onDisabled: (id: string, report: Report) => void,
@@ -894,8 +928,8 @@ export function uninstallAll(
   return withLock(
     env,
     () => {
-      const ledger = readLedger(env);
-      if (ledger.installation?.uninstalling) {
+      // Validates the ledger before any change: unusable ownership evidence stops uninstall here (see readLedger).
+      if (readLedger(env).installation?.uninstalling) {
         onRecovered({ notes: ["finishing the interrupted uninstall"], warnings: [] });
         return { ...tearDown(env), finished: "uninstall" };
       }
@@ -917,14 +951,26 @@ export function uninstallAll(
       for (const id of [...new Set([...enabledIds, ...recordedIds])]) {
         onDisabled(id, enabledIds.includes(id) ? disableLocked(id, env) : removeRecorded(id, env));
       }
-      // Every plugin was attempted. While a file system error blocks any cleanup, t3-bridge stays installed and keeps
-      // its records, so that uninstall (or disable) can retry it.
-      const blocked = readLedger(env).cleanup ?? [];
-      if (blocked.length > 0) {
+      // Every plugin's recorded work was attempted. Then every file and folder the ledger records as created by
+      // t3-bridge is swept, whether or not a plugin is left (an empty one is removed; one that holds the user's things
+      // is kept and named, and its record retired).
+      const ledger = readLedger(env);
+      const swept: Report = { notes: [], warnings: [] };
+      const keeper = new Keeper(swept);
+      sweepCreated(ledger, keeper, true);
+      writeLedger(ledger, env);
+      if (swept.notes.length > 0 || swept.warnings.length > 0) onRecovered(swept);
+      // While a file system error blocks any cleanup, t3-bridge stays installed and keeps its records, so that
+      // uninstall (or disable) can retry it. The installation record goes last (see tearDown).
+      const blocked = ledger.cleanup ?? [];
+      const parts = blocked.map((record) => `${record.plugin}: ${blockedText(record.blocked)}`);
+      const inPlugins = new Set(blocked.flatMap((record) => record.blocked.map((item) => item.path)));
+      const created = [...keeper.blocked].filter(([path]) => !inPlugins.has(path)).map(([path, { error }]) => ({ path, error }));
+      if (created.length > 0) parts.push(`created by t3-bridge: ${blockedText(created)}`);
+      if (parts.length > 0) {
         throw new Error(
-          `every plugin is disabled, but t3-bridge could not remove everything it added ` +
-            `(${blocked.map((record) => `${record.plugin}: ${blockedText(record.blocked)}`).join("; ")}), so it stays installed and keeps ` +
-            `its records in ${bridgeHome(env)}; make these paths readable and writable and run "t3-bridge uninstall" again`,
+          `every plugin is disabled, but t3-bridge could not remove everything it added (${parts.join("; ")}), so it stays ` +
+            `installed and keeps its records in ${bridgeHome(env)}; make these paths readable and writable and run "t3-bridge uninstall" again`,
         );
       }
       return tearDown(env);
@@ -965,7 +1011,8 @@ function disableLocked(id: string, env: Env): Report & { retried?: boolean } {
   const entry = own(config.plugins, id);
   const ledger = readLedger(env);
   if (entry === undefined || !entry.enabled) {
-    if (cleanupOf(ledger, id) === undefined) throw new Error(`plugin "${id}" is not enabled`);
+    // config.json describes activation only: records the ledger holds for the plugin are removed whatever it says.
+    if (!hasRecords(ledger, id)) throw new Error(`plugin "${id}" is not enabled`);
     return { ...cleanUp(id, ledger, env), retried: true };
   }
   ledger.pending = { action: "disable", plugin: id };
