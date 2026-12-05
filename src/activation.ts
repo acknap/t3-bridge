@@ -11,6 +11,7 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -194,36 +195,90 @@ export function removePlugin(id: string, ledger: Ledger): Report {
 }
 
 /**
+ * Keeps an object that removal cannot or may not remove, naming it once per removal. Every object kept on
+ * removal has its record dropped: removal never stops at one object, and never tries the same one again.
+ */
+class Keeper {
+  private readonly named = new Set<string>();
+  readonly report: Report;
+
+  constructor(report: Report) {
+    this.report = report;
+  }
+
+  keep(path: string, reason: string): void {
+    if (this.named.has(path)) return;
+    this.named.add(path);
+    this.report.warnings.push(`kept ${path}: ${reason}`);
+  }
+
+  has(path: string): boolean {
+    return this.named.has(path);
+  }
+
+  /** Runs one removal step; a file system error keeps that object, names it with the error, and removal goes on. */
+  attempt(path: string, step: () => void, what = "it"): void {
+    try {
+      step();
+    } catch (error) {
+      if (!isFileSystemError(error)) throw error;
+      this.keep(path, `t3-bridge could not remove ${what} (${error.message})`);
+    }
+  }
+}
+
+/**
  * Removes the given entries (newest first), then the created files and folders that became empty. Every
- * removal goes only through the path t3-bridge recorded (see redirection): what a redirected path leads to
- * is kept and named once, and its record is dropped like that of any other object kept on removal.
+ * removal goes only through the path t3-bridge recorded (see redirection), and only to an object of the type
+ * t3-bridge recorded there (see kindAt): anything else is kept and named once, and its record is dropped like
+ * that of any other object kept on removal. No single object stops the removal of the others.
  */
 function undo(entries: LedgerEntry[], ledger: Ledger, report: Report): void {
+  const keeper = new Keeper(report);
   for (const entry of [...entries].reverse()) {
-    if (entry.kind === "skill") removeSkill(entry, report);
-    else removeBlock(entry, report);
+    if (entry.kind === "skill") removeSkill(entry, keeper);
+    else keeper.attempt(entry.path, () => removeBlock(entry, keeper), `the ${entry.plugin} block from it`);
   }
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
     const redirected = redirection(file);
     if (redirected !== undefined) {
-      report.warnings.push(`kept ${file}: ${redirectedText(redirected)}`);
+      keeper.keep(file, redirectedText(redirected));
       return false;
     }
-    if (!pathExists(file)) return false;
-    if (lstatSync(file).isFile() && statSync(file).size === 0) {
+    const kind = kindAt(file);
+    if (kind === undefined) return false;
+    if (kind !== "file") {
+      keeper.keep(file, `it is now ${kindName(kind)}, not the file t3-bridge created`);
+      return false;
+    }
+    let removed = false;
+    keeper.attempt(file, () => {
+      if (statSync(file).size !== 0) return;
       unlinkSync(file);
       report.notes.push(`removed ${file}`);
-      return false;
-    }
-    return true;
+      removed = true;
+    });
+    return !removed && !keeper.has(file);
   });
   ledger.createdDirs = [...ledger.createdDirs]
     .sort((a, b) => b.length - a.length)
     .filter((dir) => {
       const redirected = redirection(dir);
-      if (redirected === undefined) return !removeEmptyDir(dir);
-      report.warnings.push(`kept ${dir}: ${redirectedText(redirected)}`);
-      return false;
+      if (redirected !== undefined) {
+        keeper.keep(dir, redirectedText(redirected));
+        return false;
+      }
+      const kind = kindAt(dir);
+      if (kind === undefined) return false;
+      if (kind !== "folder") {
+        keeper.keep(dir, `it is now ${kindName(kind)}, not the folder t3-bridge created`);
+        return false;
+      }
+      let removed = false;
+      keeper.attempt(dir, () => {
+        removed = removeEmptyDir(dir);
+      });
+      return !removed && !keeper.has(dir);
     })
     .reverse();
 }
@@ -233,56 +288,96 @@ function redirectedText({ at, to }: Redirection): string {
   return `${at} is now a symbolic link to ${to}, so t3-bridge removes nothing through it`;
 }
 
-function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, report: Report): void {
+/** What is at `path` itself (a symbolic link there is not followed), or undefined if nothing is. */
+type Kind = "file" | "folder" | "symbolic link" | "named pipe" | "socket" | "device";
+
+function kindAt(path: string): Kind | undefined {
+  let stat: Stats;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
+  }
+  if (stat.isFile()) return "file";
+  if (stat.isDirectory()) return "folder";
+  if (stat.isSymbolicLink()) return "symbolic link";
+  if (stat.isFIFO()) return "named pipe";
+  if (stat.isSocket()) return "socket";
+  return "device";
+}
+
+function kindName(kind: Kind): string {
+  return `a ${kind}`;
+}
+
+function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Keeper): void {
   // Everything reached through a redirected path is kept; the kept part of the copy is named once: the
-  // redirected folder if it is inside the copy, else the whole copy.
-  const named = new Set<string>();
+  // redirected folder if it is inside the copy, else the whole copy. An object of another type than
+  // t3-bridge copied there is kept and named too, with everything below it.
   const redirected = (path: string): boolean => {
     const found = redirection(path);
     if (found === undefined) return false;
     const kept = found.at === entry.path || found.at.startsWith(entry.path + sep) ? found.at : entry.path;
-    if (!named.has(kept)) {
-      named.add(kept);
-      report.warnings.push(`kept ${kept}: ${redirectedText(found)}`);
-    }
+    keeper.keep(kept, redirectedText(found));
     return true;
   };
   for (const file of entry.files) {
     const path = join(entry.path, file);
-    if (redirected(path) || !pathExists(path)) continue;
-    const recorded = own(entry.sha256, file);
-    if (recorded !== undefined && (!lstatSync(path).isFile() || fileHash(path) !== recorded)) {
-      report.warnings.push(`kept ${path}: it was changed after t3-bridge added it`);
-      continue;
-    }
-    unlinkSync(path);
+    if (redirected(path)) continue;
+    keeper.attempt(path, () => {
+      const kind = kindAt(path);
+      if (kind === undefined) return;
+      if (kind !== "file") {
+        keeper.keep(path, `it is now ${kindName(kind)}, not the file t3-bridge copied`);
+        return;
+      }
+      const recorded = own(entry.sha256, file);
+      if (recorded !== undefined && fileHash(path) !== recorded) {
+        keeper.keep(path, "it was changed after t3-bridge added it");
+        return;
+      }
+      unlinkSync(path);
+    });
   }
   const dirs = [...entry.dirs].sort((a, b) => b.split(sep).length - a.split(sep).length || b.length - a.length);
   let removed = true;
   for (const dir of dirs) {
     const path = join(entry.path, dir);
-    if (redirected(path) || !removeEmptyDir(path)) {
-      if (dir === "") removed = false;
+    let gone = false;
+    if (!redirected(path)) {
+      keeper.attempt(path, () => {
+        const kind = kindAt(path);
+        if (kind === undefined) gone = true;
+        else if (kind !== "folder") keeper.keep(path, `it is now ${kindName(kind)}, not the folder t3-bridge copied`);
+        else gone = removeEmptyDir(path);
+      });
     }
+    if (!gone && dir === "") removed = false;
   }
-  if (removed) report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
-  else if (redirection(entry.path) === undefined) {
-    report.warnings.push(`kept ${entry.path}: it holds files t3-bridge did not add or that changed since`);
-  }
+  if (removed) keeper.report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
+  else keeper.keep(entry.path, "it holds files t3-bridge did not add or that changed since"); // unless named already
 }
 
 function fileHash(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, report: Report): void {
+function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, keeper: Keeper): void {
+  const report = keeper.report;
   const redirected = redirection(entry.path);
   if (redirected !== undefined) {
     report.warnings.push(`kept the ${entry.plugin} block in ${entry.path}: ${redirectedText(redirected)}`);
     return;
   }
-  if (!pathExists(entry.path)) {
+  const kind = kindAt(entry.path);
+  if (kind === undefined) {
     report.warnings.push(`${entry.path} no longer exists; nothing to remove`);
+    return;
+  }
+  if (kind !== "file") {
+    keeper.keep(entry.path, `it is now ${kindName(kind)}, not the file t3-bridge added the ${entry.plugin} block to`);
     return;
   }
   const content = readFileSync(entry.path);
@@ -307,6 +402,12 @@ function removeEmptyDir(dir: string): boolean {
     if (code === "ENOTEMPTY" || code === "EEXIST" || code === "ENOTDIR") return false;
     throw error;
   }
+}
+
+/** True for an error of the file system (it carries an errno code and a system call), as opposed to a bug. */
+function isFileSystemError(error: unknown): error is NodeJS.ErrnoException {
+  const errno = error as NodeJS.ErrnoException;
+  return error instanceof Error && typeof errno.code === "string" && typeof errno.syscall === "string";
 }
 
 /** Creates `dir` and its missing parents, recording each folder it creates. */
