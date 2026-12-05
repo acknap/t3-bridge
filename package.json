@@ -1,0 +1,38 @@
+{
+  "name": "t3-bridge",
+  "version": "0.1.0",
+  "description": "Plugins for T3 Code: skills, commands and hooks in any language. Unofficial.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "t3-bridge": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "config",
+    "templates",
+    "examples",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test \"tests/*.test.ts\"",
+    "lint:names": "! git grep -niE \"claude|codex|anthropic|openai|gemini|antigravity|grok|opencode\" -- src examples",
+    "prepare": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "cron-parser": "^5.10.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pogorelov17/t3-bridge.git"
+  }
+}
