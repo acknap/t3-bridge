@@ -5,6 +5,7 @@ import { checkPlugin } from "./check.ts";
 import { runCommand } from "./commands.ts";
 import { newPlugin } from "./scaffold.ts";
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { bridgeHome, install, readConfig } from "./home.ts";
 import { ACTIVATIONS, loadManifest, type Activation } from "./manifest.ts";
 
@@ -156,15 +157,18 @@ function noArguments(args: string[]): void {
 
 function cmdInstall(args: string[]): number {
   noArguments(args);
-  if (install()) process.stdout.write(`Installed t3-bridge in ${bridgeHome()}. No plugin is enabled.\n`);
+  const { result, notes } = install();
+  if (result === "installed") process.stdout.write(`Installed t3-bridge in ${bridgeHome()}. No plugin is enabled.\n`);
+  else if (result === "finished") process.stdout.write(`Finished the interrupted install of t3-bridge in ${bridgeHome()}. No plugin is enabled.\n`);
   else process.stdout.write(`t3-bridge is already installed in ${bridgeHome()}.\n`);
+  printReport({ notes, warnings: [] });
   return EXIT_OK;
 }
 
 function cmdUninstall(args: string[]): number {
   noArguments(args);
   // Fails with a clear message when not installed.
-  const { left, existedBefore, redirected } = uninstallAll(
+  const { left, existedBefore, redirected, finished } = uninstallAll(
     (id, report) => {
       process.stdout.write(`Disabled ${id}.\n`);
       printReport(report);
@@ -183,6 +187,10 @@ function cmdUninstall(args: string[]): number {
     );
   } else if (existedBefore) {
     process.stdout.write(`Uninstalled t3-bridge; kept the empty folder ${bridgeHome()}, which existed before install.\n`);
+  } else if (finished === "install" && !existsSync(bridgeHome())) {
+    process.stdout.write(`Removed what an interrupted install left next to ${bridgeHome()}; t3-bridge is not installed.\n`);
+  } else if (finished === "uninstall" && !existsSync(bridgeHome())) {
+    process.stdout.write(`Finished the interrupted uninstall. Uninstalled t3-bridge; removed ${bridgeHome()}.\n`);
   } else process.stdout.write(`Uninstalled t3-bridge; removed ${bridgeHome()}.\n`);
   return EXIT_OK;
 }

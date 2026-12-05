@@ -15,14 +15,17 @@ import {
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
+  bridgeHome,
+  configPath,
+  finishStaleUninstall,
   readConfig,
   readLedger,
-  removeHomeDirs,
-  removeInstalledFiles,
+  tearDown,
   withLock,
   writeConfig,
   writeLedger,
   type Config,
+  type Edit,
   type Env,
   type HomeRemoval,
   type Ledger,
@@ -192,8 +195,75 @@ class Planner {
   }
 }
 
+/**
+ * Writes an instruction file in place (so that every hard link to it keeps sharing it) in a way a killed process
+ * cannot leave half done: the bytes it holds and the bytes it gets are recorded in the ledger first, and the
+ * record is cleared once the write is done; the next command finishes a write it finds recorded (finishEdits).
+ */
+export interface Journal {
+  /** Replaces the content `before` of the file at `path` with `after`; `after` extends `before` for an append. */
+  write(path: string, before: Buffer, after: Buffer): void;
+}
+
+/** The journal of `ledger`, which writes the ledger (with its records and pending mark as they are) to record an edit. */
+export function ledgerJournal(ledger: Ledger, env: Env): Journal {
+  return {
+    write(path, before, after) {
+      const edit: Edit = { path, before: before.toString("base64"), after: after.toString("base64") };
+      ledger.edits = [...(ledger.edits ?? []), edit];
+      writeLedger(ledger, env);
+      if (after.length >= before.length && after.subarray(0, before.length).equals(before)) {
+        appendFileSync(path, after.subarray(before.length));
+      } else {
+        writeFileSync(path, after);
+      }
+      ledger.edits = ledger.edits.filter((other) => other !== edit);
+      if (ledger.edits.length === 0) delete ledger.edits;
+      writeLedger(ledger, env);
+    },
+  };
+}
+
+/**
+ * Finishes the instruction-file writes a killed command recorded (see Journal): a file that holds the bytes it
+ * held before, or a part of the new bytes from the start (it was truncated, or written in part), gets the new
+ * bytes, so every byte outside t3-bridge's block is as the user left it. A file that holds anything else was
+ * changed since, and is left as it is and named. A write that fails with a file system error stays recorded and
+ * is named, so that a later command finishes it.
+ */
+function finishEdits(ledger: Ledger, keeper: Keeper): void {
+  const unfinished: Edit[] = [];
+  for (const edit of ledger.edits ?? []) {
+    const before = Buffer.from(edit.before, "base64");
+    const after = Buffer.from(edit.after, "base64");
+    const done = keeper.attempt(
+      edit.path,
+      () => {
+        const redirected = redirection(edit.path);
+        if (redirected !== undefined) return keeper.keep(edit.path, redirectedText(redirected));
+        const kind = kindAt(edit.path);
+        if (kind !== "file") {
+          return keeper.keep(edit.path, `t3-bridge's write of it was interrupted, and it is now ${kind === undefined ? "gone" : kindName(kind)}`);
+        }
+        const current = readFileSync(edit.path);
+        if (current.equals(after)) return;
+        const partOfAfter = current.length < after.length && after.subarray(0, current.length).equals(current);
+        if (!current.equals(before) && !partOfAfter) {
+          return keeper.keep(edit.path, "it changed after t3-bridge's write of it was interrupted, so t3-bridge left it as it is");
+        }
+        writeFileSync(edit.path, after);
+        keeper.report.notes.push(`finished t3-bridge's interrupted write of ${edit.path}`);
+      },
+      "its interrupted write",
+    );
+    if (!done) unfinished.push(edit);
+  }
+  if (unfinished.length > 0) ledger.edits = unfinished;
+  else delete ledger.edits;
+}
+
 /** Makes the changes of a plan, in order. Each creation fails rather than replace an object that appeared meanwhile. */
-export function applyPlan(plan: Plan): void {
+export function applyPlan(plan: Plan, journal: Journal): void {
   for (const step of plan.steps) {
     switch (step.type) {
       case "dir":
@@ -212,9 +282,11 @@ export function applyPlan(plan: Plan): void {
       case "file":
         writeFileSync(step.path, "", { flag: "wx" });
         break;
-      case "append":
-        appendFileSync(step.path, step.text);
+      case "append": {
+        const before = readFileSync(step.path);
+        journal.write(step.path, before, Buffer.concat([before, Buffer.from(step.text, "utf8")]));
         break;
+      }
     }
   }
 }
@@ -252,11 +324,13 @@ function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
  * `resuming`, the records are those of an interrupted (or failed) enable or disable: an addition that is not
  * there was never made, or was already removed, and is not reported.
  */
-export function removePlugin(id: string, ledger: Ledger, resuming?: Pending["action"]): Report {
+export function removePlugin(id: string, ledger: Ledger, journal: Journal, resuming?: Pending["action"]): Report {
   const report: Report = { notes: [], warnings: [] };
   const mine = ledger.entries.filter((entry) => entry.plugin === id);
+  // The records stay in the ledger while removal runs: a journal write saves the ledger, and a removal that is
+  // killed part way must leave the records of what is left.
+  undo(mine, ledger, new Keeper(report, resuming), journal);
   ledger.entries = ledger.entries.filter((entry) => entry.plugin !== id);
-  undo(mine, ledger, new Keeper(report, resuming));
   return report;
 }
 
@@ -308,11 +382,11 @@ class Keeper {
  * t3-bridge recorded there (see kindAt): anything else is kept and named once, and its record is dropped like
  * that of any other object kept on removal. No single object stops the removal of the others.
  */
-function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper): void {
+function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper, journal: Journal): void {
   const report = keeper.report;
   for (const entry of [...entries].reverse()) {
     if (entry.kind === "skill") removeSkill(entry, keeper);
-    else keeper.attempt(entry.path, () => removeBlock(entry, keeper), `the ${entry.plugin} block from it`);
+    else keeper.attempt(entry.path, () => removeBlock(entry, keeper, journal), `the ${entry.plugin} block from it`);
   }
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
     let keepRecord = false;
@@ -463,7 +537,7 @@ function bufferHash(data: Buffer): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, keeper: Keeper): void {
+function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, keeper: Keeper, journal: Journal): void {
   const report = keeper.report;
   const redirected = redirection(entry.path);
   if (redirected !== undefined) {
@@ -486,7 +560,7 @@ function removeBlock(entry: Extract<LedgerEntry, { kind: "block" }>, keeper: Kee
     if (!keeper.resuming) report.warnings.push(`the ${entry.plugin} block in ${entry.path} was changed or removed; left the file as it is`);
     return;
   }
-  writeFileSync(entry.path, Buffer.concat([content.subarray(0, index), content.subarray(index + text.length)]));
+  journal.write(entry.path, content, Buffer.concat([content.subarray(0, index), content.subarray(index + text.length)]));
   report.notes.push(`removed the ${entry.plugin} block from ${entry.path}`);
 }
 
@@ -589,15 +663,16 @@ function enableLocked(arg: string, options: EnableOptions, env: Env): Report & {
   ledger.createdFiles.push(...plan.createdFiles);
   ledger.pending = { action: "enable", plugin: manifest.id };
   writeLedger(ledger, env);
+  const journal = ledgerJournal(ledger, env);
   try {
-    applyPlan(plan);
+    applyPlan(plan, journal);
     const entry: PluginEntry = { dir: manifest.dir, version: manifest.version, enabled: true, applied: activation };
     if (override !== undefined) entry.activation = override;
     if (previous?.config !== undefined) entry.config = previous.config;
     config.plugins[manifest.id] = entry;
     writeConfig(config, env);
   } catch (error) {
-    const rollback = removePlugin(manifest.id, ledger, "enable");
+    const rollback = removePlugin(manifest.id, ledger, journal, "enable");
     delete ledger.pending;
     writeLedger(ledger, env);
     if (rollback.warnings.length > 0 && error instanceof Error) {
@@ -622,27 +697,45 @@ export function disablePlugin(id: string, env: Env = process.env): Report {
 }
 
 /**
- * Disables every enabled plugin (passing each report to `onDisabled`) and removes the files the installation
- * record says install created, holding the lock throughout so that no other command adds anything meanwhile.
- * An interrupted enable or disable is finished or undone first (its report goes to `onRecovered`). Once the
- * lock is released, removes the folders install created if they are empty. Returns what was left of
- * t3-bridge's folder (see removeHomeDirs).
+ * Disables every enabled plugin (passing each report to `onDisabled`), then tears down t3-bridge's folder (see
+ * tearDown), holding the lock throughout so that no other command adds anything meanwhile. An interrupted
+ * enable, disable or instruction-file write is finished or undone first (its report goes to `onRecovered`).
+ * An interrupted uninstall is finished: once its teardown has started, no plugin is enabled, and the teardown is
+ * done again from the start. Returns what was left of t3-bridge's folder.
  */
 export function uninstallAll(
   onDisabled: (id: string, report: Report) => void,
   env: Env = process.env,
   onRecovered: (report: Report) => void = () => {},
-): HomeRemoval {
-  const homeDirs = withLock(env, () => {
-    const recovered = recoverInterrupted(env);
-    if (recovered.recovered !== undefined) onRecovered(recovered);
-    const config = readConfig(env);
-    for (const [id, entry] of Object.entries(config.plugins)) {
-      if (entry.enabled) onDisabled(id, disableLocked(id, env));
-    }
-    return removeInstalledFiles(env);
-  });
-  return removeHomeDirs(homeDirs, env);
+): HomeRemoval & { finished?: "install" | "uninstall" } {
+  const stale = finishStaleUninstall(env);
+  if (stale.length > 0) return { left: [], existedBefore: false, finished: stale.includes("remove") ? "uninstall" : "install" };
+  return withLock(
+    env,
+    () => {
+      const ledger = readLedger(env);
+      if (ledger.installation?.uninstalling) {
+        onRecovered({ notes: ["finishing the interrupted uninstall"], warnings: [] });
+        return { ...tearDown(env), finished: "uninstall" };
+      }
+      const recovered = recoverInterrupted(env);
+      if (recovered.recovered !== undefined || recovered.notes.length > 0 || recovered.warnings.length > 0) onRecovered(recovered);
+      // An install killed before it wrote config.json enabled nothing.
+      const config: Config = existsSync(configPath(env)) ? readConfig(env) : { plugins: {} };
+      for (const [id, entry] of Object.entries(config.plugins)) {
+        if (entry.enabled) onDisabled(id, disableLocked(id, env));
+      }
+      const unfinished = readLedger(env).edits;
+      if (unfinished !== undefined) {
+        throw new Error(
+          `every plugin is disabled, but t3-bridge could not finish its interrupted write of ${unfinished.map((edit) => edit.path).join(", ")}, ` +
+            `whose content it keeps in ${bridgeHome(env)}; make ${unfinished.length === 1 ? "it" : "them"} writable and run uninstall again`,
+        );
+      }
+      return tearDown(env);
+    },
+    { uninstalling: true },
+  );
 }
 
 /** Marks the disable pending, removes what the plugin added, records it as disabled, and clears the mark. */
@@ -653,7 +746,7 @@ function disableLocked(id: string, env: Env): Report {
   const ledger = readLedger(env);
   ledger.pending = { action: "disable", plugin: id };
   writeLedger(ledger, env);
-  const report = removePlugin(id, ledger);
+  const report = removePlugin(id, ledger, ledgerJournal(ledger, env));
   entry.enabled = false;
   writeConfig(config, env);
   delete ledger.pending;
@@ -669,21 +762,27 @@ function disableLocked(id: string, env: Env): Report {
  */
 export function recoverInterrupted(env: Env): Report & { recovered?: Pending } {
   const ledger = readLedger(env);
+  // First every instruction-file write that was cut short, so that the files hold whole content again.
+  const edited: Report = { notes: [], warnings: [] };
+  if (ledger.edits !== undefined) {
+    finishEdits(ledger, new Keeper(edited));
+    writeLedger(ledger, env);
+  }
   const pending = ledger.pending;
-  if (pending === undefined) return { notes: [], warnings: [] };
+  if (pending === undefined) return edited;
   const config = readConfig(env);
   const entry = own(config.plugins, pending.plugin);
-  let report: Report = { notes: [], warnings: [] };
+  let report: Report = edited;
   if (pending.action === "enable" && entry?.enabled === true) {
     report.notes.push(`the interrupted enable of "${pending.plugin}" had finished`);
   } else {
-    const removal = removePlugin(pending.plugin, ledger, pending.action);
+    const removal = removePlugin(pending.plugin, ledger, ledgerJournal(ledger, env), pending.action);
     if (pending.action === "disable" && entry?.enabled === true) {
       entry.enabled = false;
       writeConfig(config, env);
     }
     const what = pending.action === "enable" ? `undid the interrupted enable of "${pending.plugin}"` : `finished the interrupted disable of "${pending.plugin}"`;
-    report = merge({ notes: [what], warnings: [] }, removal);
+    report = merge(merge(edited, { notes: [what], warnings: [] }), removal);
   }
   delete ledger.pending;
   writeLedger(ledger, env);

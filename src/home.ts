@@ -1,10 +1,8 @@
 import {
-  closeSync,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -12,11 +10,10 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Activation } from "./manifest.ts";
 import { linkAt, type Redirection } from "./paths.ts";
 import { toRecord } from "./records.ts";
@@ -72,6 +69,18 @@ export interface Pending {
   plugin: string;
 }
 
+/**
+ * A write of an instruction file that t3-bridge has started and not finished: the bytes the file held before
+ * (`before`) and the bytes t3-bridge is writing (`after`), both base64. It is recorded in the ledger before the
+ * file is changed, and cleared once the write is done, so that a process that dies while the file is truncated
+ * or half written leaves what the next command needs to finish the write (see finishEdits in activation.ts).
+ */
+export interface Edit {
+  path: string;
+  before: string;
+  after: string;
+}
+
 export interface Ledger {
   entries: LedgerEntry[];
   /** Folders t3-bridge created; removed once empty. */
@@ -82,6 +91,8 @@ export interface Ledger {
   installation?: Installation;
   /** The operation that was interrupted, if any. */
   pending?: Pending;
+  /** The instruction-file write that was interrupted, if any. */
+  edits?: Edit[];
 }
 
 /**
@@ -90,17 +101,28 @@ export interface Ledger {
  * - `files`: the files `install` created (config.json and ledger.json), which `uninstall` removes;
  * - `homeDirs`: the folders `install` created for t3-bridge's folder, outermost first (its missing parents,
  *   then the folder itself); empty if the folder existed before. `uninstall` removes exactly these, once empty.
- * The lock is t3-bridge's only while it holds a process id (see withLock); temporary files are removed only
- * by the command that created them. Nothing else in the folder is ever removed or replaced.
+ * - `uninstalling`: set by `uninstall` once every plugin is disabled, before it deletes anything a retry needs;
+ *   from then on only `uninstall` runs, and it finishes the teardown.
+ * The lock is t3-bridge's only while it holds a process id (see withLock). A temporary file is t3-bridge's if
+ * it has the exact name t3-bridge generates and the content it writes (see isOwnTemp). Nothing else in the
+ * folder is ever removed or replaced.
  */
 export interface Installation {
   createdBy: typeof CREATED_BY;
   files: string[];
   homeDirs: string[];
+  uninstalling?: true;
 }
 
 const CREATED_BY = "t3-bridge install";
 const INSTALL_FILES = ["config.json", "ledger.json"];
+
+/** A command other than uninstall, while an uninstall that was interrupted has not been finished. */
+export class TeardownError extends Error {
+  constructor(home: string, then = "") {
+    super(`an uninstall of t3-bridge in ${home} was interrupted; run "t3-bridge uninstall" to finish it${then}`);
+  }
+}
 
 export class NotInstalledError extends Error {
   constructor(home: string) {
@@ -149,7 +171,9 @@ export function installationRecord(env: Env = process.env): Installation | undef
   if (typeof record !== "object" || record === null || record.createdBy !== CREATED_BY) return undefined;
   const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
   if (!strings(record.files) || !record.files.every((name) => INSTALL_FILES.includes(name)) || !strings(record.homeDirs)) return undefined;
-  return { createdBy: CREATED_BY, files: record.files, homeDirs: record.homeDirs };
+  const out: Installation = { createdBy: CREATED_BY, files: record.files, homeDirs: record.homeDirs };
+  if (record.uninstalling === true) out.uninstalling = true;
+  return out;
 }
 
 /** True only if ledger.json holds the installation record that `install` wrote. */
@@ -167,41 +191,192 @@ export function emptyLedger(): Ledger {
  * who created them. Such a name alone is never evidence of ownership.
  */
 export function isStateFile(name: string): boolean {
-  return name === "config.json" || name === "ledger.json" || name === "lock" || /^(config|ledger)\.json\..+\.tmp$/.test(name);
+  return name === "config.json" || name === "ledger.json" || name === "lock" || /^(config\.json|ledger\.json|lock)\..+\.tmp$/.test(name);
+}
+
+/** The exact name of a temporary file t3-bridge writes next to config.json, ledger.json or the lock. */
+const TEMP_NAME = /^(config\.json|ledger\.json|lock)\.[1-9]\d*\.[0-9a-f]{12}\.tmp$/;
+
+/**
+ * True if `name` in t3-bridge's folder is a temporary file a t3-bridge command wrote and did not get to rename
+ * or remove because it was killed: it has exactly the name t3-bridge generates (see writeTemp: the process id
+ * and 12 random hexadecimal digits) and either no content yet (killed right after it was created) or the
+ * content t3-bridge writes there: a process id for the lock; a configuration with "plugins" for config.json;
+ * for ledger.json, a ledger holding the installation record `record` (any record install writes, if undefined).
+ */
+function isOwnTemp(home: string, name: string, record?: Installation): boolean {
+  const match = TEMP_NAME.exec(name);
+  if (match === null) return false;
+  let text: string;
+  try {
+    if (!lstatSync(join(home, name)).isFile()) return false;
+    text = readFileSync(join(home, name), "utf8");
+  } catch {
+    return false;
+  }
+  if (text === "") return true;
+  if (match[1] === "lock") return LOCK_CONTENT.test(text);
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (typeof value !== "object" || value === null) return false;
+  if (match[1] === "config.json") {
+    const plugins = (value as { plugins?: unknown }).plugins;
+    return typeof plugins === "object" && plugins !== null && !Array.isArray(plugins);
+  }
+  const installation = (value as { installation?: Partial<Installation> }).installation;
+  if (typeof installation !== "object" || installation === null || installation.createdBy !== CREATED_BY) return false;
+  return record === undefined || JSON.stringify(installation.homeDirs) === JSON.stringify(record.homeDirs);
+}
+
+/** Removes the temporary files t3-bridge commands that were killed left in its folder (see isOwnTemp). */
+function removeOwnTemps(home: string, record?: Installation): void {
+  let names: string[];
+  try {
+    names = readdirSync(home);
+  } catch {
+    return;
+  }
+  for (const name of names) if (isOwnTemp(home, name, record)) unlinkFile(join(home, name));
+}
+
+/** The prefix of a folder install or uninstall works in next to the folder it creates or removes. */
+const STAGE = /^\.t3-bridge-(install|remove)-[0-9a-f]{12}-/;
+
+function stageName(kind: "install" | "remove", of: string): string {
+  return `.t3-bridge-${kind}-${randomBytes(6).toString("hex")}-${basename(of)}`;
+}
+
+/** The outermost missing folder on the way to `path` (or `path` itself if it exists or its parent does). */
+function outermostMissing(path: string): string {
+  let top = path;
+  while (dirname(top) !== top && !existsSync(dirname(top))) top = dirname(top);
+  return top;
 }
 
 /**
- * Creates t3-bridge's folder, config.json, and ledger.json holding the installation record. Returns false,
- * changing nothing, if the record shows t3-bridge is already installed. Fails, changing nothing, if the
- * folder holds an object with one of t3-bridge's names (see isStateFile) but no installation record: it is
- * not t3-bridge's, and neither install nor uninstall may replace or remove it.
+ * Removes the folders an install or uninstall that was killed left next to `bridgeHome`: install builds the
+ * folders it creates under a generated name and renames them into place; uninstall renames them out of place
+ * before it deletes them. Such a folder is t3-bridge's only if it has exactly such a name for the outermost
+ * folder on the way to the bridge home and holds nothing but folders and t3-bridge's state files. Returns the
+ * kinds of what it removed.
  */
-export function install(env: Env = process.env): boolean {
-  if (isInstalled(env)) return false;
+function removeStaleStages(env: Env): ("install" | "remove")[] {
+  const top = outermostMissing(bridgeHome(env));
+  const parent = dirname(top);
+  let names: string[];
+  try {
+    names = readdirSync(parent);
+  } catch {
+    return [];
+  }
+  const removed: ("install" | "remove")[] = [];
+  for (const name of names) {
+    const match = STAGE.exec(name);
+    if (match === null || name.slice(match[0].length) !== basename(top)) continue;
+    const stage = join(parent, name);
+    if (!onlyStateFiles(stage)) continue;
+    removeTree(stage);
+    removed.push(match[1] as "install" | "remove");
+  }
+  return removed;
+}
+
+/** True if `dir` is a folder that holds, at any depth, only folders and files with t3-bridge's state names. */
+function onlyStateFiles(dir: string): boolean {
+  try {
+    if (!lstatSync(dir).isDirectory()) return false;
+    return readdirSync(dir).every((name) => {
+      const stat = lstatSync(join(dir, name));
+      return stat.isDirectory() ? onlyStateFiles(join(dir, name)) : stat.isFile() && isStateFile(name);
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes a folder that onlyStateFiles accepted (or that t3-bridge itself just renamed), deepest first. */
+function removeTree(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (lstatSync(path).isDirectory()) removeTree(path);
+    else unlinkFile(path);
+  }
+  rmdirSync(dir);
+}
+
+/** What install did: created an installation, finished one that was interrupted, or found one. */
+export interface InstallResult {
+  result: "installed" | "finished" | "already";
+  /** What install removed that a killed install or uninstall had left. */
+  notes: string[];
+}
+
+/**
+ * Creates t3-bridge's folder, config.json, and ledger.json holding the installation record. Changes nothing
+ * if the record shows t3-bridge is already installed, except that it creates a config.json an interrupted install
+ * did not get to write. Fails, changing nothing, if the folder holds an object with one of t3-bridge's names
+ * (see isStateFile) but no installation record: it is not t3-bridge's, and neither install nor uninstall may
+ * replace or remove it; and while an interrupted uninstall is not finished.
+ *
+ * Every step leaves state a repeated install (or uninstall) recognises. The installation record is written
+ * first. Missing folders are built under a generated name next to the outermost of them, holding config.json
+ * and ledger.json, and renamed into place in one step (see removeStaleStages for what a killed install leaves).
+ */
+export function install(env: Env = process.env): InstallResult {
   const home = bridgeHome(env);
-  const existing = existsSync(home) ? readdirSync(home).filter(isStateFile).sort() : [];
-  if (existing.length > 0) {
+  const record = installationRecord(env);
+  if (record !== undefined) {
+    if (record.uninstalling) throw new TeardownError(home, ", then install again; nothing was changed");
+    if (existsSync(configPath(env))) return { result: "already", notes: [] };
+    return withLock(env, () => {
+      if (existsSync(configPath(env))) return { result: "already", notes: [] };
+      writeJsonExclusive(configPath(env), { plugins: {} } satisfies Config);
+      return { result: "finished", notes: [] };
+    });
+  }
+  const notes = removeStaleStages(env).map((kind) => `removed what an interrupted ${kind === "install" ? "install" : "uninstall"} left next to ${home}`);
+  if (!existsSync(home)) {
+    installStaged(home);
+    return { result: "installed", notes };
+  }
+  // A temporary ledger holding an installation record is what an install killed before its first rename left.
+  const existing = readdirSync(home).filter(isStateFile).sort();
+  const foreign = existing.filter((name) => !(name.startsWith("ledger.json.") && isOwnTemp(home, name)));
+  if (foreign.length > 0) {
     throw new Error(
-      `cannot install: ${home} already holds ${existing.join(", ")}, which existed before install without an ` +
-        `installation record, so t3-bridge did not create ${existing.length === 1 ? "it" : "them"} and will not ` +
-        `replace or remove ${existing.length === 1 ? "it" : "them"}; nothing was changed. Move ` +
-        `${existing.length === 1 ? "it" : "them"} out of ${home} and run install again`,
+      `cannot install: ${home} already holds ${foreign.join(", ")}, which existed before install without an ` +
+        `installation record, so t3-bridge did not create ${foreign.length === 1 ? "it" : "them"} and will not ` +
+        `replace or remove ${foreign.length === 1 ? "it" : "them"}; nothing was changed. Move ` +
+        `${foreign.length === 1 ? "it" : "them"} out of ${home} and run install again`,
     );
   }
-  const first = mkdirSync(home, { recursive: true });
-  const homeDirs: string[] = [];
-  if (first !== undefined) {
-    for (let dir = home; ; dir = dirname(dir)) {
-      homeDirs.unshift(dir);
-      if (dir === first || dirname(dir) === dir) break;
-    }
-  }
-  // Each file is created only where nothing exists (never replacing an object that appeared meanwhile).
-  // The record goes last: until it exists, the folder is not an installation and nothing in it is removed.
+  for (const name of existing) unlinkFile(join(home, name));
+  // The record goes first; a config.json that is missing after it is created by a repeated install.
+  writeJsonExclusive(ledgerPath(env), { ...emptyLedger(), installation: { createdBy: CREATED_BY, files: [...INSTALL_FILES], homeDirs: [] } } satisfies Ledger);
   writeJsonExclusive(configPath(env), { plugins: {} } satisfies Config);
+  return { result: "installed", notes };
+}
+
+/** Builds the missing folders up to `home`, with config.json and ledger.json, under a generated name, then renames them into place. */
+function installStaged(home: string): void {
+  const top = outermostMissing(home);
+  const stage = join(dirname(top), stageName("install", top));
+  const homeDirs: string[] = [];
+  for (let dir = home; ; dir = dirname(dir)) {
+    homeDirs.unshift(dir);
+    if (dir === top) break;
+  }
+  mkdirSync(stage);
+  const stagedHome = join(stage, relative(top, home));
+  if (stagedHome !== stage) mkdirSync(stagedHome, { recursive: true });
   const installation: Installation = { createdBy: CREATED_BY, files: [...INSTALL_FILES], homeDirs };
-  writeJsonExclusive(ledgerPath(env), { ...emptyLedger(), installation } satisfies Ledger);
-  return true;
+  writeJsonExclusive(join(stagedHome, "ledger.json"), { ...emptyLedger(), installation } satisfies Ledger);
+  writeJsonExclusive(join(stagedHome, "config.json"), { plugins: {} } satisfies Config);
+  renameSync(stage, top);
 }
 
 /** What `uninstall` left of t3-bridge's folder. */
@@ -215,47 +390,56 @@ export interface HomeRemoval {
 }
 
 /**
- * Removes the files the installation record says `install` created (ledger.json, which holds the record,
- * last). Call while holding the lock. Returns the folders install created, for removeHomeDirs once the lock
- * is released. Every other object in the folder stays.
+ * The final teardown of `uninstall`, once every plugin is disabled. Call while holding the lock. First marks the
+ * installation record `uninstalling`, so that a killed teardown is finished by the next uninstall (and no other
+ * command runs meanwhile). Then deletes config.json and the temporary files killed commands left, and last the
+ * record itself with the folders install created: if they hold nothing else, the outermost of them is renamed
+ * out of place in one step (with the record and the lock inside) and then deleted (see removeStaleStages for
+ * what a killed uninstall leaves). Otherwise the lock is released and ledger.json deleted, and the folders are
+ * kept: a folder that existed before install, or holds anything t3-bridge did not create, or is now a symbolic
+ * link (named, with nothing removed through it).
  */
-export function removeInstalledFiles(env: Env = process.env): string[] {
-  const record = installationRecord(env);
+export function tearDown(env: Env = process.env): HomeRemoval {
+  const ledger = readLedger(env);
+  const record = ledger.installation;
   if (record === undefined) throw new NotInstalledError(bridgeHome(env));
+  if (!record.uninstalling) {
+    record.uninstalling = true;
+    writeLedger(ledger, env);
+  }
   const home = bridgeHome(env);
-  const files = [...record.files].sort((a, b) => Number(a === "ledger.json") - Number(b === "ledger.json"));
-  for (const name of files) unlinkFile(join(home, name));
-  return record.homeDirs;
+  if (record.files.includes("config.json")) unlinkFile(configPath(env));
+  removeOwnTemps(home, record);
+
+  const homeDirs = record.homeDirs;
+  const left = readdirSync(home).filter((name) => name !== "ledger.json" && name !== "lock").sort();
+  const redirected = homeDirs.map((dir) => linkAt(dir)).find((found) => found !== undefined);
+  if (left.length === 0 && redirected === undefined && homeDirs.at(-1) === home) {
+    // The outermost created folder whose created folders down to the bridge home hold only the next one.
+    let top = home;
+    for (let i = homeDirs.length - 2; i >= 0; i--) {
+      const dir = homeDirs[i]!;
+      if (readdirSync(dir).join("/") !== basename(top)) break;
+      top = dir;
+    }
+    const stage = join(dirname(top), stageName("remove", top));
+    renameSync(top, stage);
+    removeTree(stage);
+    return { left: [], existedBefore: false };
+  }
+  releaseLock(lockPath(env));
+  unlinkFile(ledgerPath(env));
+  if (redirected !== undefined) return { left, existedBefore: false, redirected };
+  return { left, existedBefore: left.length === 0 && homeDirs.length === 0 };
 }
 
 /**
- * Removes, once empty, exactly the folders `install` created for t3-bridge's folder (innermost first). A
- * folder that existed before install, or that holds anything t3-bridge did not create, is kept. The folders
- * install created were real folders; if one is now a symbolic link, the path was redirected since, so that
- * folder and the created folders below it are kept and named, and nothing is removed through it.
+ * Finishes an uninstall that was killed after it renamed the bridge home out of place, or removes what a killed
+ * install left (see removeStaleStages). Returns the kinds of what it removed; empty if there was nothing.
  */
-export function removeHomeDirs(homeDirs: string[], env: Env = process.env): HomeRemoval {
-  const home = bridgeHome(env);
-  if (!existsSync(home)) return { left: [], existedBefore: false };
-  const left = readdirSync(home).sort();
-  if (left.length > 0) return { left, existedBefore: false };
-  if (!homeDirs.includes(home)) return { left: [], existedBefore: true };
-  for (const dir of homeDirs) {
-    const redirected = linkAt(dir);
-    if (redirected !== undefined) return { left: [], existedBefore: false, redirected };
-  }
-  for (const dir of [...homeDirs].reverse()) {
-    try {
-      rmdirSync(dir);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") continue;
-      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
-      if (dir === home) return { left: readdirSync(home).sort(), existedBefore: false };
-      break; // a parent that now holds other files stays, and so do its parents
-    }
-  }
-  return { left: [], existedBefore: false };
+export function finishStaleUninstall(env: Env = process.env): ("install" | "remove")[] {
+  if (isInstalled(env)) return [];
+  return removeStaleStages(env);
 }
 
 function unlinkFile(path: string): void {
@@ -276,11 +460,15 @@ const LOCK_EMPTY_STALE_MS = 10_000;
  * ledger.json and the files they record run one after another. Waits while another live command holds
  * it; a lock left by a command that no longer runs is taken over.
  */
-export function withLock<T>(env: Env, fn: () => T): T {
-  if (!isInstalled(env)) throw new NotInstalledError(bridgeHome(env));
+export function withLock<T>(env: Env, fn: () => T, options: { uninstalling?: boolean } = {}): T {
+  const before = installationRecord(env);
+  if (before === undefined) throw new NotInstalledError(bridgeHome(env));
+  if (before.uninstalling && !options.uninstalling) throw new TeardownError(bridgeHome(env));
   const path = lockPath(env);
   acquireLock(path, env);
   try {
+    // Read again with the lock held: an uninstall may have started its teardown meanwhile.
+    if (installationRecord(env)?.uninstalling && !options.uninstalling) throw new TeardownError(bridgeHome(env));
     return fn();
   } finally {
     releaseLock(path);
@@ -293,18 +481,24 @@ const LOCK_CONTENT = /^([1-9]\d*)\n$/;
 function acquireLock(path: string, env: Env): void {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (let attempt = 0; ; attempt++) {
+    // The lock appears with its whole content in one step (a link to a complete temporary file), so a command
+    // killed while taking it leaves either no lock or a lock naming a process that no longer runs.
+    let temp: string;
     try {
-      const fd = openSync(path, "wx");
-      try {
-        writeSync(fd, `${process.pid}\n`);
-      } finally {
-        closeSync(fd);
-      }
+      temp = writeTemp(path, `${process.pid}\n`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new NotInstalledError(bridgeHome(env));
+      throw error;
+    }
+    try {
+      linkSync(temp, path);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOENT") throw new NotInstalledError(bridgeHome(env));
       if (code !== "EEXIST") throw error;
+    } finally {
+      unlinkFile(temp);
     }
     const holder = lockHolder(path);
     if (holder === "foreign") {
@@ -373,7 +567,9 @@ function sleep(ms: number): void {
 }
 
 export function readConfig(env: Env = process.env): Config {
-  if (!isInstalled(env)) throw new NotInstalledError(bridgeHome(env));
+  const record = installationRecord(env);
+  if (record === undefined) throw new NotInstalledError(bridgeHome(env));
+  if (record.uninstalling) throw new TeardownError(bridgeHome(env));
   const config = readJson(configPath(env)) as Config;
   if (typeof config !== "object" || config === null || typeof config.plugins !== "object" || config.plugins === null) {
     throw new Error(`${configPath(env)}: expected an object with "plugins"`);
@@ -406,6 +602,11 @@ export function readLedger(env: Env = process.env): Ledger {
   ) {
     out.pending = { action: pending.action, plugin: pending.plugin };
   }
+  const edits = (Array.isArray(ledger.edits) ? ledger.edits : []).filter(
+    (edit): edit is Edit =>
+      typeof edit === "object" && edit !== null && typeof edit.path === "string" && typeof edit.before === "string" && typeof edit.after === "string",
+  );
+  if (edits.length > 0) out.edits = edits;
   return out;
 }
 
@@ -445,8 +646,9 @@ function writeJsonExclusive(path: string, value: unknown): void {
   }
 }
 
+/** Writes a new temporary file next to `path` (JSON of `value`, or the string itself) and returns its path. */
 function writeTemp(path: string, value: unknown): string {
   const temp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx" });
+  writeFileSync(temp, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`, { flag: "wx" });
   return temp;
 }
