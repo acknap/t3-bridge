@@ -94,6 +94,19 @@ export function loadManifest(dir: string): Manifest {
   return result.manifest;
 }
 
+/**
+ * Loads the manifest in the folder t3-bridge recorded for plugin `id`. The folder may hold another plugin
+ * since (moved or replaced); then nothing from it belongs to `id`, and this throws a ManifestError naming
+ * the recorded folder and both ids. Every reload from a recorded folder goes through here.
+ */
+export function loadRecordedManifest(id: string, dir: string): Manifest {
+  const manifest = loadManifest(dir);
+  if (manifest.id !== id) {
+    throw new ManifestError(manifestPath(dir), `t3-bridge recorded ${dir} for plugin "${id}", but it now holds plugin "${manifest.id}"`);
+  }
+  return manifest;
+}
+
 export function manifestPath(dir: string): string {
   return join(resolve(dir), "plugin.json");
 }

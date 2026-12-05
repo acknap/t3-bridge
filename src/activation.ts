@@ -29,7 +29,7 @@ import {
   type LedgerEntry,
   type PluginEntry,
 } from "./home.ts";
-import { ID_PATTERN, loadManifest, type Activation, type Manifest } from "./manifest.ts";
+import { ID_PATTERN, loadManifest, loadRecordedManifest, type Activation, type Manifest } from "./manifest.ts";
 import { canonicalPath, pathExists, redirection, type Redirection } from "./paths.ts";
 import { emptyRecord, own } from "./records.ts";
 import { loadTargets, type Targets } from "./targets.ts";
@@ -357,13 +357,16 @@ export interface EnableOptions {
   activation?: Activation;
 }
 
-/** Finds the plugin folder for `enable <path-or-id>`. */
-function resolvePluginDir(arg: string, config: Config): string {
+/**
+ * Loads the plugin for `enable <path-or-id>`: the folder at that path, or else the folder recorded for that
+ * id, which must still hold the plugin with that id (see loadRecordedManifest).
+ */
+function loadPluginArg(arg: string, config: Config): Manifest {
   const asPath = resolve(arg);
-  if (existsSync(join(asPath, "plugin.json"))) return asPath;
+  if (existsSync(join(asPath, "plugin.json"))) return loadManifest(asPath);
   const known = own(config.plugins, arg);
-  if (ID_PATTERN.test(arg) && known !== undefined) return known.dir;
-  if (existsSync(asPath)) return asPath; // loadManifest names the problem
+  if (ID_PATTERN.test(arg) && known !== undefined) return loadRecordedManifest(arg, known.dir);
+  if (existsSync(asPath)) return loadManifest(asPath); // names the problem
   throw new Error(`"${arg}" is neither a plugin folder nor the id of a known plugin`);
 }
 
@@ -375,7 +378,7 @@ export function enablePlugin(arg: string, options: EnableOptions, env: Env = pro
 function enableLocked(arg: string, options: EnableOptions, env: Env): Report & { id: string } {
   const config = readConfig(env);
   const ledger = readLedger(env);
-  const manifest = loadManifest(resolvePluginDir(arg, config));
+  const manifest = loadPluginArg(arg, config);
   const previous = own(config.plugins, manifest.id);
   if (previous?.enabled) {
     throw new Error(`plugin "${manifest.id}" is already enabled (from ${previous.dir}); disable it first`);
