@@ -135,11 +135,14 @@ export class TeardownError extends Error {
 export class NotInstalledError extends Error {
   constructor(home: string) {
     const state = existsSync(home) && statSync(home).isDirectory() ? readdirSync(home).filter(isStateFile).sort() : [];
+    const ledger = state.includes("ledger.json")
+      ? `its ledger.json holds no installation record written by "t3-bridge install" (it is empty, cannot be read, or holds something else)`
+      : `it has no ledger.json, which holds the installation record "t3-bridge install" writes`;
     super(
       state.length === 0
         ? `t3-bridge is not installed in ${home} (no installation record); run "t3-bridge install" first`
-        : `t3-bridge is not installed in ${home}: it holds ${state.join(", ")}, but no installation record ` +
-            `written by "t3-bridge install", so t3-bridge does not own ${state.length === 1 ? "it" : "them"} and changed nothing`,
+        : `t3-bridge is not installed in ${home}: it holds ${state.join(", ")}, but ${ledger}, so t3-bridge does not own ` +
+            `${state.length === 1 ? "it" : "them"} and changed nothing`,
     );
   }
 }
@@ -431,6 +434,8 @@ export interface HomeRemoval {
   existedBefore: boolean;
   /** A folder `install` created that is now a symbolic link; it and every created folder below it are kept. */
   redirected?: Redirection;
+  /** The folder `install` created, as recorded, if it is not the bridge home now: the bridge home is kept. */
+  createdAs?: string;
 }
 
 /**
@@ -458,9 +463,14 @@ export function tearDown(env: Env = process.env): HomeRemoval {
   const homeDirs = record.homeDirs;
   const left = readdirSync(home).filter((name) => name !== "ledger.json" && name !== "lock").sort();
   const redirected = homeDirs.map((dir) => linkAt(dir)).find((found) => found !== undefined);
-  if (left.length === 0 && redirected === undefined && homeDirs.at(-1) === home) {
-    // The outermost created folder whose created folders down to the bridge home hold only the next one.
-    let top = home;
+  // The folder install created is this bridge home only if the recorded path names the same object now, whatever
+  // path names the bridge home in this command (another name of a parent, `..` segments, a trailing slash).
+  const created = homeDirs.at(-1);
+  const isCreated = created !== undefined && sameObject(created, home);
+  if (left.length === 0 && redirected === undefined && isCreated) {
+    // The outermost created folder whose created folders down to the bridge home hold only the next one; walked
+    // through the recorded paths, which name these folders consistently.
+    let top = created;
     for (let i = homeDirs.length - 2; i >= 0; i--) {
       const dir = homeDirs[i]!;
       if (readdirSync(dir).join("/") !== basename(top)) break;
@@ -474,7 +484,19 @@ export function tearDown(env: Env = process.env): HomeRemoval {
   releaseLock(lockPath(env));
   unlinkFile(ledgerPath(env));
   if (redirected !== undefined) return { left, existedBefore: false, redirected };
+  if (created !== undefined && !isCreated) return { left, existedBefore: false, createdAs: created };
   return { left, existedBefore: left.length === 0 && homeDirs.length === 0 };
+}
+
+/** True if both paths name one existing object now (same device and inode, symbolic links followed). */
+function sameObject(a: string, b: string): boolean {
+  try {
+    const first = statSync(a);
+    const second = statSync(b);
+    return first.dev === second.dev && first.ino === second.ino;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -622,6 +644,20 @@ export function readConfig(env: Env = process.env): Config {
   }
   // Keyed by plugin ids, which may name a prototype property such as "constructor".
   return { ...config, plugins: toRecord(config.plugins) };
+}
+
+/**
+ * config.json for a command that must not depend on it (uninstall, which removes what the ledger records): the
+ * configuration, or why it cannot be used. A missing or unreadable config.json never means that nothing is enabled.
+ */
+export function readConfigIfUsable(env: Env = process.env): { config: Config } | { problem: string } {
+  if (!existsSync(configPath(env))) return { problem: `${configPath(env)} is missing` };
+  try {
+    return { config: readConfig(env) };
+  } catch (error) {
+    if (error instanceof NotInstalledError || error instanceof TeardownError) throw error;
+    return { problem: (error as Error).message };
+  }
 }
 
 export function writeConfig(config: Config, env: Env = process.env): void {

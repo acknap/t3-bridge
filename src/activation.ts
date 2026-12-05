@@ -19,6 +19,7 @@ import {
   configPath,
   finishStaleUninstall,
   readConfig,
+  readConfigIfUsable,
   readLedger,
   tearDown,
   withLock,
@@ -817,12 +818,22 @@ export function uninstallAll(
         onRecovered({ notes: ["finishing the interrupted uninstall"], warnings: [] });
         return { ...tearDown(env), finished: "uninstall" };
       }
-      const recovered = recoverInterrupted(env);
+      const recovered = recoverInterrupted(env, { configOptional: true });
       if (recovered.recovered !== undefined || recovered.notes.length > 0 || recovered.warnings.length > 0) onRecovered(recovered);
-      // An install killed before it wrote config.json enabled nothing.
-      const config: Config = existsSync(configPath(env)) ? readConfig(env) : { plugins: {} };
-      for (const [id, entry] of Object.entries(config.plugins)) {
-        if (entry.enabled) onDisabled(id, disableLocked(id, env));
+      // The ledger's records are the only evidence of what t3-bridge added: every plugin they name is disabled, as is
+      // every plugin config.json records as enabled. A missing or unreadable config.json does not mean nothing is enabled.
+      const usable = readConfigIfUsable(env);
+      if ("problem" in usable) {
+        const missing = !existsSync(configPath(env));
+        onRecovered({
+          notes: missing ? [`${usable.problem}; removing what ledger.json records`] : [],
+          warnings: missing ? [] : [`${usable.problem}; removing what ledger.json records`],
+        });
+      }
+      const enabledIds = "config" in usable ? Object.entries(usable.config.plugins).filter(([, entry]) => entry.enabled).map(([id]) => id) : [];
+      const recordedIds = readLedger(env).entries.map((entry) => entry.plugin);
+      for (const id of [...new Set([...enabledIds, ...recordedIds])]) {
+        onDisabled(id, enabledIds.includes(id) ? disableLocked(id, env) : removeRecorded(id, env));
       }
       const unfinished = readLedger(env).edits;
       if (unfinished !== undefined) {
@@ -835,6 +846,20 @@ export function uninstallAll(
     },
     { uninstalling: true },
   );
+}
+
+/**
+ * Removes what the ledger records for a plugin that config.json does not record as enabled (it is missing, cannot
+ * be read, or says otherwise), as a disable does: marked pending first, so that a killed removal is finished.
+ */
+function removeRecorded(id: string, env: Env): Report {
+  const ledger = readLedger(env);
+  ledger.pending = { action: "disable", plugin: id };
+  writeLedger(ledger, env);
+  const report = removePlugin(id, ledger, ledgerJournal(ledger, env));
+  report.warnings.push(...endOperation(ledger));
+  writeLedger(ledger, env);
+  return report;
 }
 
 /** Marks the disable pending, removes what the plugin added, records it as disabled, and clears the mark. */
@@ -859,7 +884,7 @@ function disableLocked(id: string, env: Env): Report {
  * removed as on disable (only what t3-bridge added; changed or foreign content is kept and named). A disable
  * is finished: what is left of the plugin's additions is removed, and it is recorded as disabled.
  */
-export function recoverInterrupted(env: Env): Report & { recovered?: Pending } {
+export function recoverInterrupted(env: Env, options: { configOptional?: boolean } = {}): Report & { recovered?: Pending } {
   const ledger = readLedger(env);
   // First every instruction-file write that was cut short, so that the files hold whole content again.
   const edited: Report = { notes: [], warnings: [] };
@@ -882,14 +907,16 @@ export function recoverInterrupted(env: Env): Report & { recovered?: Pending } {
       ].join("; "),
     );
   }
-  const config = readConfig(env);
-  const entry = own(config.plugins, pending.plugin);
+  // For uninstall, a missing or unreadable config.json records no enable: an enable is undone, a disable finished.
+  const usable = options.configOptional ? readConfigIfUsable(env) : { config: readConfig(env) };
+  const config = "config" in usable ? usable.config : undefined;
+  const entry = config === undefined ? undefined : own(config.plugins, pending.plugin);
   let report: Report = edited;
   if (pending.action === "enable" && entry?.enabled === true) {
     report.notes.push(`the interrupted enable of "${pending.plugin}" had finished`);
   } else {
     const removal = removePlugin(pending.plugin, ledger, ledgerJournal(ledger, env), pending.action);
-    if (pending.action === "disable" && entry?.enabled === true) {
+    if (pending.action === "disable" && entry?.enabled === true && config !== undefined) {
       entry.enabled = false;
       writeConfig(config, env);
     }
