@@ -118,7 +118,7 @@ async function main([command, ...args]: string[]) {
       break;
     case "uninstall":
       expect(args, 0);
-      uninstall(console.error);
+      await uninstall(console.error, invocation => lifecycle(invocation, "plugin.disabled"));
       console.log("Uninstalled t3-bridge");
       break;
     case "list": {

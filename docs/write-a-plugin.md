@@ -21,6 +21,12 @@ Edit `bin/hello.mjs` to change the returned greeting, then repeat `plugin check`
 
 The scaffold also declares a `run.finished` hook. It receives the event after T3 settles a turn. Approve access with `t3-bridge auth` and run `t3-bridge serve` to receive those events. Add handling for `request.type === "hook"` in the executable to make it react. See the [journal executable](../examples/journal/bin/journal.mjs) for an example that stores a record locally.
 
+To start a chat with the skill in its first message, set `T3_PROVIDER` and `T3_MODEL` to a provider instance ID and model slug on your T3 server. From a project registered with T3, run:
+
+    t3-bridge run --plugin greeter --project . --provider "$T3_PROVIDER" --model "$T3_MODEL" "Use the greeter greeting."
+
+The explicit provider and model also work when the project has no default model.
+
 Disable the plugin when you're done:
 
     t3-bridge disable greeter

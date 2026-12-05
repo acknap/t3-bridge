@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { atomic, atomicJson, contains, inspect, json, lock, record } from "./files.js";
+import { atomic, atomicJson, contains, inspect, json, acquireLock, lock, record } from "./files.js";
 import { activation, configuration, identifier, loadManifest, type Activation, type Manifest, type Setting } from "./manifest.js";
 
 export const home = resolve(process.env.T3_BRIDGE_HOME ?? join(homedir(), ".t3-bridge"));
@@ -17,7 +17,7 @@ type Artifact =
   | { kind: "directory"; path: string };
 type Entry = { dir: string; mode: Activation; status: "enabling" | "enabled" | "removing" | "disabled"; artifacts: Artifact[] };
 type Ledger = { version: 1; createdHome: boolean; plugins: Record<string, Entry>; containers: Artifact[] };
-const stateFiles = ["config.json", "cursor.json", "mcp.json", "logs/hooks.log", "data/journal/journal.tsv"];
+const stateFiles = ["config.json", "cursor.json", "mcp.json"];
 
 function ledger(): Ledger {
   const value = json(ledgerPath);
@@ -70,13 +70,13 @@ function pluginSettings(id: string): Record<string, Setting> {
   return settings as Record<string, Setting>;
 }
 
-function transaction(action: () => void) {
+function stateParent() {
   if (!inspect(dirname(home))?.isDirectory()) throw new Error("Bridge state parent must be an existing directory: " + dirname(home));
-  lock(dirname(home), action);
+  return dirname(home);
 }
 
 export function install() {
-  transaction(() => {
+  lock(stateParent(), () => {
     const current = inspect(home);
     if (current && !current.isDirectory()) throw new Error(home + ": expected a directory");
     if (inspect(ledgerPath)) {
@@ -145,7 +145,7 @@ function collectSkill(source: string, destination: string, writes: Map<string, {
 function activationPlan(plugin: Manifest, mode: Activation) {
   const folders = new Set<string>();
   const writes = new Map<string, { bytes: Buffer; mode: number }>();
-  const blocks: { path: string; text: string; original: Buffer; mode: number; exists: boolean }[] = [];
+  const blocks: { path: string; text: string }[] = [];
   if (mode === "manual" || !plugin.skills.length) return { folders: [], writes, blocks };
   const paths = targets();
   for (const root of paths.skills) {
@@ -167,7 +167,7 @@ function activationPlan(plugin: Manifest, mode: Activation) {
       if (current) accessSync(path, constants.W_OK);
       const original = current ? readFileSync(path) : Buffer.alloc(0);
       if (original.includes("<!-- BEGIN t3-bridge:" + plugin.id + " -->")) throw new Error(path + ": bridge marker already exists");
-      blocks.push({ path, text, original, mode: current ? current.mode & 0o777 : 0o600, exists: Boolean(current) });
+      blocks.push({ path, text });
     }
   }
   const addParents = (path: string) => {
@@ -205,14 +205,22 @@ function remove(item: Artifact, warn: (message: string) => void): boolean {
       return true;
     }
     if (item.kind === "block") {
-      const tag = item.text.split("\n")[2];
-      const start = bytes.indexOf(item.text);
-      if (start >= 0 && bytes.indexOf(tag, start + 3) < 0 && bytes.indexOf(tag) === start + 2) {
+      const block = item.text.slice(2);
+      const [, , begin, , end] = item.text.split("\n");
+      const marker = bytes.indexOf(begin);
+      if (marker < 0 && !bytes.includes(end)) return true;
+      if (marker >= 0 && (marker === 0 || bytes[marker - 1] === 10) &&
+          bytes.indexOf(block, marker) === marker && bytes.indexOf(begin, marker + 1) < 0 &&
+          bytes.indexOf(end) === bytes.lastIndexOf(end)) {
         accessSync(item.path, constants.W_OK);
-        atomic(item.path, Buffer.concat([bytes.subarray(0, start), bytes.subarray(start + Buffer.byteLength(item.text))]), current.mode & 0o777);
+        const start = marker >= 2 && bytes[marker - 2] === 10 ? marker - 2 : marker;
+        const before = bytes.subarray(0, start);
+        const after = bytes.subarray(marker + Buffer.byteLength(block));
+        const separator = before.length && after.length && before.at(-1) !== 10 && after[0] !== 10
+          ? Buffer.from("\n") : Buffer.alloc(0);
+        atomic(item.path, Buffer.concat([before, separator, after]), current.mode & 0o777);
         return true;
       }
-      if (!bytes.includes(tag)) return true;
     }
   }
   warn("Preserved modified path " + item.path);
@@ -244,7 +252,7 @@ function cleanup(state: Ledger, entries: Entry[], warn: (message: string) => voi
 
 export function enable(input: string, override: Activation | undefined, warn: (message: string) => void) {
   let result: Manifest | undefined;
-  transaction(() => {
+  lock(stateParent(), () => {
     const state = ledger();
     const known = Object.hasOwn(state.plugins, input) && !inspect(resolve(input)) ? state.plugins[input] : undefined;
     const plugin = loadManifest(known?.dir ?? resolve(input));
@@ -274,11 +282,17 @@ export function enable(input: string, override: Activation | undefined, warn: (m
         apply(entry.artifacts, { kind: "file", path, hash: hash(bytes) }, () => atomic(path, bytes, mode));
       }
       for (const block of plan.blocks) {
-        if (!block.exists && !state.containers.some(item => item.path === block.path)) {
+        const current = inspect(block.path);
+        if (current && !current.isFile()) throw new Error(block.path + ": expected a regular instruction file");
+        const original = current ? readFileSync(block.path) : Buffer.alloc(0);
+        if (original.includes("<!-- BEGIN t3-bridge:" + plugin.id + " -->")) {
+          throw new Error(block.path + ": bridge marker already exists");
+        }
+        if (!current && !state.containers.some(item => item.path === block.path)) {
           state.containers.push({ kind: "empty-file", path: block.path });
         }
         apply(entry.artifacts, { kind: "block", path: block.path, text: block.text }, () =>
-          atomic(block.path, Buffer.concat([block.original, Buffer.from(block.text)]), block.mode));
+          atomic(block.path, Buffer.concat([original, Buffer.from(block.text)]), current ? current.mode & 0o777 : 0o600));
       }
       entry.status = "enabled";
       save(state);
@@ -294,7 +308,7 @@ export function enable(input: string, override: Activation | undefined, warn: (m
 
 export function disable(id: string, warn: (message: string) => void) {
   let directory: string | undefined;
-  transaction(() => {
+  lock(stateParent(), () => {
     const state = ledger();
     const entry = state.plugins[id];
     if (!entry) throw new Error("Unknown plugin " + id);
@@ -323,26 +337,34 @@ export function enabled(warn?: (message: string) => void) {
   });
 }
 
-export function uninstall(warn: (message: string) => void) {
-  transaction(() => {
-    if (!inspect(home)) return;
-    lock(home, () => removeInstallation(warn), true);
-  });
+export async function uninstall(
+  warn: (message: string) => void,
+  onDisabled: (invocation: ReturnType<typeof enabled>[number]) => Promise<void>,
+) {
+  const releaseState = acquireLock(stateParent());
+  try {
+    if (!inspect(ledgerPath)) return;
+    const releaseHome = acquireLock(home, true);
+    try {
+      const state = ledger();
+      const invocations = enabled(warn);
+      cleanup(state, Object.values(state.plugins), warn);
+      await Promise.all(invocations.map(onDisabled));
+      removeInstallation(state, warn);
+    } finally {
+      releaseHome();
+    }
+  } finally {
+    releaseState();
+  }
 }
 
-function removeInstallation(warn: (message: string) => void) {
-  const state = ledger();
-  cleanup(state, Object.values(state.plugins), warn);
+function removeInstallation(state: Ledger, warn: (message: string) => void) {
   for (const name of stateFiles) {
     const path = join(home, name);
     inspectParents(path);
     if (inspect(path)?.isFile()) unlinkSync(path);
   }
-  for (const name of ["logs", "data/journal", "data"]) {
-    const path = join(home, name);
-    if (inspect(path)?.isDirectory() && !readdirSync(path).length) rmdirSync(path);
-  }
-  if (inspect(join(home, "targets.json"))) warn("Preserved custom target configuration " + join(home, "targets.json"));
   unlinkSync(ledgerPath);
   if (!readdirSync(home).length) {
     if (state.createdHome) rmdirSync(home);

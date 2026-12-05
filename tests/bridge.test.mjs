@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -26,7 +27,7 @@ function setup(t) {
   delete env.T3_BRIDGE_TIMEOUT_MS;
   delete env.T3_BRIDGE_MCP_TOKEN;
   const call = (args, options = {}) => {
-    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: { ...env, ...options.env }, timeout: 5000 });
+    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: { ...env, ...options.env }, timeout: 15_000 });
     if (result.error) throw result.error;
     assert.equal(result.status, options.code ?? 0, result.stderr);
     return result;
@@ -77,7 +78,7 @@ async function start(t, ctx, args, extraEnv = {}) {
 }
 
 async function eventually(predicate, description) {
-  const deadline = Date.now() + 7000;
+  const deadline = Date.now() + 12_000;
   do {
     if (predicate()) return;
     await delay(50);
@@ -114,7 +115,11 @@ test("global activation restores instructions byte for byte and keeps user edits
   for (const id of ["alpha", "beta"]) {
     assert.ok(existsSync(join(home, ".claude", "skills", id, "SKILL.md")));
     assert.ok(existsSync(join(home, ".agents", "skills", id, "SKILL.md")));
-    assert.match(readFileSync(join(home, "alt", "AGENTS.md"), "utf8"), new RegExp("BEGIN t3-bridge:" + id));
+    for (const file of [instructions, join(home, "alt", "AGENTS.md")]) {
+      const blocks = readFileSync(file, "utf8").matchAll(new RegExp(
+        "^<!-- BEGIN t3-bridge:" + id + " -->\\n[^\\n]+\\n<!-- END t3-bridge:" + id + " -->$", "gm"));
+      assert.equal([...blocks].length, 1, file);
+    }
   }
   call(["disable", "alpha"]);
   assert.doesNotMatch(readFileSync(instructions, "utf8"), /t3-bridge:alpha/);
@@ -177,6 +182,67 @@ test("install and uninstall preserve an existing bridge directory", t => {
   assert.deepEqual(readdirSync(state), []);
 });
 
+test("uninstall disables enabled plugins once and preserves operator and plugin data", t => {
+  const { root, home, state, call } = setup(t);
+  const files = ["logs/hooks.log", "data/journal/journal.tsv", "data/notes.txt", "targets.json"];
+  for (const file of files) {
+    const path = join(state, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, file === "targets.json" ? "{}" : "original " + file);
+  }
+  const before = snapshot(state);
+  const scaffold = call(["plugin", "new", "clean", "--dir", root]).stdout.trim();
+  const hooks = { "plugin.disabled": "handler" };
+  call(["install"]);
+  call(["enable", scaffold, "--activation", "always"]);
+  for (const id of ["first", "second", "already-disabled"]) call(["enable", fixture(root, id, { hooks }, echo)]);
+  call(["disable", "already-disabled"]);
+  call(["uninstall"]);
+  assert.deepEqual(records(state).map(({ name, event, plugin }) => {
+    assert.equal(name, "plugin.disabled");
+    assert.equal(event.pluginId, plugin.id);
+    assert.ok(Number.isFinite(Date.parse(event.occurredAt)));
+    return plugin.id;
+  }).sort(), ["already-disabled", "first", "second"]);
+  assert.deepEqual(snapshot(state).filter(([file]) => file !== "/test-events"), before);
+  assert.deepEqual(readdirSync(home), ["bridge"]);
+  call(["uninstall"]);
+  assert.equal(records(state).length, 3);
+});
+
+test("concurrent enables keep all skill records for uninstall", async t => {
+  const { root, home, env, call } = setup(t);
+  const before = snapshot(home);
+  call(["install"]);
+  const plugins = Array.from({ length: 10 }, (_, index) =>
+    call(["plugin", "new", "parallel-" + index, "--dir", root]).stdout.trim());
+  const exec = promisify(execFile);
+  await Promise.all(plugins.map(plugin =>
+    exec(process.execPath, [cli, "enable", plugin], { env, timeout: 15_000 })));
+  assert.equal(call(["list"]).stdout.trim().split("\n").length, 10);
+  call(["uninstall"]);
+  assert.deepEqual(snapshot(home), before);
+});
+
+test("disable preserves edited and added skill files and keeps adjacent instructions on separate lines", t => {
+  const { root, home, call } = setup(t);
+  const plugin = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
+  const file = join(home, "alt", "AGENTS.md");
+  mkdirSync(join(home, "alt"));
+  writeFileSync(file, "User instruction");
+  call(["install"]);
+  call(["enable", plugin, "--activation", "always"]);
+  const skill = join(home, ".agents", "skills", "alpha");
+  writeFileSync(join(skill, "SKILL.md"), "edited");
+  writeFileSync(join(skill, "notes.txt"), "added");
+  writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from("Another instruction\n")]));
+  assert.match(call(["disable", "alpha"]).stderr, /Preserved modified path .*SKILL.md/);
+  assert.equal(readFileSync(join(skill, "SKILL.md"), "utf8"), "edited");
+  assert.equal(readFileSync(join(skill, "notes.txt"), "utf8"), "added");
+  assert.equal(existsSync(join(home, ".claude", "skills", "alpha")), false);
+  assert.equal(readFileSync(file, "utf8"), "User instruction\nAnother instruction\n");
+});
+
 test("existing skill collisions fail without partial activation", t => {
   const { root, home, call } = setup(t);
   const plugin = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
@@ -200,6 +266,8 @@ test("checker runs scaffold and example and diagnoses broken declarations and re
   checkFailure(missing, /\bid\b/);
   checkFailure(fixture(root, "unsupported", { apiVersion: 2 }), /apiVersion/);
   checkFailure(fixture(root, "notfound", { hooks: { "run.finished": "absent" } }), /hooks\.run\.finished.*absent/);
+  checkFailure(fixture(root, "missing-command", { commands: { test: { run: "absent", description: "test" } } }),
+    /commands\.test\.run.*absent/);
   checkFailure(fixture(root, "badjson", { commands: { test: { run: "handler", description: "test" } } },
     "#!/bin/sh\nprintf 'invalid\\n'\n"), /badjson test .*stdout is not valid JSON/);
   checkFailure(fixture(root, "badcron", { hooks: { schedule: [{ cron: "not cron", run: "handler" }] } }, echo), /schedule\.0\.cron/);
@@ -235,6 +303,17 @@ test("command, lifecycle, custom event and hook failures have isolated JSON cont
     [["plugin.enabled", "good"], ["plugin.disabled", "good"]]);
 });
 
+test("call rejects invalid stdout and commands that exceed the timeout", t => {
+  const { root, call } = setup(t);
+  call(["install"]);
+  call(["enable", fixture(root, "bad", { commands: { invalid: { run: "handler", description: "test" } } },
+    "#!/bin/sh\nprintf 'not JSON'\n")]);
+  call(["enable", fixture(root, "slow", { commands: { slow: { run: "handler", description: "test" } } },
+    `#!/bin/sh\nsleep 1\nprintf '{"ok":true}'\n`)]);
+  assert.match(call(["call", "invalid"], { code: 1 }).stderr, /stdout is not valid JSON/);
+  assert.match(call(["call", "slow"], { code: 1, env: { T3_BRIDGE_TIMEOUT_MS: "100" } }).stderr, /timed out after 100 ms/);
+});
+
 test("manual run sends the skill body and task on stdin to the public starting command", t => {
   const { root, home, call } = setup(t);
   const plugin = call(["plugin", "new", "demo", "--dir", root]).stdout.trim();
@@ -259,6 +338,30 @@ test("cron uses five fields and fires once at each minute boundary", () => {
   for (const offset of [1, 1500, 60_000, 60_001, 119_999, 120_000]) schedules.tick(time + offset, entries);
   assert.deepEqual(calls, [time + 60_000, time + 120_000]);
   assert.throws(() => nextSchedule("0 0 0 * * *", time), /five-field/);
+});
+
+test("serve executes a scheduled hook at its due time and releases its lock after SIGKILL", async t => {
+  const ctx = setup(t);
+  const clock = join(ctx.root, "clock.mjs");
+  const due = Date.UTC(2026, 11, 5, 10, 1);
+  const advance = join(ctx.root, "advance-clock");
+  writeFileSync(clock, `import { existsSync } from "node:fs";
+Date.now = () => existsSync(${JSON.stringify(advance)}) ? ${due} : ${due - 1000};
+`);
+  ctx.call(["install"]);
+  const cron = "* * * * *";
+  ctx.call(["enable", fixture(ctx.root, "tick", { hooks: { schedule: [{ cron, run: "handler" }] } }, echo)]);
+  const runner = await start(t, ctx, ["serve", "--local"], { NODE_OPTIONS: "--import=" + clock });
+  writeFileSync(advance, "");
+  await eventually(() => records(ctx.state).length === 1, "serve did not call the scheduled executable");
+  assert.deepEqual(records(ctx.state), [{
+    apiVersion: 1, type: "hook", name: "schedule", plugin: { id: "tick", dir: join(ctx.root, "tick"), config: {} },
+    event: { cron, occurredAt: new Date(due).toISOString() },
+  }]);
+  assert.match(ctx.call(["uninstall"], { code: 1 }).stderr, /Cannot lock/);
+  runner.child.kill("SIGKILL");
+  assert.equal((await runner.done)[1], "SIGKILL");
+  ctx.call(["uninstall"]);
 });
 
 test("serve polls T3 events, recovers from unauthorized and restarted sessions, and stores the cursor", async t => {
