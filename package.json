@@ -1,0 +1,26 @@
+{
+  "name": "t3-bridge",
+  "version": "0.1.0",
+  "description": "Skills, commands and event hooks for T3 Code",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=24" },
+  "bin": { "t3-bridge": "dist/cli.js" },
+  "files": ["dist", "config", "docs", "examples"],
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "prepack": "npm run build",
+    "lint:names": "git grep -niE 'claude|codex|anthropic|openai|gemini|antigravity|grok|opencode' -- src examples; test $? -eq 1"
+  },
+  "dependencies": {
+    "cron-parser": "^5.4.0",
+    "semver": "^7.7.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/semver": "^7.7.0",
+    "typescript": "^5.9.3"
+  }
+}

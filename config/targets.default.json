@@ -1,0 +1,4 @@
+{
+  "skillFolders": ["~/.agents/skills", "~/.claude/skills"],
+  "instructionFiles": ["~/.claude/CLAUDE.md", "${CODEX_HOME:-~/.codex}/AGENTS.md"]
+}

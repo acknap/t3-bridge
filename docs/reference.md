@@ -1,0 +1,94 @@
+# Plugin reference
+
+## Manifest
+
+Place `plugin.json` at the root of a plugin folder.
+
+~~~json
+{
+  "apiVersion": 1,
+  "id": "greeter",
+  "version": "0.1.0",
+  "description": "A greeting skill for T3",
+  "skills": "skills",
+  "activation": "auto",
+  "entrySkill": "greeter",
+  "commands": {
+    "greeter.hello": { "run": "bin/hello.mjs", "description": "Return a greeting" }
+  },
+  "hooks": {
+    "run.finished": "bin/hello.mjs",
+    "example.changed": "bin/hello.mjs",
+    "schedule": [{ "cron": "0 9 * * 1-5", "run": "bin/hello.mjs" }]
+  },
+  "config": {
+    "greeting": { "type": "string", "description": "Greeting text", "default": "Hello" }
+  }
+}
+~~~
+
+The first four fields are required. IDs and skill directory names contain lowercase letters, digits and hyphens, and start with a letter or digit. `version` is semver. Command and moment names can also contain dots and underscores. Declared paths must resolve inside the plugin folder. Executables run with the plugin directory as their working directory.
+
+Config accepts `string`, `number` and `boolean` values. Set overrides per plugin ID in `$T3_BRIDGE_HOME/config.json`, for example `{"plugins":{"greeter":{"greeting":"Hi"}}}`. Executables receive the merged values as `plugin.config`. Keep long-lived plugin data under `$T3_BRIDGE_HOME/data/<plugin-id>` and choose what data the plugin should retain.
+
+## Skills and activation
+
+A skill is a folder under the declared `skills` directory, with a `SKILL.md` file. Include `name` and a clear `description` in its front matter so agents can discover it.
+
+| Mode | Behavior |
+| --- | --- |
+| `auto` | Installs skill folders. The agent decides when to use a skill. This is the default. |
+| `always` | Installs skill folders and adds instructions to load the entry skill at the start of each chat. |
+| `manual` | Leaves the installed skill folders and instruction files untouched. Run a thread with the entry skill and task in the first message. |
+
+Use `entrySkill` to name the entry skill directory. It is required for `always` and `manual` when the plugin declares skills. To override a manifest's mode, use `t3-bridge enable ./greeter --activation always`. To change the mode of an enabled plugin, disable it first.
+
+Choose a provider instance ID and model slug available on your T3 server, then set `T3_PROVIDER` and `T3_MODEL` to those values. From a registered project directory with the greeter plugin enabled:
+
+    t3-bridge run --plugin greeter --project . --provider "$T3_PROVIDER" --model "$T3_MODEL" "Greet me"
+
+`run` uses the current directory by default and passes through `--provider`, `--model` and repeated `--option id=value` flags when supplied together as required by T3. A project registered through the T3 CLI may have no default model. Supply both flags for that project. Set `T3_BRIDGE_T3_BIN` to the absolute path of a particular CLI.
+
+Both target arrays come from [targets.default.json](../config/targets.default.json). Override either array in `$T3_BRIDGE_HOME/targets.json`. Paths are absolute, with support for `~` and environment variable expansion. Empty arrays disable writes to that kind of target. A collision with an existing skill directory fails activation. The bridge removes its own copied files and instruction blocks and preserves edits it finds in them. If removal fails because of filesystem permissions, fix the permissions and retry `disable` or `uninstall`.
+
+## Commands and hook protocol
+
+    t3-bridge call greeter.hello '{"recipient":"Sam"}'
+    t3-bridge emit example.changed '{"file":"notes.md"}'
+
+Every executable receives one JSON request on stdin.
+
+~~~json
+{
+  "apiVersion": 1,
+  "type": "command",
+  "name": "greeter.hello",
+  "plugin": { "id": "greeter", "dir": "/plugins/greeter", "config": { "greeting": "Hi" } },
+  "input": { "recipient": "Sam" }
+}
+~~~
+
+Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
+
+Write exactly one JSON response to stdout, then exit 0. Success is `{"ok":true,"output":"Hi Sam"}`. `output` is optional. Application errors are `{"ok":false,"error":{"message":"Reason"}}`. Send diagnostics to stderr. A nonzero exit, invalid response, more than 1 MiB of stdout or a timeout is a failed invocation. The default timeout is 30 seconds. Set `T3_BRIDGE_TIMEOUT_MS` to change it.
+
+| Hook name | When it runs | Event payload |
+| --- | --- | --- |
+| `plugin.enabled` | The enable command succeeds | `pluginId`, `occurredAt` |
+| `plugin.disabled` | The disable command succeeds | `pluginId`, `occurredAt` |
+| `run.finished` | T3 settles a turn while the bridge is serving | `threadId`, `projectId`, `runId`, `outcome`, `occurredAt` |
+| `input.needed` | T3 asks for input while the bridge is serving | `threadId`, `projectId`, `runId`, `requestId`, `kind`, `occurredAt` |
+| `schedule` | A five-field cron expression is due while the bridge is serving | `cron`, `occurredAt` |
+| Any other declared name | An explicit `emit` command | The supplied JSON |
+
+`enable` runs `plugin.enabled`. Both `disable` and `uninstall` run `plugin.disabled` for the plugins they disable. `emit` dispatches directly to all enabled subscribers. Hooks run independently and failures appear in stderr and `$T3_BRIDGE_HOME/logs/hooks.log`. Cron uses the local timezone. Missed ticks are coalesced and a still-running instance of the same schedule is skipped.
+
+## Outside MCP
+
+Start T3 before running `t3-bridge auth --t3-url <address>`. Open the printed link and approve read-only access. The callback binds to loopback. For a remote bridge, use `auth --callback-port <port>` with a local SSH tunnel forwarding that port, and use a T3 address reachable by both your browser and the bridge. The default base address is `http://127.0.0.1:3773`. You can set `T3_BRIDGE_T3_URL` instead of supplying the flag.
+
+The bridge stores the MCP OAuth credential in `$T3_BRIDGE_HOME/mcp.json`, readable by the current user. For an existing read-only outside MCP token, you can instead supply `T3_BRIDGE_MCP_TOKEN`. A regular `t3 auth session issue` token serves a different API. T3 0.1.13 issues the credential for 30 days and provides no refresh. Run `auth` again when it expires or is revoked. `serve` rereads the credential while polling. Use `serve --local` to run cron without an MCP connection.
+
+The event receiver starts at the current position on first use and saves a cursor per event type to resume. T3 can truncate old events after a long interruption or restart. A crash during a hook can replay the last batch, so hooks that need deduplication can use the run or request ID.
+
+Enable plugins you trust. Executables run with the bridge user's permissions. `plugin check` also runs code from the plugin directory with those permissions.
