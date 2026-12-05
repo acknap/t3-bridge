@@ -1,0 +1,15 @@
+{
+  "apiVersion": 1,
+  "id": "journal",
+  "version": "0.1.0",
+  "description": "Review the most recent T3 turns and their outcomes",
+  "skills": "skills",
+  "activation": "auto",
+  "entrySkill": "journal",
+  "commands": {
+    "journal.show": { "run": "bin/journal.mjs", "description": "Show the last 20 journal entries" }
+  },
+  "hooks": {
+    "run.finished": "bin/journal.mjs"
+  }
+}
