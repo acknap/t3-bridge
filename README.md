@@ -16,6 +16,8 @@ Build and install the package from this GitHub repository:
     export PATH="$HOME/.local/bin:$PATH"
     t3-bridge install
 
+Add the same PATH export to the login startup file for the account running T3 if its agents use login shells. For Bash, use `~/.profile` unless `~/.bash_profile` or `~/.bash_login` takes precedence. Check with `bash -lc 'command -v t3-bridge'`.
+
 From the same checkout, enable the journal example:
 
     t3-bridge plugin check ./examples/journal

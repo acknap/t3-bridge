@@ -15,7 +15,7 @@ The last command prints `Hello from greeter`. The scaffold gives you three files
 | `greeter/skills/greeter/SKILL.md` | Tells the agent when to run the command |
 | `greeter/bin/hello.mjs` | Reads the JSON request and writes the JSON response |
 
-Open a new T3 chat and ask it to use the greeter greeting. With automatic skill discovery, the skill tells the agent to invoke `t3-bridge call greeter.hello`. The command needs to be on the T3 server's PATH.
+Open a new T3 chat and ask it to use the greeter greeting. With automatic skill discovery, the skill tells the agent to invoke `t3-bridge call greeter.hello`. The command needs to be on PATH in the agent's shell. Follow the [PATH setup](../README.md) if the agent runs a login shell.
 
 Edit `bin/hello.mjs` to change the returned greeting, then repeat `plugin check` and `call`. Executables can use any language available on your machine, and must have execute permission and a shebang when they are scripts. Keep logs on stderr so stdout contains only the JSON response.
 
