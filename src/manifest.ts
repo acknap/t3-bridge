@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent, type Stats } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { emptyRecord, own } from "./records.ts";
 
@@ -111,8 +111,21 @@ export function manifestPath(dir: string): string {
   return join(resolve(dir), "plugin.json");
 }
 
-/** Validates `<dir>/plugin.json` and returns every problem, or the manifest when there are none. */
+/**
+ * Validates `<dir>/plugin.json` and returns every problem, or the manifest when there are none. A part of the
+ * plugin that cannot be read is a problem of this plugin, never an error that stops the caller: callers
+ * such as command discovery read several plugins and must go on with the others.
+ */
 export function validateManifest(dir: string): { manifest?: Manifest; problems: Problem[] } {
+  try {
+    return validate(dir);
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    return { problems: [{ path: manifestPath(dir), message: `${error.path ?? dir} ${unreadable(error)}` }] };
+  }
+}
+
+function validate(dir: string): { manifest?: Manifest; problems: Problem[] } {
   const pluginDir = resolve(dir);
   const path = manifestPath(pluginDir);
   const problems: Problem[] = [];
@@ -338,10 +351,25 @@ export function isInside(parent: string, child: string): boolean {
 
 function readSkillNames(pluginDir: string, skillsDir: string, problem: (message: string) => void): string[] {
   const names: string[] = [];
-  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(skillsDir, { withFileTypes: true });
+  } catch (error) {
+    problem(`skills: the skills folder ${skillsDir} ${unreadable(error)}`);
+    return names;
+  }
+  for (const entry of entries) {
     if (entry.name.startsWith(".")) continue;
     const full = join(skillsDir, entry.name);
-    if (!statSync(full).isDirectory()) {
+    let stat: Stats;
+    try {
+      stat = statSync(full);
+    } catch (error) {
+      // A broken entry is a problem of this plugin, named with its path; it never stops the reader.
+      problem(`skills: ${JSON.stringify(entry.name)} (${full}) ${unreadable(error)}`);
+      continue;
+    }
+    if (!stat.isDirectory()) {
       problem(`skills: ${JSON.stringify(entry.name)} is not a folder; the skills folder holds <name>/SKILL.md`);
       continue;
     }
@@ -350,18 +378,36 @@ function readSkillNames(pluginDir: string, skillsDir: string, problem: (message:
       continue;
     }
     const skillMd = join(full, "SKILL.md");
-    if (!existsSync(skillMd)) {
-      problem(`skills: ${JSON.stringify(entry.name)} has no SKILL.md`);
+    const rel = relative(pluginDir, skillMd).split(sep).join("/");
+    let skillStat: Stats;
+    try {
+      skillStat = statSync(skillMd);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") problem(`skills: ${JSON.stringify(entry.name)} has no SKILL.md`);
+      else problem(`skills: ${rel} (${skillMd}) ${unreadable(error)}`);
       continue;
     }
-    if (!statSync(skillMd).isFile()) {
-      const rel = relative(pluginDir, skillMd).split(sep).join("/");
+    if (!skillStat.isFile()) {
       problem(`skills: ${rel} is not a regular file; each skill needs a SKILL.md file`);
       continue;
     }
     names.push(entry.name);
   }
   return names.sort();
+}
+
+/** Why a part of a plugin cannot be read, for a problem message: the file system's reason in words, and its code. */
+function unreadable(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT") return "is a symbolic link that leads nowhere (ENOENT)";
+  if (code === "ELOOP") return "is a symbolic link loop (ELOOP)";
+  if (code === "EACCES" || code === "EPERM") return `cannot be read: permission denied (${code})`;
+  return `cannot be read: ${(error as Error).message}`;
+}
+
+/** True for an error of the file system (it carries an errno code), as opposed to a bug. */
+function isFileSystemError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && typeof (error as NodeJS.ErrnoException).code === "string" && typeof (error as NodeJS.ErrnoException).syscall === "string";
 }
 
 function readSchedule(
