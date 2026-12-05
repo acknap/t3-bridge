@@ -1,12 +1,19 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
+/**
+ * True if something is at `path`, false if nothing is. A path whose existence cannot be determined (for example,
+ * a folder on the way cannot be searched) throws the file system error: enabling plans from these answers and
+ * records what it will create, so a guess would record an existing folder or file as created by t3-bridge.
+ */
 export function pathExists(path: string): boolean {
   try {
     lstatSync(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
   }
 }
 

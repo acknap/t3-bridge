@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { disablePlugin, enablePlugin, interruptedNote, uninstallAll, type EnableOptions, type Report } from "./activation.ts";
+import { blockedText, disablePlugin, enablePlugin, interruptedNote, pendingCleanup, uninstallAll, type EnableOptions, type Report } from "./activation.ts";
 import { checkPlugin } from "./check.ts";
 import { runCommand } from "./commands.ts";
 import { newPlugin } from "./scaffold.ts";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
-import { bridgeHome, install, readConfig } from "./home.ts";
+import { bridgeHome, install, readConfig, type Cleanup } from "./home.ts";
 import { ACTIVATIONS, loadManifest, type Activation } from "./manifest.ts";
 
 /** Exit codes: 0 success, 1 the operation failed, 2 the command line is wrong. */
@@ -19,10 +19,11 @@ const USAGE = `t3-bridge — plugins of skills, commands and hooks for T3 Code (
 Usage:
   t3-bridge install                      Create t3-bridge's own folder and configuration.
   t3-bridge uninstall                    Disable every plugin and remove everything t3-bridge added.
-  t3-bridge list                         Show the enabled plugins.
+  t3-bridge list                         Show the enabled plugins, and any cleanup that is still pending.
   t3-bridge enable <path-or-id> [--activation always|auto|manual]
                                          Enable a plugin for every project.
-  t3-bridge disable <id>                 Disable a plugin and remove exactly what enabling added.
+  t3-bridge disable <id>                 Disable a plugin and remove exactly what enabling added; for a disabled
+                                         plugin whose cleanup is pending, retry that cleanup.
   t3-bridge call <name> [json]           Run a command of an enabled plugin with a JSON input.
   t3-bridge plugin new <id> [--dir <dir>]
                                          Create a working plugin with one skill, one command and one hook.
@@ -144,10 +145,30 @@ function cmdEnable(args: string[]): number {
 function cmdDisable(args: string[]): number {
   const { positionals } = parse({ args, allowPositionals: true, options: {} });
   if (positionals.length !== 1) throw new UsageError("expected one plugin id");
-  const report = disablePlugin(positionals[0]!);
-  process.stdout.write(`Disabled ${positionals[0]}.\n`);
+  const id = positionals[0]!;
+  const report = disablePlugin(id);
+  if (!report.retried) process.stdout.write(`Disabled ${id}.\n`);
+  else if (report.cleanup === undefined) process.stdout.write(`Finished the cleanup of ${id}; it is disabled.\n`);
+  else process.stdout.write(`Retried the cleanup of ${id}; it is disabled.\n`);
   printReport(report);
-  return EXIT_OK;
+  if (report.cleanup === undefined) return EXIT_OK;
+  // The plugin is disabled, but part of its cleanup is blocked: the command fails and says how to retry.
+  process.stderr.write(
+    `t3-bridge disable: "${id}" is disabled, but t3-bridge could not remove everything it added: ${blockedText(report.cleanup)}; ` +
+      `it keeps its records of these, so make them readable and writable and run "t3-bridge disable ${id}" again\n`,
+  );
+  return EXIT_FAILURE;
+}
+
+/** The pending cleanup of disabled plugins, for `list` and `install`. */
+function printCleanup(pending: Cleanup[]): void {
+  for (const { plugin, blocked } of pending) {
+    process.stdout.write(
+      `Cleanup pending for ${plugin} (disabled): t3-bridge could not remove what it added at these paths; ` +
+        `run "t3-bridge disable ${plugin}" (or "t3-bridge uninstall") again once they are accessible:\n`,
+    );
+    for (const item of blocked) process.stdout.write(`  ${item.path} (${item.error})\n`);
+  }
 }
 
 function noArguments(args: string[]): void {
@@ -160,7 +181,10 @@ function cmdInstall(args: string[]): number {
   const { result, notes } = install();
   if (result === "installed") process.stdout.write(`Installed t3-bridge in ${bridgeHome()}. No plugin is enabled.\n`);
   else if (result === "finished") process.stdout.write(`Finished the interrupted install of t3-bridge in ${bridgeHome()}. No plugin is enabled.\n`);
-  else process.stdout.write(`t3-bridge is already installed in ${bridgeHome()}.\n`);
+  else {
+    process.stdout.write(`t3-bridge is already installed in ${bridgeHome()}.\n`);
+    printCleanup(pendingCleanup());
+  }
   printReport({ notes, warnings: [] });
   return EXIT_OK;
 }
@@ -212,6 +236,7 @@ function cmdList(args: string[]): number {
     process.stdout.write(`${id}\t${entry.version}\tactivation: ${entry.applied}\tglobal\t${entry.dir}\n`);
   }
   if (disabled.length > 0) process.stdout.write(`Disabled: ${disabled.map(([id]) => id).join(", ")}\n`);
+  printCleanup(pendingCleanup());
   const interrupted = interruptedNote();
   if (interrupted !== undefined) process.stdout.write(`${interrupted}\n`);
   return EXIT_OK;

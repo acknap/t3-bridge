@@ -101,7 +101,9 @@ test("an enable that appended to one instruction file and fails on the next one 
 
 // A removal (disable or uninstall) whose rewrite of a readable, read-only instruction file fails goes on with the
 // rest; the removal stays recorded as unfinished, and a later command finishes it once the file is writable. This
-// held before round 10 and must still hold now that every write record belongs to an operation.
+// held before round 10 and must still hold now that every write record belongs to an operation. Since round 11
+// (lead decision, option b), the blocked removal is pending cleanup: disable, like uninstall, exits 1 and says how
+// to retry.
 for (const command of ["disable", "uninstall"] as const) {
   test(`a ${command} that cannot rewrite a read-only instruction file finishes the removal once it is writable`, () => {
     const { home, rules, env, before } = setup();
@@ -109,8 +111,10 @@ for (const command of ["disable", "uninstall"] as const) {
     chmodSync(rules, 0o444);
     const first = runCli(command === "disable" ? ["disable", "skilled"] : ["uninstall"], { env });
     assert.match(first.stdout + first.stderr, /EACCES/);
-    if (command === "disable") assert.equal(first.status, 0, first.stderr);
-    else {
+    if (command === "disable") {
+      assert.equal(first.status, 1, first.stdout + first.stderr);
+      assert.match(first.stderr, /run "t3-bridge disable skilled" again/);
+    } else {
       assert.equal(first.status, 1, first.stdout + first.stderr);
       assert.match(first.stderr, /make it writable and run uninstall again/);
     }

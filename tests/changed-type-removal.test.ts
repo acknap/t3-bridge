@@ -103,19 +103,26 @@ for (const [name, rel, make] of cases) {
   }
 }
 
+// Since repair round 11 (lead decision, option b), what a file system error keeps keeps its records: uninstall exits 1,
+// stays installed, and a retry once the folder can be changed removes the rest.
 test("a recorded folder that cannot be changed: uninstall keeps what it cannot remove, names it, and removes everything else", () => {
   const { home, env } = twoEnabled();
   const locked = join(home, ".agents/skills/alpha");
   chmodSync(locked, 0o555);
   try {
-    const result = ok(runCli(["uninstall"], { env }));
+    const result = runCli(["uninstall"], { env });
+    assert.equal(result.status, 1, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
     assert.match(result.stdout, /^Disabled alpha\.$/m);
     assert.match(result.stdout, /^Disabled beta\.$/m);
     assert.ok(result.stderr.includes(`kept ${join(locked, "SKILL.md")}:`), result.stderr);
-    assert.equal(existsSync(env.T3_BRIDGE_HOME!), false);
+    assert.match(result.stderr, /run "t3-bridge uninstall" again/);
+    assert.equal(existsSync(join(env.T3_BRIDGE_HOME!, "ledger.json")), true, "t3-bridge stays installed with its records");
     assertRemovedExcept(home, ".agents/skills/alpha");
     assert.equal(existsSync(join(home, ".codex")), false);
   } finally {
     chmodSync(locked, 0o755);
   }
+  ok(runCli(["uninstall"], { env }));
+  assert.equal(existsSync(env.T3_BRIDGE_HOME!), false);
+  assert.equal(existsSync(join(home, ".agents")), false, "the retry removes the rest");
 });

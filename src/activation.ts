@@ -25,6 +25,8 @@ import {
   withLock,
   writeConfig,
   writeLedger,
+  type Blocked,
+  type Cleanup,
   type Config,
   type Edit,
   type Env,
@@ -53,6 +55,8 @@ export interface Context {
 export interface Report {
   notes: string[];
   warnings: string[];
+  /** The paths of the plugin being removed whose removal a file system error blocked in this attempt. */
+  blocked?: Blocked[];
 }
 
 export const beginMarker = (id: string) => `<!-- BEGIN t3-bridge:${id} -->`;
@@ -224,6 +228,7 @@ export function ledgerJournal(ledger: Ledger, env: Env): Journal {
         if (isAddition(before, after)) appendFileSync(path, after.subarray(before.length));
         else writeFileSync(path, after);
       } catch (error) {
+        if (error instanceof Error) edit.error = error.message;
         restoreBefore(path, before, after);
         throw error;
       }
@@ -351,7 +356,11 @@ function finishEdits(ledger: Ledger, keeper: Keeper): void {
       },
       "its interrupted write",
     );
-    if (!done) unfinished.push(edit);
+    if (!done) {
+      const blocked = keeper.blocked.get(edit.path);
+      if (blocked !== undefined) edit.error = blocked.error;
+      unfinished.push(edit);
+    }
   }
   if (unfinished.length > 0) ledger.edits = unfinished;
   else delete ledger.edits;
@@ -419,26 +428,79 @@ function checkConflict(id: string, operation: Operation, ledger: Ledger): void {
 }
 
 /**
- * Removes exactly what the ledger records for plugin `id`, newest first, and drops those records. With
- * `resuming`, the records are those of an interrupted (or failed) enable or disable: an addition that is not
- * there was never made, or was already removed, and is not reported.
+ * Removes exactly what the ledger records for plugin `id`, newest first. With `resuming`, the records are those of
+ * an interrupted (or failed) enable or disable: an addition that is not there was never made, or was already
+ * removed, and is not reported.
+ *
+ * The rule for records (repair round 11, lead decision option b): the record of work that is done (removed, or
+ * found gone) or that removal may not do (content or type changed, or a redirected path: kept and named) is retired.
+ * The record of work a file system error blocked is kept, trimmed to exactly that work, so that a retry can do it
+ * and cannot act on a path that is already clean. `report.blocked` names the blocked paths of this plugin: its own
+ * additions, and the created files and folders that hold them or that its earlier blocked attempt named (a blocked
+ * created object unrelated to this plugin is named, and its record kept, but it is not this plugin's cleanup).
+ * The caller records the plugin's pending cleanup with settleCleanup once its operation has ended.
  */
 export function removePlugin(id: string, ledger: Ledger, journal: Journal, resuming?: Pending["action"]): Report {
   const report: Report = { notes: [], warnings: [] };
   const mine = ledger.entries.filter((entry) => entry.plugin === id);
+  const scope = [...mine.map((entry) => entry.path), ...(cleanupOf(ledger, id)?.blocked.map((item) => item.path) ?? [])];
+  const keeper = new Keeper(report, resuming);
   // The records stay in the ledger while removal runs: a journal write saves the ledger, and a removal that is
   // killed part way must leave the records of what is left.
-  undo(mine, ledger, new Keeper(report, resuming), journal);
-  ledger.entries = ledger.entries.filter((entry) => entry.plugin !== id);
+  const left = undo(mine, ledger, keeper, journal);
+  ledger.entries = ledger.entries.flatMap((entry) => {
+    if (entry.plugin !== id) return [entry];
+    const kept = left.get(entry);
+    return kept === undefined ? [] : [kept];
+  });
+  report.blocked = [...keeper.blocked]
+    .filter(([path, { created }]) => !created || scope.some((other) => related(other, path)))
+    .map(([path, { error }]) => ({ path, error }));
   return report;
 }
 
+/** True if `a` and `b` are one path, or one of them lies inside the other. */
+function related(a: string, b: string): boolean {
+  return a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
+}
+
+/** The pending cleanup of plugin `id`, or undefined if it has none. */
+function cleanupOf(ledger: Ledger, id: string): Cleanup | undefined {
+  return (ledger.cleanup ?? []).find((record) => record.plugin === id);
+}
+
 /**
- * Keeps an object that removal cannot or may not remove, naming it once per removal. Every object kept on
- * removal has its record dropped: removal never stops at one object, and never tries the same one again.
+ * Records, once the removal operation of plugin `id` has ended (see endOperation), whether its cleanup is still
+ * pending: the paths `blocked` names, plus every write of an instruction file its removal could not finish (that
+ * write record is the evidence a retry uses). With none, the plugin has no pending cleanup any more.
+ */
+function settleCleanup(ledger: Ledger, id: string, blocked: Blocked[] = []): void {
+  const all = new Map(blocked.map((item) => [item.path, item.error]));
+  for (const edit of ledger.edits ?? []) {
+    if (edit.op.plugin !== id || isAddition(Buffer.from(edit.before, "base64"), Buffer.from(edit.after, "base64"))) continue;
+    if (!all.has(edit.path)) all.set(edit.path, edit.error ?? "t3-bridge could not finish its write of it");
+  }
+  const others = (ledger.cleanup ?? []).filter((record) => record.plugin !== id);
+  const mine = all.size === 0 ? [] : [{ plugin: id, blocked: [...all].map(([path, error]) => ({ path, error })) }];
+  const next = [...others, ...mine];
+  if (next.length > 0) ledger.cleanup = next;
+  else delete ledger.cleanup;
+}
+
+/** The blocked paths of a pending cleanup, with their errors, for the user. */
+export function blockedText(blocked: Blocked[]): string {
+  return blocked.map((item) => `${item.path} (${item.error})`).join(", ");
+}
+
+/**
+ * Keeps an object that removal cannot or may not remove, naming it once per removal. An object removal may not
+ * remove (changed, or reached through a redirected path) is kept for good: its record is retired. An object a file
+ * system error kept is blocked (see `blocked`): its record is kept for a retry. Removal never stops at one object.
  */
 class Keeper {
   private readonly named = new Set<string>();
+  /** The objects a file system error kept in this removal, with the error, and whether each is a created file or folder. */
+  readonly blocked = new Map<string, { error: string; created: boolean }>();
   readonly report: Report;
   /** Removing the additions of an interrupted enable or disable: what is not there is not reported. */
   readonly resuming: Pending["action"] | undefined;
@@ -454,21 +516,23 @@ class Keeper {
     this.report.warnings.push(`kept ${path}: ${reason}`);
   }
 
-  has(path: string): boolean {
-    return this.named.has(path);
+  /** True if `path` was kept for good in this removal: named, and not because of a file system error. */
+  keptForGood(path: string): boolean {
+    return this.named.has(path) && !this.blocked.has(path);
   }
 
   /**
    * Runs one removal step on one object; a file system error on it (its type check, the walk over its parents,
-   * or the removal itself) keeps that object, names it with the error, and removal goes on. Returns false if
-   * the step failed so.
+   * or the removal itself) keeps that object, names it with the error, records it as blocked, and removal goes
+   * on. Returns false if the step failed so. `created`: the object is a file or folder t3-bridge created.
    */
-  attempt(path: string, step: () => void, what = "it"): boolean {
+  attempt(path: string, step: () => void, what = "it", created = false): boolean {
     try {
       step();
       return true;
     } catch (error) {
       if (!isFileSystemError(error)) throw error;
+      if (!this.blocked.has(path)) this.blocked.set(path, { error: error.message, created });
       this.keep(path, `t3-bridge could not remove ${what} (${error.message})`);
       return false;
     }
@@ -478,47 +542,68 @@ class Keeper {
 /**
  * Removes the given entries (newest first), then the created files and folders that became empty. Every
  * removal goes only through the path t3-bridge recorded (see redirection), and only to an object of the type
- * t3-bridge recorded there (see kindAt): anything else is kept and named once, and its record is dropped like
- * that of any other object kept on removal. No single object stops the removal of the others.
+ * t3-bridge recorded there (see kindAt): anything else is kept for good and named once, and its record is retired.
+ * No single object stops the removal of the others. Returns, for each entry a file system error blocked in part or
+ * whole, the record of exactly the blocked work (see removePlugin); a created file or folder a file system error
+ * blocked keeps its record too. A block whose rewrite failed is recorded by its write record (see Journal) instead.
  */
-function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper, journal: Journal): void {
+function undo(entries: LedgerEntry[], ledger: Ledger, keeper: Keeper, journal: Journal): Map<LedgerEntry, LedgerEntry> {
   const report = keeper.report;
+  const left = new Map<LedgerEntry, LedgerEntry>();
   for (const entry of [...entries].reverse()) {
-    if (entry.kind === "skill") removeSkill(entry, keeper);
-    else keeper.attempt(entry.path, () => removeBlock(entry, keeper, journal), `the ${entry.plugin} block from it`);
+    if (entry.kind === "skill") {
+      const kept = removeSkill(entry, keeper);
+      if (kept !== undefined) left.set(entry, kept);
+      continue;
+    }
+    const recorded = new Set(ledger.edits ?? []);
+    const done = keeper.attempt(entry.path, () => removeBlock(entry, keeper, journal), `the ${entry.plugin} block from it`);
+    const journaled = (ledger.edits ?? []).some((edit) => !recorded.has(edit) && edit.path === entry.path);
+    if (!done && !journaled) left.set(entry, entry);
   }
   ledger.createdFiles = ledger.createdFiles.filter((file) => {
     let keepRecord = false;
-    keeper.attempt(file, () => {
-      const redirected = redirection(file);
-      if (redirected !== undefined) return keeper.keep(file, redirectedText(redirected));
-      const kind = kindAt(file);
-      if (kind === undefined) return;
-      if (kind !== "file") return keeper.keep(file, `it is now ${kindName(kind)}, not the file t3-bridge created`);
-      if (statSync(file).size !== 0) {
-        keepRecord = true; // still holds blocks of other plugins, or content of the user
-        return;
-      }
-      unlinkSync(file);
-      report.notes.push(`removed ${file}`);
-    });
-    return keepRecord && !keeper.has(file);
+    const done = keeper.attempt(
+      file,
+      () => {
+        const redirected = redirection(file);
+        if (redirected !== undefined) return keeper.keep(file, redirectedText(redirected));
+        const kind = kindAt(file);
+        if (kind === undefined) return;
+        if (kind !== "file") return keeper.keep(file, `it is now ${kindName(kind)}, not the file t3-bridge created`);
+        if (statSync(file).size !== 0) {
+          keepRecord = true; // still holds blocks of other plugins, or content of the user
+          return;
+        }
+        unlinkSync(file);
+        report.notes.push(`removed ${file}`);
+      },
+      "it",
+      true,
+    );
+    return !done || (keepRecord && !keeper.keptForGood(file));
   });
   ledger.createdDirs = [...ledger.createdDirs]
     .sort((a, b) => b.length - a.length)
     .filter((dir) => {
       let keepRecord = false;
-      keeper.attempt(dir, () => {
-        const redirected = redirection(dir);
-        if (redirected !== undefined) return keeper.keep(dir, redirectedText(redirected));
-        const kind = kindAt(dir);
-        if (kind === undefined) return;
-        if (kind !== "folder") return keeper.keep(dir, `it is now ${kindName(kind)}, not the folder t3-bridge created`);
-        keepRecord = !removeEmptyDir(dir);
-      });
-      return keepRecord && !keeper.has(dir);
+      const done = keeper.attempt(
+        dir,
+        () => {
+          const redirected = redirection(dir);
+          if (redirected !== undefined) return keeper.keep(dir, redirectedText(redirected));
+          const kind = kindAt(dir);
+          if (kind === undefined) return;
+          if (kind !== "folder") return keeper.keep(dir, `it is now ${kindName(kind)}, not the folder t3-bridge created`);
+          keepRecord = !removeEmptyDir(dir);
+        },
+        "it",
+        true,
+      );
+      return !done || (keepRecord && !keeper.keptForGood(dir));
     })
     .reverse();
+  return left;
 }
 
 /** Why nothing is removed through a redirected path, for the user. */
@@ -550,7 +635,14 @@ function kindName(kind: Kind): string {
   return `a ${kind}`;
 }
 
-function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Keeper): void {
+type SkillEntry = Extract<LedgerEntry, { kind: "skill" }>;
+
+/**
+ * Removes one skill copy. Returns undefined if nothing of it is left to do, or else the record of exactly the
+ * blocked work (see removePlugin): the files a file system error kept, and the folders that hold them or that a
+ * file system error kept; the whole record if the copy itself cannot be reached.
+ */
+function removeSkill(entry: SkillEntry, keeper: Keeper): SkillEntry | undefined {
   // Everything reached through a redirected path is kept; the kept part of the copy is named once: the
   // redirected folder if it is inside the copy, else the whole copy. An object of another type than
   // t3-bridge copied there is kept and named too, with everything below it. A copy that cannot be reached
@@ -570,10 +662,11 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Kee
     },
     "the copied skill",
   );
-  if (!reached) return;
+  if (!reached) return entry;
+  const leftFiles: string[] = [];
   for (const file of entry.files) {
     const path = join(entry.path, file);
-    keeper.attempt(path, () => {
+    const done = keeper.attempt(path, () => {
       if (redirected(path)) return;
       const kind = kindAt(path);
       if (kind === undefined) return;
@@ -588,25 +681,42 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Kee
       }
       unlinkSync(path);
     });
+    if (!done) leftFiles.push(file);
   }
   const dirs = [...entry.dirs].sort((a, b) => b.split(sep).length - a.split(sep).length || b.length - a.length);
+  const leftDirs: string[] = [];
+  const inside = (rel: string, dir: string) => rel !== dir && (dir === "" || rel.startsWith(dir + sep));
   let removed = true;
   for (const dir of dirs) {
     const path = join(entry.path, dir);
     let gone = false;
-    keeper.attempt(path, () => {
+    const done = keeper.attempt(path, () => {
       if (redirected(path)) return;
       const kind = kindAt(path);
       if (kind === undefined) gone = true;
       else if (kind !== "folder") keeper.keep(path, `it is now ${kindName(kind)}, not the folder t3-bridge copied`);
       else gone = removeEmptyDir(path);
     });
+    // A folder is left to do if a file system error kept it, or it holds blocked work.
+    if (!gone && (!done || leftFiles.some((file) => inside(file, dir)) || leftDirs.some((other) => inside(other, dir)))) leftDirs.push(dir);
     if (!gone && dir === "") removed = false;
   }
   if (removed) {
     if (existed || !keeper.resuming) keeper.report.notes.push(`removed skill ${basename(entry.path)} from ${dirname(entry.path)}`);
+  } else if (!leftDirs.includes("")) {
+    keeper.keep(entry.path, "it holds files t3-bridge did not add or that changed since"); // unless named already
   }
-  else keeper.keep(entry.path, "it holds files t3-bridge did not add or that changed since"); // unless named already
+  if (leftFiles.length === 0 && leftDirs.length === 0) return undefined;
+  const kept: SkillEntry = { ...entry, files: leftFiles, dirs: entry.dirs.filter((dir) => leftDirs.includes(dir)) };
+  if (entry.sha256 !== undefined) {
+    const sha256 = emptyRecord<string>();
+    for (const file of leftFiles) {
+      const hash = own(entry.sha256, file);
+      if (hash !== undefined) sha256[file] = hash;
+    }
+    kept.sha256 = sha256;
+  }
+  return kept;
 }
 
 /**
@@ -615,7 +725,7 @@ function removeSkill(entry: Extract<LedgerEntry, { kind: "skill" }>, keeper: Kee
  * (possibly empty) of the source file it was copied from, and that source still has the SHA-256 recorded for
  * the copy. Anything else is not recognised as t3-bridge's.
  */
-function partlyWritten(path: string, entry: Extract<LedgerEntry, { kind: "skill" }>, file: string, recorded: string): boolean {
+function partlyWritten(path: string, entry: SkillEntry, file: string, recorded: string): boolean {
   if (entry.source === undefined) return false;
   let source: Buffer;
   try {
@@ -752,6 +862,23 @@ function enableLocked(arg: string, options: EnableOptions, env: Env): Report & {
   if (previous?.enabled) {
     throw new Error(`plugin "${manifest.id}" is already enabled (from ${previous.dir}); disable it first`);
   }
+  // A plugin whose earlier removal a file system error blocked is cleaned up first; while that is still blocked,
+  // the enable is refused, so that its new additions never mix with the records of the old ones.
+  let retried: Report = { notes: [], warnings: [] };
+  if (cleanupOf(ledger, manifest.id) !== undefined) {
+    retried = cleanUp(manifest.id, ledger, env);
+    const left = cleanupOf(ledger, manifest.id);
+    if (left !== undefined) {
+      throw new Error(
+        [
+          ...retried.warnings,
+          `cannot enable "${manifest.id}" yet: t3-bridge retried the cleanup of what it added before, and still could not remove ` +
+            `${blockedText(left.blocked)}; make these paths readable and writable and run the command again`,
+        ].join("; "),
+      );
+    }
+    retried.notes.unshift(`finished the cleanup of what "${manifest.id}" added before`);
+  }
   const override = options.activation ?? previous?.activation;
   const activation = override ?? manifest.activation;
   const targets = loadTargets(env);
@@ -773,27 +900,51 @@ function enableLocked(arg: string, options: EnableOptions, env: Env): Report & {
   } catch (error) {
     const rollback = removePlugin(manifest.id, ledger, journal, "enable");
     rollback.warnings.push(...endOperation(ledger));
+    settleCleanup(ledger, manifest.id, rollback.blocked);
     writeLedger(ledger, env);
     if (error instanceof Error) {
       if (rollback.warnings.length > 0) error.message += `; undoing what enable added, ${rollback.warnings.join("; ")}`;
       if (ledger.pending !== undefined) error.message += `; the next enable, disable or uninstall finishes undoing it`;
+      else if (cleanupOf(ledger, manifest.id) !== undefined) {
+        error.message += `; t3-bridge keeps its records of what it could not remove, and "t3-bridge disable ${manifest.id}" retries it`;
+      }
     }
     throw error;
   }
   delete ledger.pending;
   writeLedger(ledger, env);
-  return { notes: plan.notes, warnings: [], id: manifest.id };
+  return { notes: [...retried.notes, ...plan.notes], warnings: retried.warnings, id: manifest.id };
 }
 
-/** Disables a plugin; holds the lock of t3-bridge's folder throughout. */
-export function disablePlugin(id: string, env: Env = process.env): Report {
+/**
+ * What `disable` did: `retried` if the plugin was already disabled and its pending cleanup was retried; `cleanup`
+ * holds the paths still blocked after this command (the command then fails), if any.
+ */
+export type DisableReport = Report & { retried?: boolean; cleanup?: Blocked[] };
+
+/**
+ * Disables a plugin, or retries the pending cleanup of a disabled one (see Cleanup); holds the lock of t3-bridge's
+ * folder throughout.
+ */
+export function disablePlugin(id: string, env: Env = process.env): DisableReport {
   return withLock(env, () => {
     const recovered = recoverInterrupted(env);
     // An interrupted enable of `id` that was just undone, or an interrupted disable of it just finished, leaves
     // it disabled: that is what was asked.
-    if (recovered.recovered?.plugin === id && own(readConfig(env).plugins, id)?.enabled !== true) return recovered;
-    return merge(recovered, disableLocked(id, env));
+    let report: DisableReport = recovered;
+    if (recovered.recovered?.plugin !== id || own(readConfig(env).plugins, id)?.enabled === true) {
+      const disabled = disableLocked(id, env);
+      report = merge(recovered, disabled);
+      if (disabled.retried) report.retried = true;
+    }
+    const left = cleanupOf(readLedger(env), id);
+    return left === undefined ? report : { ...report, cleanup: left.blocked };
   });
+}
+
+/** Every plugin whose cleanup is pending (see Cleanup), for `list` and `install`. */
+export function pendingCleanup(env: Env = process.env): Cleanup[] {
+  return readLedger(env).cleanup ?? [];
 }
 
 /**
@@ -831,16 +982,31 @@ export function uninstallAll(
         });
       }
       const enabledIds = "config" in usable ? Object.entries(usable.config.plugins).filter(([, entry]) => entry.enabled).map(([id]) => id) : [];
-      const recordedIds = readLedger(env).entries.map((entry) => entry.plugin);
+      const before = readLedger(env);
+      const recordedIds = [...before.entries.map((entry) => entry.plugin), ...(before.cleanup ?? []).map((record) => record.plugin)];
       for (const id of [...new Set([...enabledIds, ...recordedIds])]) {
         onDisabled(id, enabledIds.includes(id) ? disableLocked(id, env) : removeRecorded(id, env));
       }
-      const unfinished = readLedger(env).edits;
-      if (unfinished !== undefined) {
-        throw new Error(
-          `every plugin is disabled, but t3-bridge could not finish its interrupted write of ${unfinished.map((edit) => edit.path).join(", ")}, ` +
-            `whose content it keeps in ${bridgeHome(env)}; make ${unfinished.length === 1 ? "it" : "them"} writable and run uninstall again`,
-        );
+      // Every plugin was attempted. While a file system error blocks any cleanup, t3-bridge stays installed and keeps
+      // its records, so that uninstall (or disable) can retry it.
+      const after = readLedger(env);
+      const unfinished = after.edits;
+      const blocked = after.cleanup ?? [];
+      if (unfinished !== undefined || blocked.length > 0) {
+        const parts: string[] = [];
+        if (unfinished !== undefined) {
+          parts.push(
+            `t3-bridge could not finish its interrupted write of ${unfinished.map((edit) => edit.path).join(", ")}, ` +
+              `whose content it keeps in ${bridgeHome(env)}; make ${unfinished.length === 1 ? "it" : "them"} writable and run uninstall again`,
+          );
+        }
+        if (blocked.length > 0) {
+          parts.push(
+            `t3-bridge could not remove everything it added (${blocked.map((record) => `${record.plugin}: ${blockedText(record.blocked)}`).join("; ")}), ` +
+              `so it stays installed and keeps its records in ${bridgeHome(env)}; make these paths readable and writable and run "t3-bridge uninstall" again`,
+          );
+        }
+        throw new Error(`every plugin is disabled, but ${parts.join("; ")}`);
       }
       return tearDown(env);
     },
@@ -853,27 +1019,43 @@ export function uninstallAll(
  * be read, or says otherwise), as a disable does: marked pending first, so that a killed removal is finished.
  */
 function removeRecorded(id: string, env: Env): Report {
-  const ledger = readLedger(env);
+  return cleanUp(id, readLedger(env), env);
+}
+
+/**
+ * Removes what `ledger` records for plugin `id`, which is not enabled (its pending cleanup, or records config.json
+ * does not explain), as a disable does: marked pending first, so that a killed removal is finished; then records
+ * whether its cleanup is still pending. Writes the ledger.
+ */
+function cleanUp(id: string, ledger: Ledger, env: Env): Report {
   ledger.pending = { action: "disable", plugin: id };
   writeLedger(ledger, env);
   const report = removePlugin(id, ledger, ledgerJournal(ledger, env));
   report.warnings.push(...endOperation(ledger));
+  settleCleanup(ledger, id, report.blocked);
   writeLedger(ledger, env);
   return report;
 }
 
-/** Marks the disable pending, removes what the plugin added, records it as disabled, and clears the mark. */
-function disableLocked(id: string, env: Env): Report {
+/**
+ * Marks the disable pending, removes what the plugin added, records it as disabled, clears the mark, and records
+ * whether its cleanup is still pending. For a disabled plugin whose cleanup is pending, retries that cleanup.
+ */
+function disableLocked(id: string, env: Env): Report & { retried?: boolean } {
   const config = readConfig(env);
   const entry = own(config.plugins, id);
-  if (entry === undefined || !entry.enabled) throw new Error(`plugin "${id}" is not enabled`);
   const ledger = readLedger(env);
+  if (entry === undefined || !entry.enabled) {
+    if (cleanupOf(ledger, id) === undefined) throw new Error(`plugin "${id}" is not enabled`);
+    return { ...cleanUp(id, ledger, env), retried: true };
+  }
   ledger.pending = { action: "disable", plugin: id };
   writeLedger(ledger, env);
   const report = removePlugin(id, ledger, ledgerJournal(ledger, env));
   entry.enabled = false;
   writeConfig(config, env);
   report.warnings.push(...endOperation(ledger));
+  settleCleanup(ledger, id, report.blocked);
   writeLedger(ledger, env);
   return report;
 }
@@ -922,6 +1104,10 @@ export function recoverInterrupted(env: Env, options: { configOptional?: boolean
     }
     const what = pending.action === "enable" ? `undid the interrupted enable of "${pending.plugin}"` : `finished the interrupted disable of "${pending.plugin}"`;
     report = merge(merge(edited, { notes: [what], warnings: [] }), removal);
+    report.warnings.push(...endOperation(ledger));
+    settleCleanup(ledger, pending.plugin, removal.blocked);
+    writeLedger(ledger, env);
+    return { ...report, recovered: pending };
   }
   report.warnings.push(...endOperation(ledger));
   writeLedger(ledger, env);

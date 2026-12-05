@@ -82,6 +82,25 @@ export interface Edit {
   before: string;
   after: string;
   op: Pending;
+  /** The file system error of the last attempt that could not do this write, if any. */
+  error?: string;
+}
+
+/** A path whose removal a file system error blocked, with that error. */
+export interface Blocked {
+  path: string;
+  error: string;
+}
+
+/**
+ * A plugin whose removal (a disable, an uninstall, or the undoing of a failed enable) is not finished because a file
+ * system error blocked part of it: `blocked` names each blocked path with its error, as of the last attempt. The
+ * plugin is disabled; the ledger keeps the ownership records of exactly the blocked work (the records of what was
+ * removed are retired), so that `disable <id>`, `enable <id>` and `uninstall` retry it.
+ */
+export interface Cleanup {
+  plugin: string;
+  blocked: Blocked[];
 }
 
 export interface Ledger {
@@ -101,6 +120,8 @@ export interface Ledger {
    * error: they are still in progress, and the next command finishes their writes once it can.
    */
   unfinished?: Pending[];
+  /** Plugins whose removal a file system error blocked, if any (see Cleanup). */
+  cleanup?: Cleanup[];
 }
 
 /**
@@ -683,10 +704,27 @@ export function readLedger(env: Env = process.env): Ledger {
     (edit): edit is Edit =>
       typeof edit === "object" && edit !== null && typeof edit.path === "string" && typeof edit.before === "string" && typeof edit.after === "string",
   );
-  if (edits.length > 0) out.edits = edits.map((edit) => ({ path: edit.path, before: edit.before, after: edit.after, op: asPending(edit.op) ?? NO_OP }));
+  if (edits.length > 0) {
+    out.edits = edits.map((edit) => {
+      const read: Edit = { path: edit.path, before: edit.before, after: edit.after, op: asPending(edit.op) ?? NO_OP };
+      if (typeof edit.error === "string") read.error = edit.error;
+      return read;
+    });
+  }
   const unfinished = (Array.isArray(ledger.unfinished) ? ledger.unfinished : []).map(asPending).filter((op) => op !== undefined);
   if (unfinished.length > 0) out.unfinished = unfinished;
+  const cleanup = (Array.isArray(ledger.cleanup) ? ledger.cleanup : []).map(asCleanup).filter((record) => record !== undefined);
+  if (cleanup.length > 0) out.cleanup = cleanup;
   return out;
+}
+
+function asCleanup(value: unknown): Cleanup | undefined {
+  const record = value as Partial<Cleanup> | undefined;
+  if (typeof record !== "object" || record === null || typeof record.plugin !== "string" || !Array.isArray(record.blocked)) return undefined;
+  const blocked = record.blocked.filter(
+    (item): item is Blocked => typeof item === "object" && item !== null && typeof item.path === "string" && typeof item.error === "string",
+  );
+  return { plugin: record.plugin, blocked: blocked.map(({ path, error }) => ({ path, error })) };
 }
 
 /** The operation of a write record that names none: no operation is ever in progress under it. */
