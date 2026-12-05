@@ -1,0 +1,17 @@
+{
+  "apiVersion": 1,
+  "id": "__ID__",
+  "version": "0.1.0",
+  "description": "Describe what __ID__ does in one sentence.",
+  "skills": "skills",
+  "activation": "auto",
+  "commands": {
+    "__ID__.hello": {
+      "run": "bin/hello.mjs",
+      "description": "Say hello. Input: {\"name\": \"...\"}"
+    }
+  },
+  "hooks": {
+    "run.finished": "bin/on-run-finished.mjs"
+  }
+}

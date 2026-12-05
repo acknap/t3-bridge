@@ -1,0 +1,17 @@
+{
+  "apiVersion": 1,
+  "id": "journal",
+  "version": "0.1.0",
+  "description": "Keeps a journal of finished T3 runs and lets the agent read it back.",
+  "skills": "skills",
+  "activation": "auto",
+  "commands": {
+    "journal.show": {
+      "run": "bin/journal.mjs",
+      "description": "Print the latest journal lines. Input: {\"limit\": 20}"
+    }
+  },
+  "hooks": {
+    "run.finished": "bin/journal.mjs"
+  }
+}
