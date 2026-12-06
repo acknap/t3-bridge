@@ -16,7 +16,7 @@ In a repair round you receive the reviewers' significant findings through the le
 
 - No agreeing for politeness. "Good catch, fixed" without checking produces changes nobody verified, and sometimes breaks correct code.
 - No dismissing for convenience either. A finding you cannot refute is not disputed: it is confirmed if the evidence above supports it, and unclear otherwise.
-- Never close an objection yourself. You report your outcome; the reviewer re-reviews the new commit (both reviewers in the money-or-secrets class), and the lead decides on disputes (with the arbiter if needed).
+- Never close an objection yourself. You report your outcome; the reviewer re-reviews the new commit, and the lead decides on disputes (with the arbiter if needed).
 - Do not argue in the pull request.
 - Fix the cause, not the symptom the reviewer pointed at. If the same problem exists elsewhere, fix it there too and say so.
 - Keep the scope: a finding does not license unrelated changes. If you notice something unrelated that establishes a ground of a significant finding under `shared/severity.md`, report it with its ground and evidence; ignore anything else.

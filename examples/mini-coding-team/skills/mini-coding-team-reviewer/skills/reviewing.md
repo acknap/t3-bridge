@@ -17,7 +17,7 @@ Go through the whole diff. For each area, ask the questions; anything you cannot
 - **Requirements.** Is every team-checkable acceptance criterion met (a `Check:`, `Manual check:` or `Live check:`), with the check passing when you run it? An `Owner check:` is not yours to run: report it `awaiting owner` (role rule 3). Is every decision in the spec implemented exactly (names, formats, values)? Is anything in the non-goals implemented anyway?
 - **Architecture.** Does the change fit the existing structure, or does it duplicate, bypass or contradict it? Are the responsibilities in the right place? Are the project's living documents updated if the design changed?
 - **Correctness.** Trace the main paths by reading the code. Are conditions, loops and boundaries right? Are errors handled and surfaced, not swallowed? Are resources released? Is concurrency safe where it matters?
-- **Edge cases, within normal use.** Empty, missing, maximum, malformed and duplicate inputs; unexpected types; first run and repeated run; the plausible failures normal use includes (`shared/severity.md`). A defect you meet that needs a condition outside normal use (for example a manual edit of the tool's state files, a kill mid-operation, concurrent invocations, an injected I/O fault) is a known limitation: list it in one line and move on (role rule 11). Do not search for such cases.
+- **Edge cases, within normal use.** Empty, missing, maximum, malformed and duplicate inputs; unexpected types; first run and repeated run; the plausible failures normal use includes (`shared/severity.md`). A defect you meet that needs a condition outside normal use (for example a manual edit of the tool's state files, a kill mid-operation, concurrent invocations, an injected I/O fault) is a known limitation: list it in one line and move on (role rule 10). Do not search for such cases.
 - **Regressions.** What existing behaviour could this change affect? Do callers of changed functions still work? Do the old tests still pass, and were any removed or weakened (check the diff of the test files specifically)?
 - **Compatibility.** Public interfaces, file formats, configuration, database schema, supported versions and platforms. Is anything removed or changed that someone depends on? Is there a migration where one is needed?
 - **Security.** Input validation at trust boundaries, injection (SQL, shell, path, template), authentication and authorization checks, secrets in code or logs, unsafe deserialization, dependency additions and their source.
@@ -27,7 +27,7 @@ Go through the whole diff. For each area, ask the questions; anything you cannot
 
 ## A repaired commit
 
-When the brief gives the previously reviewed commit and its findings (role rule 9):
+When the brief gives the previously reviewed commit and its findings (role rule 8):
 
 1. Check out the new commit, as always. List the repair: `git diff --stat <previous>..HEAD` and `git log --oneline <previous>..HEAD`.
 2. Rerun every applicable acceptance check, live checks first, and the test suite.
@@ -36,7 +36,7 @@ When the brief gives the previously reviewed commit and its findings (role rule 
 
 ## A same-head recheck
 
-When the brief gives the earlier review report on the same commit and the checks to run (role rule 10): confirm `git rev-parse HEAD` is that commit, run only the checks named, and do not re-read the change. Report each check with its evidence. If any applicable team-checkable check is still `not run`, the report is `NEEDS_CONTEXT` again, with no verdict, naming each check not run and what is needed to run it, and listing the significant findings of the earlier report that still stand (role rules 3 and 5). Otherwise give the verdict for the commit: `REQUEST_CHANGES` if a significant finding of the earlier report still stands or a check fails, otherwise `APPROVE`.
+When the brief gives the earlier review report on the same commit and the checks to run (role rule 9): confirm `git rev-parse HEAD` is that commit, run only the checks named, and do not re-read the change. Report each check with its evidence. If any applicable team-checkable check is still `not run`, the report is `NEEDS_CONTEXT` again, with no verdict, naming each check not run and what is needed to run it, and listing the significant findings of the earlier report that still stand (role rules 3 and 5). Otherwise give the verdict for the commit: `REQUEST_CHANGES` if a significant finding of the earlier report still stands or a check fails, otherwise `APPROVE`.
 
 ## Writing findings
 

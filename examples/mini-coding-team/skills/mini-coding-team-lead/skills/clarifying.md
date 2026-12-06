@@ -19,7 +19,7 @@ A decision is expensive to reverse when changing it later means rewriting, migra
 - **Security and privacy**: authentication, authorization, secrets, personal data.
 - **Compatibility**: platforms, browsers, backwards compatibility with existing data or clients.
 - **Threat model**: who and what is trusted (for example the local machine, the project's own files, the responses of named external services), and which failures are in scope (network errors, timeouts, restarts, user mistakes) and which are out (for example injected I/O faults).
-- **Quality bar**: the project's class (prototype, internal tool, or handles money or secrets), required tests, performance targets, accessibility, the meaning of "done". The class "handles money or secrets" also adds a second, independent reviewer to every pull request (`roles/lead/ROLE.md`, rule 7).
+- **Quality bar**: the project's class (prototype, internal tool, or handles money or secrets), required tests, performance targets, accessibility, the meaning of "done".
 - **Normal use**: what the change must handle (which commands and workflows, by how many users at a time, on which machine, after which plausible failures) and what is explicitly outside it (for example manual edits of the tool's own state files, killing the tool mid-operation, concurrent invocations, injected I/O faults). Offer the default of the spec template as the recommended option unless the task needs more.
 - **Live environment**: where the real system runs and how a worker reaches it, so that the executor and the reviewer can run the live checks.
 

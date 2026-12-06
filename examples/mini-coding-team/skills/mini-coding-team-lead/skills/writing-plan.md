@@ -52,7 +52,7 @@ If the plan has more steps than one reviewer can review well in one sitting, or 
 - has its own subset of the spec's acceptance criteria, selected and never reworded; every criterion belongs to some slice;
 - starts from the merged result of the previous slice, or from the previous slice's branch only if the owner agreed to stacking before approving the spec. Without that consent, the slices proceed sequentially, each from the merged result of the previous one; do not contact the owner to ask (lead rule 7, step 10).
 
-Every brief for a slice (executor, the reviewer, both reviewers in the money-or-secrets class, and arbiter) names the slice and lists the acceptance criteria that apply to this pull request; a brief that lists none means all criteria of the spec apply. The last pull request of the sequence is verified and reviewed against the complete spec: its briefs list every criterion, or none.
+Every brief for a slice (executor, the reviewer, and arbiter) names the slice and lists the acceptance criteria that apply to this pull request; a brief that lists none means all criteria of the spec apply. The last pull request of the sequence is verified and reviewed against the complete spec: its briefs list every criterion, or none.
 
 ## Before sending
 
