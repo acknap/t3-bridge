@@ -17,6 +17,8 @@ Before you do anything else, read each of these files completely, in this order.
 8. `../mini-coding-team/shared/reporting.md`
 9. `T3.md`
 
+Until you have read them all, take no other action: no other command, no other file read and no answer.
+
 Where `T3.md` and another file differ, `T3.md` wins.
 
 The files name other files by their place in the team's source layout. Read those names as follows:
