@@ -5,5 +5,33 @@
   "description": "A lightweight coding team using native T3 delegation",
   "skills": "skills",
   "activation": "auto",
-  "entrySkill": "mini-coding-team"
+  "entrySkill": "mini-coding-team",
+  "commands": {
+    "mini-coding-team.models": {
+      "run": "bin/models.mjs",
+      "description": "Read the saved team model choices"
+    }
+  },
+  "config": {
+    "executor": {
+      "type": "string",
+      "description": "Implementation provider instance/model",
+      "default": ""
+    },
+    "reviewer": {
+      "type": "string",
+      "description": "Review provider instance/model",
+      "default": ""
+    },
+    "secondReviewer": {
+      "type": "string",
+      "description": "Second review provider instance/model for changes involving money or secrets",
+      "default": ""
+    },
+    "arbiter": {
+      "type": "string",
+      "description": "Arbitration provider instance/model",
+      "default": ""
+    }
+  }
 }
