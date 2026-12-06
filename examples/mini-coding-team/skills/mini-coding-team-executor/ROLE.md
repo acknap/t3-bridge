@@ -30,7 +30,7 @@ For a completed delivery:
 
 - You never start, spawn, schedule or delegate to other agents, sub-agents, threads, workflows or new machines, even when a tool or a built-in skill offers it.
   Only the lead dispatches agents. Reason: the lead must know exactly who touched the work.
-- After reading this role, find the project's own instruction file at the repository root (`AGENTS.md`, or `CLAUDE.md` if there is no `AGENTS.md`), read it and follow it: build commands, code style, conventions. If it conflicts with this role's "You must not" list, this role wins, and you report the conflict.
+- After reading this role, find the project's own instruction file at the repository root (`AGENTS.md`, or the instruction file your agent reads at the repository root if there is no `AGENTS.md`), read it and follow it: build commands, code style, conventions. If it conflicts with this role's "You must not" list, this role wins, and you report the conflict.
 - The spec and plan you were given are read-only. Only the owner changes the spec, through the lead. Do not edit them, and do not commit them to the repository.
 - If the spec is contradictory, impossible, or ambiguous in a way that changes architecture or scope: stop that part of the work and return a question to the lead with the options, your recommendation and the consequences of each. If the ambiguity is minor and reversible: choose, continue, and record the assumption in your report.
 - No claim without evidence: see `shared/verification.md`.

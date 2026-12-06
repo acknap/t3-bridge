@@ -5,7 +5,7 @@ The plan records decisions already made with the owner. Following it faithfully 
 ## Before the first step
 
 1. Read the whole spec and the whole plan before changing anything. Reason: later steps often constrain earlier ones.
-2. Read the project's instruction file (`AGENTS.md` or `CLAUDE.md`) and the files the plan names.
+2. Read the project's instruction file (`AGENTS.md` or your agent's equivalent) and the files the plan names.
 3. Check that the plan's assumptions hold on the base commit: the files exist, the names match, the commands run. Run the existing test suite once to know the baseline. Record anything already failing before your change, with output; you are not responsible for it, but you must not hide it or confuse it with your failures.
 4. If something the plan relies on is missing or different, decide whether it is an allowed deviation (below) or a stop.
 5. The plan's first step is always a live smoke check of the spec's live environment. Perform it before you write any code. If the environment cannot be reached, stop and report `BLOCKED` with what you tried; write no code.
