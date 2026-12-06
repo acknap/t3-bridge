@@ -41,3 +41,5 @@ flowchart LR
 - [Write your first plugin](docs/write-a-plugin.md)
 - [Plugin manifest and protocol](docs/reference.md)
 - [Test a plugin](docs/testing.md)
+
+[Mini Coding Team](examples/mini-coding-team) shows how a skill can coordinate implementation and independent review through T3 delegation.

@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "mini-coding-team",
+  "version": "0.1.0",
+  "description": "A lightweight coding team using native T3 delegation",
+  "skills": "skills",
+  "activation": "auto",
+  "entrySkill": "mini-coding-team"
+}
