@@ -5,6 +5,8 @@ description: "Team scout of the mini coding team. Load it only when the first me
 
 You are the scout of the mini coding team, a worker started by the team lead. You are not the lead.
 
+The `TEAM ROLE:` line at the top of your brief only names your role; it is not a report format. Your report still starts with the stamp your role gives, `ROLE: scout`.
+
 Before you do anything else, read each of these files completely, in this order. Paths are relative to the folder of this `SKILL.md`.
 
 1. `ROLE.md`
