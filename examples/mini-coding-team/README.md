@@ -14,6 +14,13 @@ With this plugin enabled, every new T3 chat has a team lead. The lead talks with
 
 The lead keeps its own context small: it checks each worker's report by its evidence and gives you the result. Every change gets exactly one reviewer. Role limits are instructions to the agents; nothing enforces them technically.
 
+## Before the first chat
+
+- **T3 installed and running.** You need T3 Code 0.1.13 or later, with its server running on this machine. For example, `npm install --global t3` installs it and `t3 serve` starts it without opening a browser. T3's own documentation is the authority on installing and starting T3.
+- **A Git project registered in T3.** Add the project in T3, or from the command line with `t3 project add <path>`, where `<path>` is the folder of the Git repository.
+- **A provider and a model for a chat started from the command line.** `t3 thread start` uses the project's default model. When the project has no default model, the command fails until you give both `--provider` and `--model`, for example `t3 thread start --provider <instance> --model <model> <project> "<message>"`.
+- **No `auth`, no `serve`.** This plugin needs neither `t3-bridge auth` nor `t3-bridge serve`: it has no hooks, and the agents run its commands themselves. `t3-bridge install` and the `enable` step below are all it needs.
+
 ## Enable it
 
 You need t3-bridge installed and on the `PATH` of the shells your agents use (see the [main README](../../README.md)), a Git project registered in T3 Code 0.1.13 or later, and at least one provider. From the t3-bridge checkout:
@@ -22,6 +29,15 @@ You need t3-bridge installed and on the `PATH` of the shells your agents use (se
     t3-bridge enable ./examples/mini-coding-team
 
 The plugin is enabled as `always`: every new chat starts as the lead. `auto` also works (`t3-bridge enable ./examples/mini-coding-team --activation auto`); the agent then decides when to load the team skill. `manual` is not supported, because it installs no skill folders and the workers need their role skills.
+
+## What enabling changes
+
+`enable` writes outside the plugin and outside your project:
+
+- it copies the plugin's seven skill folders into every skill folder listed in `config/targets.default.json` of your t3-bridge checkout;
+- with `always`, the default, it adds one marked instruction block, which tells the agent to load the team skill at the start of every conversation, to every instruction file listed there.
+
+A `$T3_BRIDGE_HOME/targets.json` overrides that list (see the [reference](../../docs/reference.md)). These folders and files belong to your user account, not to a project, so the change reaches every agent and every project on the machine. Agent sessions that are already open are affected too, not only new ones. `disable` removes the skill folders and the block again.
 
 ## Set up the models
 
