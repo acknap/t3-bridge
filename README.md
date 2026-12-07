@@ -20,7 +20,7 @@ Build and install the package from this GitHub repository:
 
 `t3-bridge install` ends by printing where the `t3-bridge` command is installed and a line that checks whether a T3 background service finds it.
 
-Add the same PATH export to the login startup file for the account running T3 if its agents use login shells. For Bash, use `~/.profile` unless `~/.bash_profile` or `~/.bash_login` takes precedence. Check with `bash -lc 'command -v t3-bridge'`. If T3 runs as a background service, this is not enough: see the next section.
+Add the same PATH export to the login startup file for the account running T3 if its agents use login shells. For Bash, use `~/.profile` unless `~/.bash_profile` or `~/.bash_login` takes precedence. Check with `bash -lc 'command -v t3-bridge'`. If T3 runs as a background service, see the next section.
 
 ## If T3 runs as a background service
 
