@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -85,6 +85,46 @@ async function eventually(predicate, description) {
   } while (Date.now() < deadline);
   assert.fail(description);
 }
+
+test("install prints the installed command and a line that checks the T3 service finds it", async t => {
+  const { root, env } = setup(t);
+  const bin = join(root, "bin dir's");
+  const fake = join(root, "fake");
+  mkdirSync(bin);
+  mkdirSync(fake);
+  chmodSync(cli, 0o755); // npm marks the bin executable when it installs the package
+  symlinkSync(cli, join(bin, "t3-bridge"));
+  const nodeDir = dirname(process.execPath);
+  const result = spawnSync(join(bin, "t3-bridge"), ["install"], {
+    encoding: "utf8", env: { ...env, PATH: bin + ":" + nodeDir + ":/usr/bin:/bin" }, timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.stdout.trim().split("\n");
+  assert.equal(lines[1], "The t3-bridge command is " + join(bin, "t3-bridge"));
+  assert.equal(lines[2], "If T3 runs as a background service, check that its agents find this command:");
+  const check = lines[3].trim();
+  assert.match(check, /t3code\.service/);
+
+  // The check reads the PATH of the service's main process; a stand-in systemctl names a process to inspect.
+  writeFileSync(join(fake, "systemctl"), '#!/bin/sh\necho "$SERVICE_PID"\n', { mode: 0o755 });
+  const probe = async path => {
+    const child = spawn("/bin/sleep", ["30"], { env: { PATH: path } });
+    t.after(() => child.kill());
+    await once(child, "spawn");
+    const run = spawnSync("/bin/sh", ["-c", check], {
+      encoding: "utf8", env: { PATH: fake + ":/usr/bin:/bin", SERVICE_PID: String(child.pid) },
+    });
+    child.kill();
+    return run.stdout.trim();
+  };
+  assert.equal(await probe("/usr/bin:" + bin + ":/bin"), "t3-bridge: found on the PATH of t3code.service");
+  assert.equal(await probe("/usr/bin:/bin"), "t3-bridge: not found on the PATH of t3code.service");
+
+  const bare = spawnSync(process.execPath, [cli, "install"], { encoding: "utf8", env: { ...env, PATH: "/usr/bin:/bin" } });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.match(bare.stdout, /The t3-bridge command is not on PATH\./);
+  assert.doesNotMatch(bare.stdout, /t3code\.service/);
+});
 
 test("install is inert and ten plugins can be enabled simultaneously", t => {
   const { root, home, call } = setup(t);

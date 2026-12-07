@@ -8,17 +8,34 @@ Unofficial. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
 Build and install the package from this GitHub repository:
 
-    git clone https://github.com/pogorelov17/t3-bridge.git
-    cd t3-bridge
+    git clone https://github.com/pogorelov17/t3-bridge.git ~/t3-bridge
+    cd ~/t3-bridge
     npm ci --include=dev
     npm pack
     npm install --global --prefix "$HOME/.local" ./t3-bridge-0.1.0.tgz
     export PATH="$HOME/.local/bin:$PATH"
     t3-bridge install
 
-Add the same PATH export to the login startup file for the account running T3 if its agents use login shells. For Bash, use `~/.profile` unless `~/.bash_profile` or `~/.bash_login` takes precedence. Check with `bash -lc 'command -v t3-bridge'`.
+**Keep the clone where it is.** A plugin is enabled by its path inside this clone, so do not delete or move the clone while a plugin from it is enabled. The recommended place is `~/t3-bridge`, as above.
 
-From the same checkout, enable the journal example:
+`t3-bridge install` ends by printing where the `t3-bridge` command is installed and a line that checks whether a T3 background service finds it.
+
+Add the same PATH export to the login startup file for the account running T3 if its agents use login shells. For Bash, use `~/.profile` unless `~/.bash_profile` or `~/.bash_login` takes precedence. Check with `bash -lc 'command -v t3-bridge'`. If T3 runs as a background service, this is not enough: see the next section.
+
+## If T3 runs as a background service
+
+Agents started by a T3 background service (for example one set up with `t3 service install` or `t3 up`) get the service's `PATH`, not the `PATH` of your login shell, so a line in `~/.profile` is not enough. On Linux the service is the systemd user unit `t3code.service`. Add the directory of the `t3-bridge` command (`$HOME/.local/bin` with the commands above) to the service's `PATH` with a drop-in file, then reload systemd and restart the service:
+
+    mkdir -p ~/.config/systemd/user/t3code.service.d
+    printf '[Service]\nEnvironment="PATH=%s:%s"\n' "$HOME/.local/bin" "$(systemctl --user show-environment | sed -n 's/^PATH=//p')" > ~/.config/systemd/user/t3code.service.d/t3-bridge-path.conf
+    systemctl --user daemon-reload
+    systemctl --user restart t3code.service
+
+Restarting the service stops every agent turn that is running, so restart it when no chat is working. Then run the check line that `t3-bridge install` printed; it prints `t3-bridge: found on the PATH of t3code.service`. Chats started after the restart find `t3-bridge`.
+
+## Enable a plugin
+
+From the same clone, enable the journal example:
 
     t3-bridge plugin check ./examples/journal
     t3-bridge enable ./examples/journal
