@@ -273,6 +273,27 @@ test("checker runs scaffold and example and diagnoses broken declarations and re
   checkFailure(fixture(root, "badcron", { hooks: { schedule: [{ cron: "not cron", run: "handler" }] } }, echo), /schedule\.0\.cron/);
 });
 
+test("mini-coding-team example checks and saves models", t => {
+  const { state, call } = setup(t);
+  const team = resolve("examples/mini-coding-team");
+  const roles = ["executor", "reviewer", "scout", "researcher", "arbiter"];
+  const saved = join(state, "data", "mini-coding-team", "models.json");
+  call(["plugin", "check", team]);
+  call(["install"]);
+  call(["enable", team, "--activation", "auto"]);
+  const models = () => JSON.parse(call(["call", "mini-coding-team.models"]).stdout);
+  assert.deepEqual(models(), { models: {}, missing: roles });
+  const scout = { providerInstanceId: "p", model: "m", options: { effort: "low" } };
+  const expected = { models: { scout }, missing: roles.filter(role => role !== "scout") };
+  assert.deepEqual(JSON.parse(call(["call", "mini-coding-team.set-models", JSON.stringify({ scout })]).stdout), expected);
+  assert.deepEqual(models(), expected);
+  const before = readFileSync(saved);
+  assert.match(call(["call", "mini-coding-team.set-models", '{"boss":{}}'], { code: 1 }).stderr, /boss/);
+  assert.match(call(["call", "mini-coding-team.set-models", '{"scout":{"model":"m"}}'], { code: 1 }).stderr, /scout/);
+  assert.deepEqual(readFileSync(saved), before);
+  assert.deepEqual(models(), expected);
+});
+
 test("command, lifecycle, custom event and hook failures have isolated JSON contracts", t => {
   const { root, state, call } = setup(t);
   const hooks = { "plugin.enabled": "handler", "plugin.disabled": "handler", "deploy.done": "handler" };

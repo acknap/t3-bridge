@@ -1,0 +1,13 @@
+{
+  "apiVersion": 1,
+  "id": "mini-coding-team",
+  "version": "0.1.0",
+  "description": "A lead in every chat that runs a small coding team of native T3 subagents: executor, reviewer, scout, researcher and arbiter",
+  "skills": "skills",
+  "activation": "always",
+  "entrySkill": "mini-coding-team",
+  "commands": {
+    "mini-coding-team.models": { "run": "bin/models.mjs", "description": "Show the saved team models and the roles without one" },
+    "mini-coding-team.set-models": { "run": "bin/models.mjs", "description": "Save team models, given as {\"<role>\": {\"providerInstanceId\", \"model\", \"options\"}}" }
+  }
+}

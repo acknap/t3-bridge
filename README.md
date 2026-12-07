@@ -1,6 +1,6 @@
 # t3-bridge
 
-Extend T3 Code with plugins that add Agent Skills, shell commands and reactive hooks. The included [journal plugin](examples/journal) records recent T3 turns and lets an agent summarize them on request.
+Extend T3 Code with plugins that add Agent Skills, shell commands and reactive hooks. The included [journal plugin](examples/journal) records recent T3 turns and lets an agent summarize them on request. The [mini-coding-team plugin](examples/mini-coding-team) gives every new chat a lead that runs a small coding team of native T3 subagents.
 
 Unofficial. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
