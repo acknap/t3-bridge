@@ -24,13 +24,19 @@ Add the same PATH export to the login startup file for the account running T3 if
 
 ## If T3 runs as a background service
 
-Agents started by a T3 background service (for example one set up with `t3 service install` or `t3 up`) get the service's `PATH` plus the `PATH` of your login shell as it was when the service started. A directory created after the service started reaches agents only after a restart of the service if your login shell's `PATH` already has it, and otherwise only after the drop-in below and a restart. If the check line that `t3-bridge install` printed says `not found`, add the drop-in. On Linux the service is the systemd user unit `t3code.service`. Add the directory of the `t3-bridge` command (`$HOME/.local/bin` with the commands above) to the service's `PATH` with a drop-in file, then reload systemd and restart the service. The commands start from the `PATH` the service is configured with (or, if the service sets none, the `PATH` of the systemd user manager), keep all of its directories and put `$HOME/.local/bin` first, once; running them again changes nothing. Run these commands in a terminal outside T3, not from a T3 chat:
+Agents started by a T3 background service (for example one set up with `t3 service install` or `t3 up`) get the service's `PATH` plus the `PATH` of your login shell as it was when the service started. A directory created after the service started reaches agents only after a restart of the service if your login shell's `PATH` already has it, and otherwise only after the drop-in below and a restart. If the check line that `t3-bridge install` printed says `not found`, add the drop-in. On Linux the service is the systemd user unit `t3code.service`. Add the directory of the `t3-bridge` command (`$HOME/.local/bin` with the commands above) to the service's `PATH` with a drop-in file, then reload systemd and restart the service. The commands start from the `PATH` of the running service (if it is stopped, the `PATH` it is configured with, or else the `PATH` of the systemd user manager), keep all of its directories in their order, spaces included, and put `$HOME/.local/bin` first, once; running them again changes nothing. The drop-in's file name, `zzzz-t3-bridge-path.conf`, is chosen so that it is applied last, after any other drop-in that sets `PATH`. Run these commands in a terminal outside T3, not from a T3 chat:
 
     mkdir -p ~/.config/systemd/user/t3code.service.d
-    service_path="$(systemctl --user show --property Environment --value t3code.service | tr ' ' '\n' | sed -n 's/^PATH=//p' | tail -n 1)"
-    [ -n "$service_path" ] || service_path="$(systemctl --user show-environment | sed -n 's/^PATH=//p')"
+    pid="$(systemctl --user show --property MainPID --value t3code.service)"
+    if [ "${pid:-0}" != 0 ]; then
+      service_path="$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PATH=//p')"
+    else
+      service_path="$(p=; eval "set -- $(systemctl --user show --property Environment --value t3code.service)"; for a in "$@"; do case "$a" in PATH=*) p="${a#PATH=}" ;; esac; done; printf '%s' "$p")"
+      [ -n "$service_path" ] || service_path="$(systemctl --user show-environment | sed -n 's/^PATH=//p')"
+    fi
     new_path="$(printf '%s' "$service_path" | awk -v dir="$HOME/.local/bin" 'BEGIN { RS = ":"; out = dir } $0 != dir { out = out ":" $0 } END { print out }')"
-    printf '[Service]\nEnvironment="PATH=%s"\n' "$new_path" > ~/.config/systemd/user/t3code.service.d/t3-bridge-path.conf
+    quoted_path="$(printf '%s' "$new_path" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g')"
+    printf '[Service]\nEnvironment="PATH=%s"\n' "$quoted_path" > ~/.config/systemd/user/t3code.service.d/zzzz-t3-bridge-path.conf
     systemctl --user daemon-reload
     systemctl --user restart t3code.service
 
