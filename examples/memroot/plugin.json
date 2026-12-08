@@ -1,0 +1,27 @@
+{
+  "apiVersion": 1,
+  "id": "memroot",
+  "version": "0.1.0",
+  "description": "Search and save engineering memories in memroot.dev from every T3 chat",
+  "skills": "skills",
+  "activation": "always",
+  "entrySkill": "memroot",
+  "commands": {
+    "memroot.login": { "run": "bin/memroot.mjs", "description": "Connect this machine to your memroot account; run it in a terminal (see the plugin README)" },
+    "memroot.logout": { "run": "bin/memroot.mjs", "description": "Remove the local memroot tokens" },
+    "memroot.status": { "run": "bin/memroot.mjs", "description": "Show the memroot connection, the account and the project commands resolve to" },
+    "memroot.projects": { "run": "bin/memroot.mjs", "description": "List memroot projects" },
+    "memroot.project-create": { "run": "bin/memroot.mjs", "description": "Create a memroot project" },
+    "memroot.project-use": { "run": "bin/memroot.mjs", "description": "Bind a project to the current repository, given as {\"project\": \"<project id>\"}; add \"global\": true for the default of every folder; {} shows the binding, {\"project\": null} removes it" },
+    "memroot.search": { "run": "bin/memroot.mjs", "description": "Search memories relevant to a task" },
+    "memroot.save": { "run": "bin/memroot.mjs", "description": "Save a memory: a durable decision, fix or failed approach" },
+    "memroot.schema": { "run": "bin/memroot.mjs", "description": "Show the format memroot.save expects" },
+    "memroot.archive": { "run": "bin/memroot.mjs", "description": "Archive a memory" },
+    "memroot.restore": { "run": "bin/memroot.mjs", "description": "Restore an archived memory" },
+    "memroot.feedback": { "run": "bin/memroot.mjs", "description": "Rate whether a memory helped" }
+  },
+  "config": {
+    "baseUrl": { "type": "string", "description": "Address of the memroot service", "default": "https://api.memroot.dev" },
+    "callbackPort": { "type": "number", "description": "Port of the login listener on 127.0.0.1; 0 picks a free port", "default": 47613 }
+  }
+}
