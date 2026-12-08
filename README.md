@@ -39,7 +39,15 @@ Agents started by a T3 background service (for example one set up with `t3 servi
       service_path="$(p=; eval "set -- $(systemctl --user show --property Environment --value t3code.service)"; for a in "$@"; do case "$a" in PATH=*) p="${a#PATH=}" ;; esac; done; printf '%s' "$p")"
       [ -n "$service_path" ] || service_path="$(systemctl --user show-environment | sed -n 's/^PATH=//p')"
     fi
-    new_path="$(printf '%s' "$service_path" | awk -v dir="$HOME/.local/bin" 'BEGIN { RS = ":"; out = dir } $0 != dir { out = out ":" $0 } END { print out }')"
+    new_path="$HOME/.local/bin"
+    if [ -n "$service_path" ]; then
+      rest="$service_path:"
+      while [ -n "$rest" ]; do
+        entry="${rest%%:*}"
+        rest="${rest#*:}"
+        if [ "$entry" != "$HOME/.local/bin" ]; then new_path="$new_path:$entry"; fi
+      done
+    fi
     printf 'PATH="%s"\n' "$(printf '%s' "$new_path" | sed 's/[\\"$`]/\\&/g')" > "$dropin_dir/t3-bridge-path.env"
     printf '[Service]\nEnvironmentFile=%s\n' "$(printf '%s' "$dropin_dir/t3-bridge-path.env" | sed 's/%/%%/g')" > "$dropin_dir/zzzz-t3-bridge-path.conf"
     if [ -e "$dropin_dir/t3-bridge-path.conf" ]; then rm -- "$dropin_dir/t3-bridge-path.conf"; fi
