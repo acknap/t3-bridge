@@ -44,6 +44,8 @@ It prints where the `t3-bridge` command is and a check line for step 5.
     t3-bridge plugin check ./examples/mini-coding-team
     t3-bridge enable ./examples/mini-coding-team
 
+If T3 runs as a background service, chats can use the plugin only after step 5 is done: enabling reaches every chat at once, but its agents find `t3-bridge` only after that step.
+
 Each plugin's README says what else it needs: the [mini-coding-team](examples/mini-coding-team/README.md#before-the-first-chat) needs no `auth` or `serve`, but has its own list of what the machine and the project need; the journal needs [`auth` and `serve`](docs/usage.md#t3-events-auth-and-serve).
 
 **5. If T3 runs as a background service** (`t3 service install` or `t3 up`), do this step yourself in a terminal outside T3, not from a T3 chat; an agent that installs t3-bridge from a chat hands this step to you. Run the check line that step 3 printed. It says whether agents of the service find `t3-bridge` and, if not, what to do. After a first install it usually says `restart needed`: T3 reads your login shell's `PATH` only when the service starts, and `~/.local/bin` is new. Restarting stops running chats, so do it when no chat is working. [T3 as a background service](docs/background-service.md) has the details for Linux (systemd) and macOS (launchd).
