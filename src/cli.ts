@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { authorize, endpoint } from "./auth.js";
 import { lifecycle, diagnostic, dispatch } from "./hooks.js";
 import { activation, builtinMoments, eventName } from "./manifest.js";
@@ -33,6 +33,33 @@ function payload(raw?: string): unknown {
   if (raw === undefined) return {};
   try { return JSON.parse(raw); }
   catch { throw new Error("Invalid JSON argument"); }
+}
+
+const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+
+function realpath(file: string) {
+  try { return realpathSync(file); }
+  catch { return undefined; }
+}
+
+/** The installed `t3-bridge` command that runs this script: the path it was started by, or the first match on PATH. */
+function installedCommand() {
+  const script = process.argv[1];
+  if (script && basename(script) === "t3-bridge") return resolve(script);
+  const self = script && realpath(script);
+  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(directory)) continue;
+    const candidate = join(directory, "t3-bridge");
+    if (existsSync(candidate) && realpath(candidate) === self) return candidate;
+  }
+  return undefined;
+}
+
+/** A shell line that reports whether the PATH of the running T3 background service contains the command's directory. */
+function serviceCheck(directory: string) {
+  return "tr '\\0' '\\n' < /proc/\"$(systemctl --user show --property MainPID --value t3code.service)\"/environ" +
+    " | sed -n 's/^PATH=//p' | tr ':' '\\n' | grep -qxF " + shellQuote(directory) +
+    " && echo 't3-bridge: found on the PATH of t3code.service' || echo 't3-bridge: not found on the PATH of t3code.service'";
 }
 
 function t3Url(value?: string) {
@@ -115,6 +142,15 @@ async function main([command, ...args]: string[]) {
       expect(args, 0);
       install();
       console.log("Installed in " + home);
+      {
+        const command = installedCommand();
+        if (!command) console.log("The t3-bridge command is not on PATH. Install the package as the README says.");
+        else {
+          console.log("The t3-bridge command is " + command);
+          console.log("If T3 runs as a background service, check that its agents find this command:");
+          console.log("  " + serviceCheck(dirname(command)));
+        }
+      }
       break;
     case "uninstall":
       expect(args, 0);

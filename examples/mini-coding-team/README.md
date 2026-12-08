@@ -18,12 +18,14 @@ The lead keeps its own context small: it checks each worker's report by its evid
 
 - **T3 installed and running.** You need T3 Code 0.1.13 or later, with its server running on this machine. For example, `npm install --global t3` installs it and `t3 serve` starts it without opening a browser. T3's own documentation is the authority on installing and starting T3.
 - **A Git project registered in T3.** Add the project in T3, or from the command line with `t3 project add <path>`, where `<path>` is the folder of the Git repository.
+- **At least one commit in the project.** Without a commit, workers do not get their own worktrees. In a new repository, make a first commit before the first chat, for example `git commit --allow-empty -m "Initial commit"`.
+- **For pull requests, the host's CLI signed in.** A change arrives as a draft pull request only when the project has a remote and the command-line tool of that remote's host is installed and signed in on this machine, for example GitHub CLI (`gh auth login`) for a repository on GitHub, or the CLI of your other host. Without it, the lead tells you why no pull request was opened and asks you how to fix it (see "How a chat behaves").
 - **A provider and a model for a chat started from the command line.** `t3 thread start` uses the project's default model. When the project has no default model, the command fails until you give both `--provider` and `--model`, for example `t3 thread start --provider <instance> --model <model> <project> "<message>"`.
 - **No `auth`, no `serve`.** This plugin needs neither `t3-bridge auth` nor `t3-bridge serve`: it has no hooks, and the agents run its commands themselves. `t3-bridge install` and the `enable` step below are all it needs.
 
 ## Enable it
 
-You need t3-bridge installed and on the `PATH` of the shells your agents use (see the [main README](../../README.md)), a Git project registered in T3 Code 0.1.13 or later, and at least one provider. From the t3-bridge checkout:
+You need t3-bridge installed and on the `PATH` of the shells your agents use (see the [main README](../../README.md)), a Git project registered in T3 Code 0.1.13 or later, and at least one provider. From the t3-bridge clone (keep it where it is: the plugin is enabled by its path inside the clone):
 
     t3-bridge plugin check ./examples/mini-coding-team
     t3-bridge enable ./examples/mini-coding-team
@@ -34,10 +36,10 @@ The plugin is enabled as `always`: every new chat starts as the lead. `auto` als
 
 `enable` writes outside the plugin and outside your project:
 
-- it copies the plugin's seven skill folders into every skill folder listed in `config/targets.default.json` of your t3-bridge checkout;
+- it copies the plugin's seven skill folders into every skill folder listed in `config/targets.default.json`;
 - with `always`, the default, it adds one marked instruction block, which tells the agent to load the team skill at the start of every conversation, to every instruction file listed there.
 
-A `$T3_BRIDGE_HOME/targets.json` overrides that list (see the [reference](../../docs/reference.md)). These folders and files belong to your user account, not to a project, so the change reaches every agent and every project on the machine. Agent sessions that are already open are affected too, not only new ones. `disable` removes the skill folders and the block again.
+`config/targets.default.json` is read from the installed t3-bridge package, not from your clone: editing it in the clone takes effect only after you reinstall the package (`npm pack` and `npm install` again, as in the [main README](../../README.md)). A `$T3_BRIDGE_HOME/targets.json` overrides that list (see the [reference](../../docs/reference.md)). These folders and files belong to your user account, not to a project, so the change reaches every agent and every project on the machine. Agent sessions that are already open are affected too, not only new ones. `disable` removes the skill folders and the block again.
 
 ## Set up the models
 
@@ -45,7 +47,7 @@ Each worker role uses a model you choose once per machine. In your first chat th
 
 - executor: a strong coding model, at high effort;
 - reviewer: the strongest reasoning model, at high effort;
-- scout: a fast, inexpensive model;
+- scout: a fast, inexpensive model, at an effort above its lowest;
 - researcher: a strong model, at high effort;
 - arbiter: the strongest reasoning model, at the highest effort.
 
@@ -59,9 +61,10 @@ After you confirm, the lead saves the choice in `$T3_BRIDGE_HOME/data/mini-codin
 
 - The lead is the default for every request, whatever its subject. It handles discussion, planning and questions that need neither the repository nor outside sources itself.
 - Everything else goes to a worker. A question about the code goes to a scout: the lead does not read project files itself by default. A question that needs outside sources goes to a researcher. A request to review an existing commit or pull request goes to a reviewer.
-- A change starts with the lead's restatement and questions, then a spec you approve. An executor implements it on a task branch, and one reviewer reviews the exact commit. A finding that still stands after two repair rounds comes back to you with options.
+- A change starts with the lead's restatement and questions, then a spec you approve. An executor implements it on a task branch, and one reviewer reviews the exact commit. The lead itself never changes project files, commits or runs project commands: every change, however small, and every repair after a review, is made by an executor. A finding that still stands after two repair rounds comes back to you with options.
 - Each time the lead starts a worker, it tells you the role, the model and the effort in one line.
-- A change is delivered as a draft pull request when the project has a remote on which one can be opened, and otherwise as a task branch and commit with its full SHA. Only you merge.
+- A change is delivered as a draft pull request that the executor opens on the host of the project's remote; its description holds the spec and the plan. The executor always tries to open the pull request first; when it opens, nobody asks you anything. After the reviewer approves, the lead gives you the link to the pull request, ready for merge. Only you merge.
+- When the pull request cannot be opened (no remote, a remote that is not on a pull-request host, no CLI for the host, or the CLI not signed in), the lead tells you the reason and asks you how to fix it, with the options that fit the reason: connect the host's command-line tool and sign in (for example `gh auth login` for GitHub, or your host's tool); put the project on a hosted repository (create one or point the remote at an existing one, and push); or keep the task branch and its full commit SHA. Nothing is connected, created or pushed before your answer. An executor then carries out your choice, shows you any sign-in step only you can do, and opens the pull request; the lead gives you its link.
 
 ## Change the models
 
