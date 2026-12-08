@@ -14,7 +14,7 @@ t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets the
 - Linux or macOS. Windows is not supported.
 - Node.js 24 or later with npm, and Git.
 - The `flock` command: part of util-linux on Linux (most distributions include it); on macOS, `brew install flock`.
-- T3 Code 0.1.13 or later, with its `t3` command.
+- T3 Code 0.1.13 or later.
 
 ## Install
 
@@ -31,7 +31,7 @@ t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets the
     export PATH="$HOME/.local/bin:$PATH"
     echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
 
-Use `~/.zprofile` instead of `~/.profile` with zsh, the macOS default, and `~/.bash_profile` with Bash if that file exists.
+Use `~/.zprofile` instead of `~/.profile` with zsh, the macOS default, and `~/.bash_profile` with Bash if that file exists. On Debian and Ubuntu, the stock `~/.profile` already adds `~/.local/bin` when that folder exists, so the `echo` line is not needed there.
 
 **3. Set up the bridge:**
 
@@ -44,11 +44,11 @@ It prints where the `t3-bridge` command is and a check line for step 5.
     t3-bridge plugin check ./examples/mini-coding-team
     t3-bridge enable ./examples/mini-coding-team
 
-Each plugin's README says what else it needs. The mini-coding-team needs nothing more; the journal also needs [`auth` and `serve`](docs/usage.md#t3-events-auth-and-serve).
+Each plugin's README says what else it needs: the [mini-coding-team](examples/mini-coding-team/README.md#before-the-first-chat) needs no `auth` or `serve`, but has its own list of what the machine and the project need; the journal needs [`auth` and `serve`](docs/usage.md#t3-events-auth-and-serve).
 
-**5. If T3 runs as a background service** (`t3 service install` or `t3 up`), do this step yourself in a terminal outside T3, not from a T3 chat. Run the check line that step 3 printed. It says whether agents of the service find `t3-bridge` and, if they may not, what to do; [T3 as a background service](docs/background-service.md) has the steps for Linux (systemd) and macOS (launchd). Restarting the service stops running chats, so do it when no chat is working.
+**5. If T3 runs as a background service** (`t3 service install` or `t3 up`), do this step yourself in a terminal outside T3, not from a T3 chat; an agent that installs t3-bridge from a chat hands this step to you. Run the check line that step 3 printed. It says whether agents of the service find `t3-bridge` and, if not, what to do. After a first install it usually says `restart needed`: T3 reads your login shell's `PATH` only when the service starts, and `~/.local/bin` is new. Restarting stops running chats, so do it when no chat is working. [T3 as a background service](docs/background-service.md) has the details for Linux (systemd) and macOS (launchd).
 
-New chats can now use the plugin.
+Then start a new chat and ask it to run `t3-bridge list`: it prints the enabled plugins.
 
 ## Learn more
 

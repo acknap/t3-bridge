@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -106,7 +106,20 @@ function serviceFixture(t) {
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  return { home, fake, bin, run };
+  // Sets when the command and a login startup file last changed, in seconds relative to now.
+  const changed = (command, profile) => {
+    const now = Date.now() / 1000;
+    utimesSync(join(bin, "t3-bridge"), now + command, now + command);
+    writeFileSync(join(home, ".profile"), "");
+    utimesSync(join(home, ".profile"), now + profile, now + profile);
+  };
+  // Without a start time from ps, the check cannot compare it with those changes.
+  const unknownStart = action => {
+    writeFileSync(join(fake, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    try { return action(); }
+    finally { rmSync(join(fake, "ps")); }
+  };
+  return { home, fake, bin, run, changed, unknownStart };
 }
 
 /** Starts a process with the given PATH, standing in for the service's main process. */
@@ -142,7 +155,7 @@ test("install prints the installed command and a line that checks the T3 service
 
 test("the Linux service check reads the PATH of t3code.service and of the login shell", async t => {
   const { serviceCheck } = await import("../dist/service.js");
-  const { fake, bin, run } = serviceFixture(t);
+  const { fake, bin, run, changed, unknownStart } = serviceFixture(t);
   const check = serviceCheck(bin, "linux");
   assert.doesNotMatch(check, /launchctl|PlistBuddy/);
   // A stand-in systemctl names the service's main process, or 0 when the service is not running.
@@ -154,9 +167,20 @@ test("the Linux service check reads the PATH of t3code.service and of the login 
   assert.equal(run(check, { env: { SERVICE_PID: withBin } }), "t3-bridge: found on the PATH of t3code.service");
   assert.equal(run(check, { env: { SERVICE_PID: withBin }, loginPath: login }), "t3-bridge: found on the PATH of t3code.service");
 
-  const viaLogin = run(check, { env: { SERVICE_PID: without }, loginPath: login });
-  assert.match(viaLogin, /^t3-bridge: not on the PATH of t3code\.service, but your login shell finds it\. T3 adds the PATH of your login shell for its agents when the service starts/);
-  assert.match(viaLogin, /restart the service from a terminal outside T3 when no chat is working: systemctl --user restart t3code\.service$/);
+  // Agents get the login shell's PATH as it was when the service started.
+  const viaLogin = () => run(check, { env: { SERVICE_PID: without }, loginPath: login });
+  changed(-3600, -3600);
+  assert.equal(viaLogin(), "t3-bridge: found through your login shell. T3 adds the PATH of your login shell for the agents of t3code.service " +
+    "when the service starts, and the service started after t3-bridge and your login startup files last changed.");
+  for (const [command, profile] of [[3600, -3600], [-3600, 3600]]) {
+    changed(command, profile);
+    assert.equal(viaLogin(), "t3-bridge: restart needed. Your login shell finds t3-bridge, but t3code.service started before t3-bridge " +
+      "or your login startup files last changed, and T3 reads the PATH of your login shell only when the service starts. " +
+      "Restart the service from a terminal outside T3 when no chat is working: systemctl --user restart t3code.service");
+  }
+  const unsure = unknownStart(viaLogin);
+  assert.match(unsure, /^t3-bridge: not on the PATH of t3code\.service, but your login shell finds it\. T3 adds the PATH of your login shell for its agents when the service starts/);
+  assert.match(unsure, /restart the service from a terminal outside T3 when no chat is working: systemctl --user restart t3code\.service$/);
 
   const neither = run(check, { env: { SERVICE_PID: without } });
   assert.equal(neither, "t3-bridge: not found on the PATH of t3code.service or of your login shell. Add " + bin +
@@ -170,22 +194,31 @@ test("the Linux service check reads the PATH of t3code.service and of the login 
 
 test("the macOS service check reads the PATH of the T3 launch agent and of the login shell", async t => {
   const { serviceCheck } = await import("../dist/service.js");
-  const { fake, bin, run } = serviceFixture(t);
+  const { fake, bin, run, changed, unknownStart } = serviceFixture(t);
   const check = serviceCheck(bin, "darwin");
   assert.doesNotMatch(check, /systemctl|\/proc/);
-  // Stand-ins for launchctl (the agent is loaded when AGENT_LOADED is set) and PlistBuddy (the agent's PATH is AGENT_PATH).
-  writeFileSync(join(fake, "launchctl"), '#!/bin/sh\n[ "$*" = "print gui/$(id -u)/com.t3tools.t3code.service" ] && [ -n "$AGENT_LOADED" ]\n', { mode: 0o755 });
+  // Stand-ins for launchctl (the agent is loaded when AGENT_LOADED is set, and runs as AGENT_PID) and PlistBuddy (the agent's PATH is AGENT_PATH).
+  writeFileSync(join(fake, "launchctl"), '#!/bin/sh\n[ "$*" = "print gui/$(id -u)/com.t3tools.t3code.service" ] && [ -n "$AGENT_LOADED" ] || exit 113\n' +
+    'printf "gui/%s/com.t3tools.t3code.service = {\\n\\tactive count = 1\\n\\tstate = running\\n\\tpid = %s\\n}\\n" "$(id -u)" "$AGENT_PID"\n', { mode: 0o755 });
   writeFileSync(join(fake, "PlistBuddy"), '#!/bin/sh\n[ "$1" = -c ] && [ "$2" = "Print :EnvironmentVariables:PATH" ] &&' +
     ' [ "$3" = "$HOME/Library/LaunchAgents/com.t3tools.t3code.service.plist" ] && printf "%s\\n" "$AGENT_PATH"\n', { mode: 0o755 });
   const agent = "the T3 launch agent com.t3tools.t3code.service";
   const login = bin + ":/usr/bin:/bin";
-  const loaded = { AGENT_LOADED: "1", AGENT_PATH: "/usr/bin:/bin" };
+  const loaded = { AGENT_LOADED: "1", AGENT_PATH: "/usr/bin:/bin", AGENT_PID: await serviceProcess(t, "/usr/bin:/bin") };
 
   assert.equal(run(check, { env: { ...loaded, AGENT_PATH: "/opt/homebrew/bin:" + bin + ":/usr/bin" } }), "t3-bridge: found on the PATH of " + agent);
 
-  const viaLogin = run(check, { env: loaded, loginPath: login });
-  assert.match(viaLogin, new RegExp("^t3-bridge: not on the PATH of " + agent + ", but your login shell finds it\\. T3 adds the PATH of your login shell for its agents when the service starts"));
-  assert.match(viaLogin, /restart the service from a terminal outside T3 when no chat is working: t3 service restart$/);
+  const viaLogin = () => run(check, { env: loaded, loginPath: login });
+  changed(-3600, -3600);
+  assert.equal(viaLogin(), "t3-bridge: found through your login shell. T3 adds the PATH of your login shell for the agents of " + agent +
+    " when the service starts, and the service started after t3-bridge and your login startup files last changed.");
+  changed(-3600, 3600);
+  assert.equal(viaLogin(), "t3-bridge: restart needed. Your login shell finds t3-bridge, but " + agent + " started before t3-bridge " +
+    "or your login startup files last changed, and T3 reads the PATH of your login shell only when the service starts. " +
+    "Restart the service from a terminal outside T3 when no chat is working: t3 service restart");
+  const unsure = unknownStart(viaLogin);
+  assert.match(unsure, new RegExp("^t3-bridge: not on the PATH of " + agent + ", but your login shell finds it\\. T3 adds the PATH of your login shell for its agents when the service starts"));
+  assert.match(unsure, /restart the service from a terminal outside T3 when no chat is working: t3 service restart$/);
 
   assert.equal(run(check, { env: loaded }), "t3-bridge: not found on the PATH of " + agent + " or of your login shell. Add " + bin +
     " to the PATH in your login startup file, then restart the service: see docs/background-service.md");
