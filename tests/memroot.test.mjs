@@ -312,9 +312,12 @@ test("memroot: an expired token is refreshed once and the call succeeds", { skip
   const ctx = await loggedIn(t, { expiresIn: 1 });
   await new Promise(done => setTimeout(done, 1500));
   const first = tokensOf(ctx).access_token;
+  // The login's own project calls already renew such a short-lived token; count from here.
+  const before = ctx.fake.state.grants.length;
   const result = await ctx.call("memroot.status");
   assert.equal(result.ok, true, result.message);
-  assert.deepEqual(ctx.fake.state.grants, ["authorization_code", "refresh_token"]);
+  assert.equal(ctx.fake.state.grants[0], "authorization_code");
+  assert.deepEqual(ctx.fake.state.grants.slice(before), ["refresh_token"]);
   assert.notEqual(tokensOf(ctx).access_token, first);
   assert.ok(!result.raw.includes(tokensOf(ctx).access_token));
 });
