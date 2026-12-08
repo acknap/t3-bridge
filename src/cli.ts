@@ -10,7 +10,7 @@ import { execute } from "./protocol.js";
 import { checkPlugin, newPlugin } from "./scaffold.js";
 import { serve } from "./serve.js";
 import { serviceCheck } from "./service.js";
-import { disable, enable, enabled, home, install, status, uninstall } from "./state.js";
+import { disable, discard, enable, enabled, home, install, status, uninstall } from "./state.js";
 
 const help = [
   "Usage: t3-bridge <command>",
@@ -163,7 +163,11 @@ async function main([command, ...args]: string[]) {
       expect(args, 1);
       const invocation = enabled(diagnostic).find(item => item.id === args[0]);
       const dir = disable(args[0], console.error);
-      if (invocation && dir) await lifecycle(invocation, "plugin.disabled");
+      try {
+        if (invocation && dir) await lifecycle(invocation, "plugin.disabled");
+      } finally {
+        discard(args[0]);
+      }
       console.log("Disabled " + args[0]);
       break;
     }

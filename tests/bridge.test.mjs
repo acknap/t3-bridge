@@ -27,7 +27,9 @@ function setup(t) {
   delete env.T3_BRIDGE_TIMEOUT_MS;
   delete env.T3_BRIDGE_MCP_TOKEN;
   const call = (args, options = {}) => {
-    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: { ...env, ...options.env }, timeout: 15_000 });
+    const result = spawnSync(process.execPath, [cli, ...args], {
+      encoding: "utf8", env: { ...env, ...options.env }, cwd: options.cwd, input: options.input, timeout: 15_000,
+    });
     if (result.error) throw result.error;
     assert.equal(result.status, options.code ?? 0, result.stderr);
     return result;
@@ -413,6 +415,91 @@ test("disable preserves edited and added skill files and keeps adjacent instruct
   assert.equal(readFileSync(file, "utf8"), "User instruction\nAnother instruction\n");
 });
 
+/** SHA-256 of each file, or null when it does not exist. */
+function checksums(files) {
+  return files.map(file => existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null);
+}
+
+test("enable by built-in name copies the plugin into the bridge home, and disable removes everything enable added", t => {
+  const { root, home, state, call } = setup(t);
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  const instructions = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md")];
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(instructions[0], "my instructions\n");
+  call(["install"]);
+  const before = { files: checksums(instructions), home: snapshot(home).filter(([file]) => !file.startsWith("/bridge")) };
+  // From a folder with no t3-bridge clone: the name alone finds the plugin inside the installed package.
+  assert.equal(call(["enable", "mini-coding-team"], { cwd: elsewhere }).stdout, "Enabled mini-coding-team\n");
+  const copy = join(state, "plugins", "mini-coding-team");
+  assert.deepEqual(snapshot(copy), snapshot(example));
+  assert.equal(call(["list"]).stdout, "mini-coding-team\talways\tenabled\t" + copy + "\n");
+  assert.ok(existsSync(join(home, ".claude", "skills", "mini-coding-team", "SKILL.md")));
+  for (const file of instructions) assert.match(readFileSync(file, "utf8"), /<!-- BEGIN t3-bridge:mini-coding-team -->/);
+  assert.deepEqual(JSON.parse(call(["call", "mini-coding-team.models"], { cwd: elsewhere }).stdout).models, {});
+  assert.equal(call(["enable", "mini-coding-team"]).stdout, "Plugin already enabled\n");
+  assert.match(call(["enable", example], { code: 1 }).stderr, /disable it before changing its path/);
+
+  call(["disable", "mini-coding-team"], { cwd: elsewhere });
+  assert.deepEqual(checksums(instructions), before.files);
+  assert.deepEqual(snapshot(home).filter(([file]) => !file.startsWith("/bridge")), before.home);
+  assert.equal(existsSync(copy), false);
+  assert.match(call(["list"]).stdout, /No plugins enabled/);
+  // Enabled again by its name, it is copied again from the installed package.
+  call(["enable", "mini-coding-team", "--activation", "auto"], { cwd: elsewhere });
+  assert.deepEqual(snapshot(copy), snapshot(example));
+  call(["uninstall"]);
+  assert.equal(existsSync(state), false);
+});
+
+test("enable by path copies the plugin, so it keeps working when the folder it came from is gone", t => {
+  const { root, state, call } = setup(t);
+  const source = fixture(root, "runs", { commands: { "runs.hello": { run: "handler", description: "hello" } } }, echo);
+  call(["install"]);
+  call(["enable", source]);
+  const copy = join(state, "plugins", "runs");
+  assert.deepEqual(snapshot(copy), snapshot(source));
+  rmSync(source, { recursive: true });
+  assert.equal(JSON.parse(call(["call", "runs.hello"]).stdout).plugin.dir, copy);
+  assert.match(call(["list"]).stdout, new RegExp("^runs\tauto\tenabled\t" + copy + "$", "m"));
+  call(["disable", "runs"]);
+  assert.equal(existsSync(copy), false);
+  assert.deepEqual(readdirSync(state).filter(name => name === "plugins"), []);
+  // Enabled again by its id, it is copied again from the folder it was first enabled from.
+  assert.match(call(["enable", "runs"], { code: 1 }).stderr, /runs/);
+  fixture(root, "runs", { commands: { "runs.hello": { run: "handler", description: "hello" } } }, echo);
+  call(["enable", "runs"]);
+  assert.equal(JSON.parse(call(["call", "runs.hello"]).stdout).plugin.dir, copy);
+  assert.equal(call(["enable", source]).stdout, "Plugin already enabled\n");
+});
+
+test("a plugin enabled by path before plugins were copied keeps working, and disable leaves its folder alone", t => {
+  const { root, home, state, call } = setup(t);
+  const source = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
+  const instructions = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md")];
+  call(["install"]);
+  const before = checksums(instructions);
+  call(["enable", source, "--activation", "always"]);
+  // Rewrite the ledger as earlier versions left it: the plugin runs from the folder it was enabled from, with no copy.
+  const ledgerFile = join(state, "ledger.json");
+  const ledger = readJson(ledgerFile);
+  assert.equal(ledger.plugins.alpha.dir, join(state, "plugins", "alpha"));
+  ledger.plugins.alpha = { dir: source, mode: ledger.plugins.alpha.mode, status: "enabled", artifacts: ledger.plugins.alpha.artifacts };
+  writeJson(ledgerFile, ledger);
+  rmSync(join(state, "plugins"), { recursive: true });
+  const sourceBefore = snapshot(source);
+
+  assert.equal(call(["list"]).stdout, "alpha\talways\tenabled\t" + source + "\n");
+  assert.equal(call(["call", "alpha.hello"]).stdout, "Hello from alpha\n");
+  assert.equal(call(["enable", source]).stdout, "Plugin already enabled\n");
+  assert.equal(existsSync(join(state, "plugins")), false);
+  call(["disable", "alpha"]);
+  assert.deepEqual(checksums(instructions), before);
+  assert.equal(existsSync(join(home, ".claude", "skills", "alpha")), false);
+  assert.deepEqual(snapshot(source), sourceBefore);
+  assert.match(call(["list"]).stdout, /No plugins enabled/);
+});
+
 test("existing skill collisions fail without partial activation", t => {
   const { root, home, call } = setup(t);
   const plugin = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
@@ -478,7 +565,7 @@ test("command, lifecycle, custom event and hook failures have isolated JSON cont
   for (const dir of [plugin, other, fail, slow]) call(["enable", dir]);
   const command = JSON.parse(call(["call", "hello", '{"first":true}']).stdout);
   assert.deepEqual(command, {
-    apiVersion: 1, type: "command", name: "hello", plugin: { id: "good", dir: plugin, config: { color: "blue" } },
+    apiVersion: 1, type: "command", name: "hello", plugin: { id: "good", dir: join(state, "plugins", "good"), config: { color: "blue" } },
     input: { first: true },
   });
   const result = call(["emit", "deploy.done", '{"x":1}'], { env: { T3_BRIDGE_TIMEOUT_MS: "1000" } });
@@ -546,7 +633,7 @@ Date.now = () => existsSync(${JSON.stringify(advance)}) ? ${due} : ${due - 1000}
   writeFileSync(advance, "");
   await eventually(() => records(ctx.state).length === 1, "serve did not call the scheduled executable");
   assert.deepEqual(records(ctx.state), [{
-    apiVersion: 1, type: "hook", name: "schedule", plugin: { id: "tick", dir: join(ctx.root, "tick"), config: {} },
+    apiVersion: 1, type: "hook", name: "schedule", plugin: { id: "tick", dir: join(ctx.state, "plugins", "tick"), config: {} },
     event: { cron, occurredAt: new Date(due).toISOString() },
   }]);
   assert.match(ctx.call(["uninstall"], { code: 1 }).stderr, /Cannot lock/);
