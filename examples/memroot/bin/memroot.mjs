@@ -51,7 +51,8 @@ async function callTool(ep, store, tool, input) {
   const key = repositoryKey();
   const resolved = resolveProject(store, input, key);
   return withConnection(ep, session, async connection => {
-    let args = input;
+    // memroot.status uses its input only to resolve the project: connection_status takes no arguments.
+    let args = tool === "connection_status" ? {} : input;
     if (PROJECT_SCOPED.has(tool) && resolved.source !== "explicit") {
       const listed = await connection.request("tools/list", {});
       const property = projectProperty(tool, listed?.tools?.find(item => item.name === tool)?.inputSchema);

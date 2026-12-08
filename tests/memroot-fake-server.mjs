@@ -108,7 +108,12 @@ export async function startFakeMemroot(options = {}) {
       if (message.method === "tools/call") {
         const { name, arguments: args } = message.params;
         state.calls.push({ name, arguments: args });
-        const result = name === "connection_status"
+        // Like real memroot: a call with an argument the tool's inputSchema does not declare is refused.
+        const declared = Object.keys(tools.find(tool => tool.name === name)?.inputSchema.properties ?? {});
+        const undeclared = name === "connection_status" && Object.keys(args ?? {}).some(key => !declared.includes(key));
+        const result = undeclared
+          ? { isError: true, content: [{ type: "text", text: text({ error: { code: "invalid_request", message: "Invalid or sensitive tool input. Fix the listed paths and retry.", issues: [{ path: "(arguments)", rule: "arguments must be an object with only the documented keys" }], retryable: false } }) }] }
+          : name === "connection_status"
           ? { content: [{ type: "text", text: text({ connected: true, account: "test@example.com" }) }] }
           : name === "memory_archive" && args.memory_id === "missing"
             ? { isError: true, content: [{ type: "text", text: "Memory not found" }] }

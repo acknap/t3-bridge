@@ -364,8 +364,11 @@ test("memroot: projects resolve per repository: explicit, then the repository bi
   // An explicit project in the input wins over the binding.
   await ctx.call("memroot.search", { query: "q", project_id: "p-explicit" }, widget.worktree);
   assert.deepEqual(lastArgs(), { query: "q", project_id: "p-explicit" });
-  assert.deepEqual((await ctx.call("memroot.status", { project_id: "p-explicit" }, widget.worktree)).output.resolved_project,
-    { id: "p-explicit", source: "explicit" });
+  // memroot.status uses the explicit project only locally: connection_status takes no arguments.
+  const explicitStatus = await ctx.call("memroot.status", { project_id: "p-explicit" }, widget.worktree);
+  assert.equal(explicitStatus.ok, true, explicitStatus.message);
+  assert.deepEqual(explicitStatus.output.resolved_project, { id: "p-explicit", source: "explicit" });
+  assert.deepEqual(lastArgs(), {});
 
   // project-use with {} shows the resolution; {"project": null} removes the repository's binding.
   assert.deepEqual((await ctx.call("memroot.project-use", {}, widget.nested)).output,
