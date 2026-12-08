@@ -7,6 +7,8 @@ description: Shared engineering memory in memroot.dev. Use at the start of every
 
 memroot keeps engineering memories across chats and machines: decisions, fixes, failed approaches and conventions. You reach it through `t3-bridge call memroot.<command> '<json>'`. Each command prints JSON on success; on failure it exits non-zero with the reason on stderr.
 
+Run every command from inside the repository you work on: the memory commands use the memroot project bound to that repository.
+
 ## Before you start a task
 
 Run a search with a short description of the task before you read code or plan:
@@ -29,10 +31,19 @@ Then save one memory per fact, in that format, with an `idempotency_key` of 16 t
 
 ## Other commands
 
-- `memroot.status`: the connection and account.
-- `memroot.projects`, `memroot.project-create`: list or create projects. `memroot.project-use '{"project": "<project_id>"}'` sets the default project; memory commands fill in `project_id` when you give none. If no default is set, ask the user which project to use; never pick one yourself.
+- `memroot.status`: the connection, the account, and the project the memory commands use here (`resolved_project`).
+- `memroot.projects`, `memroot.project-create`: list or create projects.
+- `memroot.project-use '{"project": "<project_id>"}'`: bind a project to the current repository. Memory commands fill in `project_id` when you give none.
 - `memroot.archive`, `memroot.restore`: archive a wrong or outdated memory, or bring one back.
 - `memroot.feedback`: rate whether a memory helped.
+
+## When no project is selected
+
+If a memory command fails with a message naming `memroot.project-use`, no project is bound to this repository. Ask the user which memroot project to use: show them the projects `memroot.projects` lists, and offer to create one named after the repository with `memroot.project-create`. Never choose or create a project without the user's answer. When they have answered, run in the repository:
+
+    t3-bridge call memroot.project-use '{"project": "<project_id>"}'
+
+Then repeat the command that failed. Until the user answers, continue the task without memory.
 
 ## When memroot is not connected
 
