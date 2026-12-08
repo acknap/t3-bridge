@@ -41,7 +41,7 @@ The login renews itself: when the access token expires, the next command refresh
 
 ## Commands
 
-Every command is `t3-bridge call memroot.<name> '<json>'`. A command that talks to memroot passes its JSON input unchanged to one of memroot's tools and prints that tool's answer as JSON. The field names in the examples below are illustrations: memroot defines the input of its tools, `memroot.schema` describes the format of a memory, and when memroot rejects an input, the command fails with memroot's message.
+Every command is `t3-bridge call memroot.<name> '<json>'`. A command that talks to memroot passes its JSON input unchanged to one of memroot's tools and prints that tool's answer as JSON. memroot defines the input of its tools; the examples below use the field names memroot's tools take. `memroot.schema` describes the format of a memory in full, and when memroot rejects an input, the command fails with memroot's message. `project_id` is a project's UUID from `memroot.projects`; the memory commands fill it in from the default project (below) when you leave it out. `idempotency_key` is a string of 16 to 128 characters that is new for each new project or memory; repeat the same key only to retry the same request.
 
 | Command | memroot tool | Example |
 | --- | --- | --- |
@@ -49,22 +49,22 @@ Every command is `t3-bridge call memroot.<name> '<json>'`. A command that talks 
 | `memroot.logout` | none | `t3-bridge call memroot.logout` |
 | `memroot.status` | `connection_status` | `t3-bridge call memroot.status` |
 | `memroot.projects` | `projects_list` | `t3-bridge call memroot.projects` |
-| `memroot.project-create` | `projects_create` | `t3-bridge call memroot.project-create '{"name": "my-service"}'` |
-| `memroot.project-use` | none (local setting) | `t3-bridge call memroot.project-use '{"project": "<project>"}'` |
-| `memroot.search` | `memory_retrieve` | `t3-bridge call memroot.search '{"query": "flaky login test"}'` |
-| `memroot.save` | `memory_create` | `t3-bridge call memroot.save '<json in the format memroot.schema gives>'` |
+| `memroot.project-create` | `projects_create` | `t3-bridge call memroot.project-create '{"name": "my-service", "idempotency_key": "my-service-project-0001"}'` |
+| `memroot.project-use` | none (local setting) | `t3-bridge call memroot.project-use '{"project": "<project_id>"}'` |
+| `memroot.search` | `memory_retrieve` | `t3-bridge call memroot.search '{"retrieval_request": {"schema_version": 1, "query": "login test fails after session refresh", "context": {"task": "fix the flaky login test"}}}'` |
+| `memroot.save` | `memory_create` | `t3-bridge call memroot.save '{"idempotency_key": "<new key>", "memory_request": <a memory in the format memroot.schema gives>}'` |
 | `memroot.schema` | `memory_request_schema` | `t3-bridge call memroot.schema` |
-| `memroot.archive` | `memory_archive` | `t3-bridge call memroot.archive '{"memory_id": "<id>"}'` |
-| `memroot.restore` | `memory_restore` | `t3-bridge call memroot.restore '{"memory_id": "<id>"}'` |
-| `memroot.feedback` | `memory_feedback` | `t3-bridge call memroot.feedback '{"memory_id": "<id>", "helpful": true}'` |
+| `memroot.archive` | `memory_archive` | `t3-bridge call memroot.archive '{"memory_id": "<memory_id>", "reason": "outdated", "authority": "user_request"}'` |
+| `memroot.restore` | `memory_restore` | `t3-bridge call memroot.restore '{"memory_id": "<memory_id>", "archive_id": "<archive_id from memroot.archive>"}'` |
+| `memroot.feedback` | `memory_feedback` | `t3-bridge call memroot.feedback '{"feedback": [{"memory_id": "<memory_id>", "event": "helped"}]}'` |
 
-memroot has no delete: an outdated or wrong memory is archived, and `memroot.restore` brings it back.
+memroot has no delete: an outdated or wrong memory is archived (`reason` is `wrong`, `outdated`, `duplicate`, `user_requested` or `sensitive`; `authority` is `user_request`, or `agent_verified` with a one-sentence `note`), and `memroot.restore` brings it back within 24 hours. `feedback` events are `helped`, `verified` and `less_important`.
 
 ### The default project
 
-`memroot.project-use` stores a default project on this machine and makes no call to memroot. Give the project the way memroot's tools expect it, for example as `memroot.projects` lists it:
+`memroot.project-use` stores a default project on this machine and makes no call to memroot. Give the project's `project_id`, the UUID that `memroot.projects` lists:
 
-    t3-bridge call memroot.project-use '{"project": "<project>"}'
+    t3-bridge call memroot.project-use '{"project": "<project_id>"}'
 
 `t3-bridge call memroot.project-use` alone shows the default, and `'{"project": null}'` clears it. When a default is set and the input of a memory command (`search`, `save`, `schema`, `archive`, `restore`, `feedback`) has no project field, the command reads the tool's input schema from memroot and fills the default into the tool's project field, if the tool has exactly one. `memroot.projects` and `memroot.project-create` never get the default.
 

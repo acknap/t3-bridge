@@ -11,7 +11,7 @@ memroot keeps engineering memories across chats and machines: decisions, fixes, 
 
 Run a search with a short description of the task before you read code or plan:
 
-    t3-bridge call memroot.search '{"query": "<what the task is about, in a few words>"}'
+    t3-bridge call memroot.search '{"retrieval_request": {"schema_version": 1, "query": "<one sentence of your own naming the symptom, component and code identifiers>", "context": {"task": "<the task in 5-15 words>"}}}'
 
 Use what it returns: follow earlier decisions, reuse known fixes, and do not repeat approaches recorded as failed. Mention to the user which memories you relied on. If a memory turned out wrong or useful, rate it with `memroot.feedback`.
 
@@ -23,14 +23,14 @@ Before your first save in a chat, read the format memroot expects:
 
     t3-bridge call memroot.schema
 
-Then save one memory per fact, in that format:
+Then save one memory per fact, in that format, with an `idempotency_key` of 16 to 128 characters that is new for each memory:
 
-    t3-bridge call memroot.save '<json in the format memroot.schema gave>'
+    t3-bridge call memroot.save '{"idempotency_key": "<new key>", "memory_request": <the memory, in the format memroot.schema gave>}'
 
 ## Other commands
 
 - `memroot.status`: the connection and account.
-- `memroot.projects`, `memroot.project-create`: list or create projects. `memroot.project-use '{"project": "<project>"}'` sets the default project; commands fill it in when you give none.
+- `memroot.projects`, `memroot.project-create`: list or create projects. `memroot.project-use '{"project": "<project_id>"}'` sets the default project; memory commands fill in `project_id` when you give none. If no default is set, ask the user which project to use; never pick one yourself.
 - `memroot.archive`, `memroot.restore`: archive a wrong or outdated memory, or bring one back.
 - `memroot.feedback`: rate whether a memory helped.
 
