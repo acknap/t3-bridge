@@ -4,8 +4,11 @@
  * Agents of the service get two PATHs merged: the PATH of the service itself, and the PATH of the
  * account's login shell, which T3 reads with `$SHELL -ilc` when the service starts. The check
  * looks at both and says which one it found the command on, and what to do when neither has it.
- * When only the login shell finds it, the check compares the service's start time with when the
- * command and the login startup files last changed, to say whether the service must be restarted.
+ * When only the login shell finds it, the check cannot see the PATH that the login shell had when
+ * the service started. It says whether the command existed before the service started, which it
+ * can tell, and names the test that decides (a new chat running `command -v t3-bridge`) and the fix
+ * (a restart). Login startup files are not compared: they change for many reasons, a comment
+ * included, that do not change the PATH.
  */
 
 interface ServiceKind {
@@ -45,11 +48,6 @@ const kinds: Partial<Record<NodeJS.Platform, ServiceKind>> = {
   },
 };
 
-/** Login startup files that can change the PATH of a login shell. */
-const startupFiles = [
-  ".profile", ".bash_profile", ".bash_login", ".bashrc", ".zshenv", ".zprofile", ".zshrc", ".zlogin", ".config/fish/config.fish",
-].map(file => '"$HOME/' + file + '"').join(" ");
-
 const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
 /** A shell line that reports whether agents of a T3 background service on `platform` find the command in `directory`. */
@@ -60,6 +58,8 @@ export function serviceCheck(directory: string, platform: NodeJS.Platform): stri
   const loginPath = "T3 adds the PATH of your login shell for its agents when the service starts";
   const add = 'Add $d to the PATH in your login startup file';
   const docs = "see docs/background-service.md";
+  const toBeSure = "To be sure, ask a new chat to run command -v t3-bridge; if it prints nothing, restart the service from a terminal outside T3" +
+    " when no chat is working: " + kind.restart;
   const script = [
     'd="$1"',
     "PATH=\"$PATH:/usr/libexec\"",
@@ -69,17 +69,15 @@ export function serviceCheck(directory: string, platform: NodeJS.Platform): stri
     // When the service started (s), from the elapsed time of its main process ([[dd-]hh:]mm:ss on Linux and macOS).
     's=; if [ "${pid:-0}" != 0 ] && e=$(ps -o etime= -p "$pid" 2>/dev/null | awk "{ n = split(\\$1, a, /[-:]/); m[0] = 1; m[1] = 60; m[2] = 3600; m[3] = 86400;' +
       ' for (i = 1; i <= n; i++) t += a[i] * m[n - i]; print t }") && [ -n "$e" ]; then s=$(( $(date +%s) - e )); fi',
-    // When the command or a login startup file last changed (c).
-    'c=0; for f in "$d/t3-bridge" ' + startupFiles + '; do if [ -e "$f" ] || [ -L "$f" ]; then' +
-      ' m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null); if [ -n "$m" ] && [ "$m" -gt "$c" ]; then c=$m; fi; fi; done',
+    // When the command itself last changed (c), as a link or file: npm writes the link when it installs the package.
+    'c=0; if [ -e "$d/t3-bridge" ] || [ -L "$d/t3-bridge" ]; then c=$(stat -c %Y "$d/t3-bridge" 2>/dev/null || stat -f %m "$d/t3-bridge" 2>/dev/null || echo 0); fi',
     'if [ -n "$r" ] && ' + kind.path + ' | tr ":" "\\n" | grep -qxF -- "$d"; then ' + say("found on the PATH of " + kind.name),
-    'elif [ -n "$r" ] && [ -n "$l" ] && [ -n "$s" ] && [ "$c" -gt "$s" ]; then ' + say("restart needed. Your login shell finds t3-bridge, but " + kind.name +
-      " started before t3-bridge or your login startup files last changed, and T3 reads the PATH of your login shell only when the service starts." +
-      " Restart the service from a terminal outside T3 when no chat is working: " + kind.restart),
-    'elif [ -n "$r" ] && [ -n "$l" ] && [ -n "$s" ]; then ' + say("found through your login shell. T3 adds the PATH of your login shell for the agents of " + kind.name +
-      " when the service starts, and the service started after t3-bridge and your login startup files last changed."),
+    'elif [ -n "$r" ] && [ -n "$l" ] && [ -n "$s" ] && [ "${c:-0}" -gt "$s" ]; then ' + say("restart may be needed. t3-bridge appeared after " + kind.name +
+      " started, and T3 reads the PATH of your login shell only when the service starts, so its agents find t3-bridge only if that PATH already had its directory. " + toBeSure),
+    'elif [ -n "$r" ] && [ -n "$l" ] && [ -n "$s" ]; then ' + say("found through your login shell. t3-bridge existed before " + kind.name + " started, and " +
+      loginPath + ", so they find t3-bridge unless that PATH got its directory later. " + toBeSure),
     'elif [ -n "$r" ] && [ -n "$l" ]; then ' + say("not on the PATH of " + kind.name + ", but your login shell finds it. " + loginPath +
-      ", so they find t3-bridge if the service started after that PATH change. If unsure, restart the service from a terminal outside T3 when no chat is working: " + kind.restart),
+      ", so they find t3-bridge if that PATH had its directory then. " + toBeSure),
     'elif [ -n "$r" ]; then ' + say("not found on the PATH of " + kind.name + " or of your login shell. " + add + ", then restart the service: " + docs),
     'elif [ -n "$l" ]; then ' + say(kind.name + " is not " + kind.state + ", so its PATH was not checked. Your login shell finds t3-bridge, and " + loginPath + "."),
     "else " + say(kind.name + " is not " + kind.state + ", and your login shell does not find t3-bridge. " + add + " before the service starts: " + docs),

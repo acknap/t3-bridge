@@ -106,12 +106,12 @@ function serviceFixture(t) {
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  // Sets when the command and a login startup file last changed, in seconds relative to now.
-  const changed = (command, profile) => {
+  // Sets when the command and a login startup file last changed, in seconds relative to now; the startup file gets only a comment.
+  const changed = (command, startup, file = ".bashrc") => {
     const now = Date.now() / 1000;
     utimesSync(join(bin, "t3-bridge"), now + command, now + command);
-    writeFileSync(join(home, ".profile"), "");
-    utimesSync(join(home, ".profile"), now + profile, now + profile);
+    writeFileSync(join(home, file), "# a comment\n");
+    utimesSync(join(home, file), now + startup, now + startup);
   };
   // Without a start time from ps, the check cannot compare it with those changes.
   const unknownStart = action => {
@@ -167,20 +167,26 @@ test("the Linux service check reads the PATH of t3code.service and of the login 
   assert.equal(run(check, { env: { SERVICE_PID: withBin } }), "t3-bridge: found on the PATH of t3code.service");
   assert.equal(run(check, { env: { SERVICE_PID: withBin }, loginPath: login }), "t3-bridge: found on the PATH of t3code.service");
 
-  // Agents get the login shell's PATH as it was when the service started.
+  // Agents get the login shell's PATH as it was when the service started. Only the command's own time is compared with the
+  // service's start: a startup file that changed after the start, even by a comment only, says nothing about that PATH.
   const viaLogin = () => run(check, { env: { SERVICE_PID: without }, loginPath: login });
-  changed(-3600, -3600);
-  assert.equal(viaLogin(), "t3-bridge: found through your login shell. T3 adds the PATH of your login shell for the agents of t3code.service " +
-    "when the service starts, and the service started after t3-bridge and your login startup files last changed.");
-  for (const [command, profile] of [[3600, -3600], [-3600, 3600]]) {
-    changed(command, profile);
-    assert.equal(viaLogin(), "t3-bridge: restart needed. Your login shell finds t3-bridge, but t3code.service started before t3-bridge " +
-      "or your login startup files last changed, and T3 reads the PATH of your login shell only when the service starts. " +
-      "Restart the service from a terminal outside T3 when no chat is working: systemctl --user restart t3code.service");
+  const toBeSure = "To be sure, ask a new chat to run command -v t3-bridge; if it prints nothing, restart the service from a terminal " +
+    "outside T3 when no chat is working: systemctl --user restart t3code.service";
+  const existed = "t3-bridge: found through your login shell. t3-bridge existed before t3code.service started, and T3 adds the PATH of " +
+    "your login shell for its agents when the service starts, so they find t3-bridge unless that PATH got its directory later. " + toBeSure;
+  for (const startup of [-3600, 3600]) {
+    for (const file of [".profile", ".bashrc"]) {
+      changed(-3600, startup, file);
+      assert.equal(viaLogin(), existed);
+    }
   }
-  const unsure = unknownStart(viaLogin);
-  assert.match(unsure, /^t3-bridge: not on the PATH of t3code\.service, but your login shell finds it\. T3 adds the PATH of your login shell for its agents when the service starts/);
-  assert.match(unsure, /restart the service from a terminal outside T3 when no chat is working: systemctl --user restart t3code\.service$/);
+  for (const startup of [-3600, 3600]) {
+    changed(3600, startup);
+    assert.equal(viaLogin(), "t3-bridge: restart may be needed. t3-bridge appeared after t3code.service started, and T3 reads the PATH " +
+      "of your login shell only when the service starts, so its agents find t3-bridge only if that PATH already had its directory. " + toBeSure);
+  }
+  assert.equal(unknownStart(viaLogin), "t3-bridge: not on the PATH of t3code.service, but your login shell finds it. T3 adds the PATH of " +
+    "your login shell for its agents when the service starts, so they find t3-bridge if that PATH had its directory then. " + toBeSure);
 
   const neither = run(check, { env: { SERVICE_PID: without } });
   assert.equal(neither, "t3-bridge: not found on the PATH of t3code.service or of your login shell. Add " + bin +
@@ -209,16 +215,18 @@ test("the macOS service check reads the PATH of the T3 launch agent and of the l
   assert.equal(run(check, { env: { ...loaded, AGENT_PATH: "/opt/homebrew/bin:" + bin + ":/usr/bin" } }), "t3-bridge: found on the PATH of " + agent);
 
   const viaLogin = () => run(check, { env: loaded, loginPath: login });
-  changed(-3600, -3600);
-  assert.equal(viaLogin(), "t3-bridge: found through your login shell. T3 adds the PATH of your login shell for the agents of " + agent +
-    " when the service starts, and the service started after t3-bridge and your login startup files last changed.");
-  changed(-3600, 3600);
-  assert.equal(viaLogin(), "t3-bridge: restart needed. Your login shell finds t3-bridge, but " + agent + " started before t3-bridge " +
-    "or your login startup files last changed, and T3 reads the PATH of your login shell only when the service starts. " +
-    "Restart the service from a terminal outside T3 when no chat is working: t3 service restart");
-  const unsure = unknownStart(viaLogin);
-  assert.match(unsure, new RegExp("^t3-bridge: not on the PATH of " + agent + ", but your login shell finds it\\. T3 adds the PATH of your login shell for its agents when the service starts"));
-  assert.match(unsure, /restart the service from a terminal outside T3 when no chat is working: t3 service restart$/);
+  const toBeSure = "To be sure, ask a new chat to run command -v t3-bridge; if it prints nothing, restart the service from a terminal " +
+    "outside T3 when no chat is working: t3 service restart";
+  for (const startup of [-3600, 3600]) {
+    changed(-3600, startup, ".zprofile");
+    assert.equal(viaLogin(), "t3-bridge: found through your login shell. t3-bridge existed before " + agent + " started, and T3 adds the " +
+      "PATH of your login shell for its agents when the service starts, so they find t3-bridge unless that PATH got its directory later. " + toBeSure);
+  }
+  changed(3600, -3600, ".zprofile");
+  assert.equal(viaLogin(), "t3-bridge: restart may be needed. t3-bridge appeared after " + agent + " started, and T3 reads the PATH " +
+    "of your login shell only when the service starts, so its agents find t3-bridge only if that PATH already had its directory. " + toBeSure);
+  assert.equal(unknownStart(viaLogin), "t3-bridge: not on the PATH of " + agent + ", but your login shell finds it. T3 adds the PATH of " +
+    "your login shell for its agents when the service starts, so they find t3-bridge if that PATH had its directory then. " + toBeSure);
 
   assert.equal(run(check, { env: loaded }), "t3-bridge: not found on the PATH of " + agent + " or of your login shell. Add " + bin +
     " to the PATH in your login startup file, then restart the service: see docs/background-service.md");

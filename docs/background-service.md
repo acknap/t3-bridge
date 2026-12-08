@@ -9,14 +9,14 @@ So agents find `t3-bridge` when its directory (`$HOME/.local/bin` with the [READ
 
 ## Check
 
-Run the check line that `t3-bridge install` printed. To print it again, run `t3-bridge install` again; it changes nothing else. The line checks the `PATH` of the running service and whether your login shell, started with a clean environment, finds `t3-bridge`. When only your login shell finds it, the line compares the time the service started with the times `t3-bridge` and your login startup files (such as `~/.profile`, `~/.bashrc` and `~/.zprofile`) last changed. It prints one of these:
+Run the check line that `t3-bridge install` printed. To print it again, run `t3-bridge install` again; it changes nothing else. The line checks the `PATH` of the running service and whether your login shell, started with a clean environment, finds `t3-bridge`. When only your login shell finds it, the line cannot see the `PATH` your login shell had when the service started, which is the one agents got. It compares the time the service started with the time `t3-bridge` itself was installed, and names the test that decides: a new chat that runs `command -v t3-bridge`. It does not look at your login startup files, because most changes to them, a comment for example, leave the `PATH` as it was. It prints one of these:
 
 | The check prints | What it means and what to do |
 | --- | --- |
 | `found on the PATH of` the service | Agents find `t3-bridge`. Nothing to do. |
-| `found through your login shell` | The service started after `t3-bridge` and your login startup files last changed, so its agents got the directory from your login shell. Nothing to do. |
-| `restart needed` | Your login shell finds `t3-bridge`, but the service started before `t3-bridge` or a login startup file changed, so its agents may not have the directory. Restart the service; this is the usual answer after a first install. |
-| `not on the PATH of` the service, `but your login shell finds it` | The check could not tell when the service started. Agents find `t3-bridge` if the service started after your login shell's `PATH` got the directory. If you are not sure, restart the service. |
+| `found through your login shell` | `t3-bridge` existed before the service started, and your login shell finds it, so agents find it unless the directory reached your login shell's `PATH` only after the service started. If you are not sure, ask a new chat to run `command -v t3-bridge`; if it prints nothing, restart the service. |
+| `restart may be needed` | `t3-bridge` was installed after the service started. Agents find it only if your login shell's `PATH` already had its directory then, as after an upgrade; after a first install it usually did not, so this is the usual answer then. Ask a new chat to run `command -v t3-bridge`; if it prints nothing, restart the service. |
+| `not on the PATH of` the service, `but your login shell finds it` | The check could not tell when the service started. Agents find `t3-bridge` if your login shell's `PATH` had the directory when the service started. Ask a new chat to run `command -v t3-bridge`; if it prints nothing, restart the service. |
 | `not found on the PATH of` the service `or of your login shell` | Add the directory to your login startup file (step 2 of the [README](../README.md)) and restart the service. On Linux you can instead add it to the service's own `PATH` (below). |
 | the service `is not running` (Linux) or `is not loaded` (macOS) | The service's `PATH` was not checked. If T3 runs as a background service, start it and run the check again: `systemctl --user start t3code.service` on Linux, `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.t3tools.t3code.service.plist` on macOS. If T3 does not run as a service, agents find `t3-bridge` when your login shell does. |
 
@@ -62,9 +62,16 @@ Then run the check line again; it prints `t3-bridge: found on the PATH of t3code
 
 ## macOS (launchd)
 
-`t3 service install` writes the launch agent `com.t3tools.t3code.service` to `~/Library/LaunchAgents/com.t3tools.t3code.service.plist` and loads it in your login session (`gui/<your user id>`). The `PATH` in the file's `EnvironmentVariables` is fixed when T3 writes the file: the directories of the `PATH` of the terminal that ran `t3 service install`, then the directory of T3 itself, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin` and `/sbin`. So a `flock` installed with Homebrew is found. T3 writes this file itself when it installs or updates the service, so do not edit it by hand: put the directory on your login shell's `PATH` instead.
+`t3 service install` writes the launch agent `com.t3tools.t3code.service` to `~/Library/LaunchAgents/com.t3tools.t3code.service.plist` and loads it in your login session (`gui/<your user id>`). The `PATH` in the file's `EnvironmentVariables` is fixed when T3 writes the file. T3 0.1.14 starts from the `PATH` of the terminal that ran `t3 service install` and keeps its directories in their order, except that it drops:
 
-1. Add the directory to the startup file of your login shell, as in step 2 of the [README](../README.md): `~/.zprofile` for zsh, the macOS default, or `~/.bash_profile` for Bash:
+- empty and relative entries;
+- entries that contain `node_modules/.bin`, such as those `npx` or `npm run` add;
+- directories inside the project the command ran from: the nearest enclosing Git repository of the working directory (and of `$PWD`) below your home folder, or else that directory itself; nothing is dropped this way when the command runs from your home folder or a folder above it;
+- entries with control characters other than tab, line feed and carriage return.
+
+It then adds the directory of T3 itself, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin` and `/sbin`, removes repeated entries, and replaces a directory of an older T3 runtime with the one the service starts (source: [`apps/server/src/cloud/bootService.ts`, lines 833 and 884-916, at tag `v0.1.14`](https://github.com/pingdotgg/t3code/blob/v0.1.14/apps/server/src/cloud/bootService.ts#L884-L916)). So a `flock` installed with Homebrew is found, and `~/.local/bin` is kept if it was on the terminal's `PATH`, unless the command ran from `~/.local` or a folder inside it. T3 writes this file itself when it installs or updates the service, so do not edit it by hand: put the directory on your login shell's `PATH` instead.
+
+1. Add the directory to the startup file of your login shell, as in step 2 of the [README](../README.md): `~/.zprofile` for zsh, the macOS default, or for Bash the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists:
 
        echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
 
@@ -72,6 +79,6 @@ Then run the check line again; it prints `t3-bridge: found on the PATH of t3code
 
        t3 service restart
 
-3. Run the check line again. It prints `found on the PATH of the T3 launch agent com.t3tools.t3code.service` if the directory was already on the `PATH` of the terminal that ran `t3 service install`, and otherwise `found through your login shell`. Both mean that new chats find `t3-bridge`.
+3. Run the check line again. It prints `found on the PATH of the T3 launch agent com.t3tools.t3code.service` if T3 kept the directory from the `PATH` of the terminal that ran `t3 service install`, and otherwise `found through your login shell`. Both mean that new chats find `t3-bridge`.
 
 These macOS steps follow the launch agent that T3 0.1.14 writes, as read from its macOS build; they have not been tried on a Mac.
