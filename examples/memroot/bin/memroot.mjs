@@ -7,6 +7,7 @@ import { deadline } from "../lib/http.mjs";
 import { login } from "../lib/login.mjs";
 import { toolOutput, withConnection } from "../lib/mcp.mjs";
 import { endpoints, Session } from "../lib/oauth.mjs";
+import { noProjectError, repositoryKey, resolveProject, useProject } from "../lib/project.mjs";
 import { openStore } from "../lib/store.mjs";
 
 const TOOLS = {
@@ -20,8 +21,8 @@ const TOOLS = {
   "memroot.restore": "memory_restore",
   "memroot.feedback": "memory_feedback",
 };
-// Only memory tools get the default project; filling it into the project tools would, for
-// example, narrow a project listing to the default project.
+// Only memory tools get the resolved project (lib/project.mjs); filling it into the project tools
+// would, for example, narrow a project listing to one project.
 const PROJECT_SCOPED = new Set(["memory_retrieve", "memory_create", "memory_request_schema", "memory_archive", "memory_restore", "memory_feedback"]);
 const isObject = value => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -36,42 +37,33 @@ function settingsOf(config) {
   return { baseUrl: config.baseUrl ?? "https://api.memroot.dev", callbackPort: port };
 }
 
-/** Adds the default project to a memory tool's arguments, using the tool's input schema. */
-function withDefaultProject(tool, schema, input, project) {
-  if (!project || !PROJECT_SCOPED.has(tool) || Object.keys(input).some(key => /project/i.test(key))) return input;
+/** The one inputSchema property of a memory tool that names its project, or undefined. */
+function projectProperty(tool, schema) {
+  if (!PROJECT_SCOPED.has(tool)) return undefined;
   const properties = isObject(schema?.properties) ? schema.properties : {};
   const names = Object.keys(properties).filter(key => /project/i.test(key));
-  if (names.length !== 1) return input;
-  const property = properties[names[0]];
-  return { ...input, [names[0]]: property?.type === "array" ? [project] : project };
+  return names.length === 1 ? { name: names[0], array: properties[names[0]]?.type === "array" } : undefined;
 }
 
 async function callTool(ep, store, tool, input) {
   const session = new Session(ep, store, deadline());
   session.tokens();
-  const project = store.read("settings")?.defaultProject;
+  const key = repositoryKey();
+  const resolved = resolveProject(store, input, key);
   return withConnection(ep, session, async connection => {
     let args = input;
-    if (project && PROJECT_SCOPED.has(tool)) {
+    if (PROJECT_SCOPED.has(tool) && resolved.source !== "explicit") {
       const listed = await connection.request("tools/list", {});
-      args = withDefaultProject(tool, listed?.tools?.find(item => item.name === tool)?.inputSchema, input, project);
+      const property = projectProperty(tool, listed?.tools?.find(item => item.name === tool)?.inputSchema);
+      if (property) {
+        if (resolved.id === null) throw noProjectError(key);
+        args = { ...input, [property.name]: property.array ? [resolved.id] : resolved.id };
+      }
     }
-    return toolOutput(await connection.request("tools/call", { name: tool, arguments: args }));
+    const output = toolOutput(await connection.request("tools/call", { name: tool, arguments: args }));
+    if (tool !== "connection_status") return output;
+    return isObject(output) ? { ...output, resolved_project: resolved } : { status: output, resolved_project: resolved };
   });
-}
-
-function useProject(store, input) {
-  const settings = store.read("settings") ?? {};
-  if (Object.hasOwn(input, "project")) {
-    const project = input.project;
-    if (project !== null && (typeof project !== "string" || !project.trim())) {
-      throw new Error('Expected {"project": "<project>"} to set the default project, or {"project": null} to clear it');
-    }
-    if (project === null) delete settings.defaultProject;
-    else settings.defaultProject = project.trim();
-    store.write("settings", settings);
-  }
-  return { defaultProject: settings.defaultProject ?? null };
 }
 
 async function run(request) {

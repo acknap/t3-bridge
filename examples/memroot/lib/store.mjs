@@ -1,5 +1,6 @@
 // Files under $T3_BRIDGE_HOME/data/memroot: client.json (the registered OAuth client),
-// tokens.json (access and refresh tokens) and settings.json (the default project).
+// tokens.json (access and refresh tokens), bindings.json (the project of each repository) and
+// settings.json (the global default project).
 // The folder is private to the user (0700) and every file is written 0600.
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
