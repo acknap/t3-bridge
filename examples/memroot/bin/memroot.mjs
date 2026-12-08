@@ -8,7 +8,7 @@ import { deadline } from "../lib/http.mjs";
 import { login } from "../lib/login.mjs";
 import { toolOutput, withConnection } from "../lib/mcp.mjs";
 import { endpoints, Session } from "../lib/oauth.mjs";
-import { noProjectError, repositoryKey, resolveProject, useProject } from "../lib/project.mjs";
+import { listProjects, nameOf, noProjectError, repositoryKey, resolveProject, useProject } from "../lib/project.mjs";
 import { idempotencyKey, memoryRequest, retrievalRequest, saveInput, searchInput } from "../lib/requests.mjs";
 import { openStore } from "../lib/store.mjs";
 import { errorCode, recordUsage, usageEntry, usageStats } from "../lib/usage.mjs";
@@ -81,6 +81,15 @@ async function callShortForm(ep, store, name, input) {
   });
 }
 
+/** The name of project `id` for memroot.status; null when memroot does not list it or the listing fails. */
+async function projectName(connection, id) {
+  try {
+    return nameOf(await listProjects(connection), id);
+  } catch {
+    return null;
+  }
+}
+
 async function callTool(ep, store, tool, input) {
   const session = new Session(ep, store, deadline());
   session.tokens();
@@ -98,7 +107,8 @@ async function callTool(ep, store, tool, input) {
     }
     const output = toolOutput(await connection.request("tools/call", { name: tool, arguments: args }));
     if (tool !== "connection_status") return output;
-    return isObject(output) ? { ...output, resolved_project: resolved } : { status: output, resolved_project: resolved };
+    const project = typeof resolved.id === "string" ? { ...resolved, name: await projectName(connection, resolved.id) } : resolved;
+    return isObject(output) ? { ...output, resolved_project: project } : { status: output, resolved_project: project };
   });
 }
 
@@ -119,7 +129,13 @@ async function run(request) {
     store.remove("tokens");
     return { loggedIn: false, message: "Removed the memroot tokens from this machine. Logout does not revoke the authorization at memroot." };
   }
-  if (name === "memroot.project-use") return useProject(store, input);
+  if (name === "memroot.project-use") {
+    return useProject(store, input, repositoryKey(), work => {
+      const session = new Session(ep, store, deadline());
+      session.tokens();
+      return withConnection(ep, session, work);
+    });
+  }
   if (name === "memroot.stats") return usageStats(home);
   if (name === "memroot.search" || name === "memroot.save") return callShortForm(ep, store, name, input);
   return callTool(ep, store, TOOLS[name], input);

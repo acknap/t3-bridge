@@ -324,7 +324,7 @@ test("memroot: origin remote URLs normalize to host and path", () => {
   assert.equal(normalizeRemote("file:///srv/git/widget.git", "/work"), "/srv/git/widget");
 });
 
-test("memroot: projects resolve per repository: explicit, then the repository binding, then the global default", { skip: !hasScript }, async t => {
+test("memroot: projects resolve: explicit, then the repository binding, then the global default", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
   const widget = repository(ctx, "widget", "https://user:secret@GitHub.com/acme/widget.git");
   const local = repository(ctx, "local");
@@ -336,29 +336,31 @@ test("memroot: projects resolve per repository: explicit, then the repository bi
     return result.output.resolved_project;
   };
 
-  // Bind from the main checkout; every worktree and subfolder of the repository shares the binding.
-  assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-widget" }, widget.main)).output,
+  // With "repository": true, project-use binds the caller's repository; every worktree and subfolder shares the binding.
+  assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-widget", repository: true }, widget.main)).output,
     { scope: "repository", key: "github.com/acme/widget", project: "p-widget" });
   for (const cwd of [widget.main, widget.worktree, widget.nested]) {
-    assert.deepEqual(await status(cwd), { id: "p-widget", source: "repository", key: "github.com/acme/widget" }, cwd);
+    assert.deepEqual(await status(cwd), { id: "p-widget", source: "repository", key: "github.com/acme/widget", name: null }, cwd);
     assert.equal((await ctx.call("memroot.search", { query: "q" }, cwd)).ok, true);
     assert.equal(lastProject(), "p-widget", cwd);
   }
 
   // A repository without origin binds by the absolute path of its root, shared by its worktrees.
   const root = realpathSync(local.main);
-  assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-local" }, local.worktree)).output,
+  assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-local", repository: true }, local.worktree)).output,
     { scope: "repository", key: root, project: "p-local" });
-  assert.deepEqual(await status(local.main), { id: "p-local", source: "repository", key: root });
+  assert.deepEqual(await status(local.main), { id: "p-local", source: "repository", key: root, name: null });
   assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l" }, local.nested)).ok, true);
   assert.equal(lastProject(), "p-local");
 
-  // With "global": true, project-use sets the global default even inside a repository.
+  // Without the flag, project-use sets the global default even inside a repository; the old "global": true is still accepted.
+  assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-global" }, widget.worktree)).output,
+    { scope: "global", project: "p-global" });
   assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-global", global: true }, widget.worktree)).output,
     { scope: "global", project: "p-global" });
   // The binding wins over the global default; outside a repository the default applies.
-  assert.deepEqual(await status(widget.worktree), { id: "p-widget", source: "repository", key: "github.com/acme/widget" });
-  assert.deepEqual(await status(ctx.root), { id: "p-global", source: "global" });
+  assert.deepEqual(await status(widget.worktree), { id: "p-widget", source: "repository", key: "github.com/acme/widget", name: null });
+  assert.deepEqual(await status(ctx.root), { id: "p-global", source: "global", name: null });
   await ctx.call("memroot.search", { query: "q" }, ctx.root);
   assert.equal(lastProject(), "p-global");
 
@@ -368,40 +370,122 @@ test("memroot: projects resolve per repository: explicit, then the repository bi
   // memroot.status uses the explicit project only locally: connection_status takes no arguments.
   const explicitStatus = await ctx.call("memroot.status", { project_id: "p-explicit" }, widget.worktree);
   assert.equal(explicitStatus.ok, true, explicitStatus.message);
-  assert.deepEqual(explicitStatus.output.resolved_project, { id: "p-explicit", source: "explicit" });
-  assert.deepEqual(lastArgs(), {});
+  assert.deepEqual(explicitStatus.output.resolved_project, { id: "p-explicit", source: "explicit", name: null });
+  assert.deepEqual(ctx.fake.state.calls.filter(call => call.name === "connection_status").at(-1).arguments, {});
 
-  // project-use with {} shows the resolution; {"project": null} removes the repository's binding.
+  // project-use with {} shows the resolution; {"project": null, "repository": true} removes the repository's binding.
   assert.deepEqual((await ctx.call("memroot.project-use", {}, widget.nested)).output,
     { resolved_project: { id: "p-widget", source: "repository", key: "github.com/acme/widget" }, repository: { key: "github.com/acme/widget", project: "p-widget" }, global: "p-global" });
-  assert.deepEqual((await ctx.call("memroot.project-use", { project: null }, widget.worktree)).output,
+  assert.deepEqual((await ctx.call("memroot.project-use", { project: null, repository: true }, widget.worktree)).output,
     { scope: "repository", key: "github.com/acme/widget", project: null });
-  assert.deepEqual(await status(widget.main), { id: "p-global", source: "global" });
-  assert.deepEqual(await status(local.main), { id: "p-local", source: "repository", key: root });
+  assert.deepEqual(await status(widget.main), { id: "p-global", source: "global", name: null });
+  assert.deepEqual(await status(local.main), { id: "p-local", source: "repository", key: root, name: null });
+  assert.equal(JSON.parse(readFileSync(join(ctx.data, "bindings.json"), "utf8"))["github.com/acme/widget"], undefined);
 });
 
-test("memroot: with no binding and no default, memory commands ask for a project", { skip: !hasScript }, async t => {
+test("memroot: project-use by name selects the project with that name or creates it, as the global default unless \"repository\": true", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
+  const widget = repository(ctx, "widget", "git@github.com:acme/widget.git");
+  ctx.fake.state.projects.push({ project_id: "p-existing", name: "Existing" }, { project_id: "p-similar", name: "Existing copy" });
+  const creates = () => ctx.fake.state.calls.filter(call => call.name === "projects_create");
+  const status = async cwd => {
+    const result = await ctx.call("memroot.status", undefined, cwd);
+    assert.equal(result.ok, true, result.message);
+    return result.output.resolved_project;
+  };
+  const bindings = () => (existsSync(join(ctx.data, "bindings.json")) ? JSON.parse(readFileSync(join(ctx.data, "bindings.json"), "utf8")) : {});
+  const before = creates().length;
+
+  // An existing name, from inside a repository without the flag: the global default, no project created.
+  const existing = await ctx.call("memroot.project-use", { name: "Existing" }, widget.worktree);
+  assert.equal(existing.ok, true, existing.message);
+  assert.deepEqual(existing.output, { scope: "global", project: "p-existing", name: "Existing", created: false });
+  assert.equal(creates().length, before);
+  assert.equal(bindings()["github.com/acme/widget"], undefined);
+  assert.deepEqual(await status(widget.main), { id: "p-existing", source: "global", name: "Existing" });
+  assert.deepEqual(await status(ctx.root), { id: "p-existing", source: "global", name: "Existing" });
+
+  // A missing name creates the project with a key derived from the name, and selects it.
+  const created = await ctx.call("memroot.project-use", { name: "Brand new" }, widget.worktree);
+  assert.equal(created.ok, true, created.message);
+  assert.equal(created.output.scope, "global");
+  assert.equal(created.output.name, "Brand new");
+  assert.equal(created.output.created, true);
+  assert.equal(creates().length, before + 1);
+  const { name, idempotency_key: key } = creates().at(-1).arguments;
+  assert.equal(name, "Brand new");
+  assert.ok(key.length >= 16 && key.length <= 128, key);
+  assert.deepEqual(await status(widget.main), { id: created.output.project, source: "global", name: "Brand new" });
+  assert.equal((await ctx.call("memroot.search", { query: "q" }, widget.nested)).ok, true);
+  assert.equal(ctx.fake.state.calls.at(-1).arguments.project_id, created.output.project);
+  // The same name again finds the project; no second one is created.
+  assert.deepEqual((await ctx.call("memroot.project-use", { name: "Brand new" })).output, { scope: "global", project: created.output.project, name: "Brand new", created: false });
+  assert.equal(creates().length, before + 1);
+  assert.equal(ctx.fake.state.projects.filter(project => project.name === "Brand new").length, 1);
+  // The key is the same for the same name, so a retried creation returns the first project.
+  const listed = ctx.fake.state.projects;
+  ctx.fake.state.projects = listed.filter(project => project.name !== "Brand new");
+  assert.equal((await ctx.call("memroot.project-use", { name: "Brand new" })).output.project, created.output.project);
+  assert.equal(creates().at(-1).arguments.idempotency_key, key);
+  ctx.fake.state.projects = listed;
+
+  // With "repository": true, the name binds the caller's repository and the global default stays.
+  const bound = await ctx.call("memroot.project-use", { name: "Existing", repository: true }, widget.nested);
+  assert.equal(bound.ok, true, bound.message);
+  assert.deepEqual(bound.output, { scope: "repository", key: "github.com/acme/widget", project: "p-existing", name: "Existing", created: false });
+  assert.deepEqual(await status(widget.main), { id: "p-existing", source: "repository", key: "github.com/acme/widget", name: "Existing" });
+  assert.deepEqual(await status(ctx.root), { id: created.output.project, source: "global", name: "Brand new" });
+
+  // Inputs that do not say what to do are refused before anything is sent.
+  const calls = ctx.fake.state.calls.length;
+  for (const [input, problem] of [
+    [{ name: "Existing", project: "p-existing" }, /either/],
+    [{ name: "" }, /name/],
+    [{ name: 7 }, /name/],
+    [{ name: "x".repeat(65) }, /64/],
+    [{ project: "p-1", repository: "yes" }, /repository/],
+    [{ project: "p-1", repository: true, global: true }, /repository/],
+    [{ project: "p-1", repo: true }, /repo/],
+  ]) {
+    const result = await ctx.call("memroot.project-use", input, widget.main);
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.message, problem, JSON.stringify(input));
+  }
+  // Outside any repository there is nothing to bind.
+  const outside = await ctx.call("memroot.project-use", { project: "p-1", repository: true });
+  assert.equal(outside.ok, false);
+  assert.match(outside.message, /git repository/);
+  assert.equal(ctx.fake.state.calls.length, calls);
+});
+
+test("memroot: with no project, memory commands fail with a message naming memroot.login and memroot.project-use", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  // Login selects a project; removing the global default leaves none.
+  assert.deepEqual((await ctx.call("memroot.project-use", { project: null })).output, { scope: "global", project: null });
   const widget = repository(ctx, "widget", "git@github.com:acme/widget.git");
   assert.deepEqual((await ctx.call("memroot.status", undefined, widget.worktree)).output.resolved_project, { id: null, source: "none" });
   for (const [name, input] of [["memroot.search", { query: "q" }], ["memroot.save", { title: "t", lesson: "l" }], ["memroot.feedback", { memory_id: "m1" }]]) {
     const calls = ctx.fake.state.calls.length;
     const result = await ctx.call(name, input, widget.worktree);
     assert.equal(result.ok, false, name);
-    for (const command of ["memroot.projects", "memroot.project-create", "memroot.project-use"]) assert.match(result.message, new RegExp(command.replace(".", "\\.")), name);
-    assert.match(result.message, /github\.com\/acme\/widget/);
-    assert.match(result.message, /ask the user/i);
+    assert.match(result.message, /No memroot project is selected/, name);
+    assert.match(result.message, /T3_BRIDGE_TIMEOUT_MS=600000 t3-bridge call memroot\.login/, name);
+    assert.match(result.message, /t3-bridge call memroot\.project-use '\{"name": "<project name>"\}'/, name);
+    assert.match(result.message, /do not choose or create a project/i, name);
+    assert.match(result.message, /continue the task without memory/i, name);
+    assert.doesNotMatch(result.message, /memroot\.project-create/, name);
     assert.equal(ctx.fake.state.calls.length, calls, name + " must not call the tool");
+    assert.equal(usageLines(ctx).at(-1).error, "no_project", name);
   }
   // Tools that take no project still work.
   assert.equal((await ctx.call("memroot.schema", undefined, widget.worktree)).ok, true);
   assert.equal((await ctx.call("memroot.projects", undefined, widget.worktree)).ok, true);
-  // An explicit project needs no binding.
+  // An explicit project needs no selection.
   assert.equal((await ctx.call("memroot.search", { query: "q", project: "p-explicit" }, widget.worktree)).ok, true);
-  // Outside a repository the message has no repository key but the same instructions.
+  // Outside a repository the message is the same.
   const outside = await ctx.call("memroot.search", { query: "q" });
   assert.equal(outside.ok, false);
-  assert.match(outside.message, /memroot\.project-use/);
+  assert.match(outside.message, /memroot\.login[^]*memroot\.project-use/);
 });
 
 // Short forms, git context and the usage log (spec "memroot ergonomics and usage stats", v1).
