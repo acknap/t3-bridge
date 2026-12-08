@@ -1,9 +1,14 @@
 // A local stand-in for memroot.dev used by tests/memroot.test.mjs: OAuth discovery, dynamic client
 // registration, an authorize endpoint that approves at once, a token endpoint with code + PKCE and
 // refresh grants, and a Streamable-HTTP MCP endpoint with the nine memroot tools.
+// memory_retrieve and memory_create declare the inputSchemas recorded from real memroot
+// (memroot-schemas.json) and refuse arguments that do not match them, as memroot does.
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+
+export const schemas = JSON.parse(readFileSync(new URL("./memroot-schemas.json", import.meta.url), "utf8"));
 
 const text = value => JSON.stringify(value);
 const tools = [
@@ -11,13 +16,90 @@ const tools = [
   { name: "projects_list", inputSchema: { type: "object", properties: {} } },
   { name: "projects_create", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
   // Different project property names on purpose: the plugin must find them from the schema.
-  { name: "memory_retrieve", inputSchema: { type: "object", properties: { query: { type: "string" }, project_id: { type: "string" } } } },
-  { name: "memory_create", inputSchema: { type: "object", properties: { content: { type: "string" }, project: { type: "string" } } } },
+  { name: "memory_retrieve", inputSchema: schemas.memory_retrieve },
+  { name: "memory_create", inputSchema: schemas.memory_create },
   { name: "memory_request_schema", inputSchema: { type: "object", properties: {} } },
   { name: "memory_archive", inputSchema: { type: "object", properties: { memory_id: { type: "string" } } } },
   { name: "memory_restore", inputSchema: { type: "object", properties: { memory_id: { type: "string" } } } },
   { name: "memory_feedback", inputSchema: { type: "object", properties: { memory_id: { type: "string" }, helpful: { type: "boolean" }, projectIds: { type: "array", items: { type: "string" } } } } },
 ];
+
+const isObject = value => typeof value === "object" && value !== null && !Array.isArray(value);
+const typeOk = (type, value) => ({
+  object: isObject(value), array: Array.isArray(value), string: typeof value === "string", boolean: typeof value === "boolean",
+  number: typeof value === "number", integer: Number.isInteger(value), null: value === null,
+})[type];
+
+/**
+ * The JSON Schema keywords memroot's schemas use (format is not checked); returns a list of issues.
+ * With `required` false, missing properties are not reported.
+ */
+export function validate(schema, value, path = "", required = true) {
+  const issues = [];
+  const at = path || "(root)";
+  if (schema.anyOf || schema.oneOf) {
+    const options = schema.anyOf ?? schema.oneOf;
+    const matching = options.filter(option => validate(option, value, path, required).length === 0).length;
+    if (schema.anyOf ? matching === 0 : matching !== 1) issues.push(at + ": matches no allowed shape");
+  }
+  if (schema.type !== undefined && ![schema.type].flat().some(type => typeOk(type, value))) return [...issues, at + ": expected " + schema.type];
+  if (schema.const !== undefined && value !== schema.const) issues.push(at + ": expected " + JSON.stringify(schema.const));
+  if (schema.enum && !schema.enum.includes(value)) issues.push(at + ": not one of " + schema.enum.join(", "));
+  if (typeof value === "string") {
+    if (schema.pattern && !new RegExp(schema.pattern, "u").test(value)) issues.push(at + ": does not match " + schema.pattern);
+    if (schema.minLength !== undefined && value.length < schema.minLength) issues.push(at + ": too short");
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) issues.push(at + ": too long");
+  }
+  if (typeof value === "number") {
+    if (schema.minimum !== undefined && value < schema.minimum) issues.push(at + ": below " + schema.minimum);
+    if (schema.maximum !== undefined && value > schema.maximum) issues.push(at + ": above " + schema.maximum);
+  }
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) issues.push(at + ": fewer than " + schema.minItems + " items");
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) issues.push(at + ": more than " + schema.maxItems + " items");
+    if (schema.items) value.forEach((item, index) => issues.push(...validate(schema.items, item, path + "[" + index + "]", required)));
+  }
+  if (isObject(value)) {
+    if (required) for (const key of schema.required ?? []) if (!(key in value)) issues.push(at + ": missing " + key);
+    for (const [key, item] of Object.entries(value)) {
+      const property = schema.properties?.[key];
+      if (property) issues.push(...validate(property, item, path ? path + "." + key : key, required));
+      else if (schema.additionalProperties === false) issues.push(at + ": unknown key " + key);
+    }
+  }
+  return issues;
+}
+
+/** Rules memroot enforces beyond the JSON Schema of memory_request (memroot.schema semantic_rules). */
+function semanticIssues(request) {
+  const issues = [];
+  const entities = new Set((request.entities ?? []).map(entity => entity.ref));
+  const evidence = new Map((request.evidence ?? []).map(item => [item.ref, item]));
+  const agentOnly = [...evidence.values()].every(item => item.kind !== "user_attestation");
+  for (const entity of request.entities ?? []) {
+    const repository = entity.identity?.repository_entity_id;
+    if (repository !== undefined && !entities.has(repository)) issues.push("entity " + entity.ref + ": unknown repository_entity_id " + repository);
+    if (["file", "directory"].includes(entity.subtype) && typeof entity.identity?.normalized_posix_path !== "string") issues.push("entity " + entity.ref + ": a file needs normalized_posix_path");
+  }
+  for (const assertion of request.assertions ?? []) {
+    if (schemas.assertion_type_by_predicate[assertion.predicate] !== assertion.assertion_type) issues.push(assertion.ref + ": assertion_type does not fit the predicate");
+    if (assertion.object?.literal && assertion.predicate !== "has_property") issues.push(assertion.ref + ": only has_property takes a literal");
+    for (const ref of assertion.evidence_refs ?? []) if (!evidence.has(ref)) issues.push(assertion.ref + ": unknown evidence " + ref);
+    if (agentOnly && (assertion.confidence > 0.8 || assertion.importance > 4)) issues.push(assertion.ref + ": agent_initiated caps confidence at 0.8 and importance at 4");
+  }
+  return issues;
+}
+
+/** The issues memroot would report for a call of `name` with `args`, for the two tools with recorded schemas. */
+export function argumentIssues(name, args) {
+  if (name === "memory_retrieve") return validate(schemas.memory_retrieve, args);
+  if (name !== "memory_create") return [];
+  // The tools/list inputSchema gives the required properties; memroot.schema's json_schema lists
+  // properties with defaults as required too, so it is checked for everything else.
+  const issues = validate(schemas.memory_create, args);
+  if (isObject(args?.memory_request)) issues.push(...validate(schemas.memory_request, args.memory_request, "memory_request", false), ...semanticIssues(args.memory_request));
+  return [...new Set(issues)];
+}
 
 export async function startFakeMemroot(options = {}) {
   const state = {
@@ -30,6 +112,8 @@ export async function startFakeMemroot(options = {}) {
     calls: [],
     grants: [],
     registrations: 0,
+    // What memory_retrieve returns in its pack; tests set it to control the number of hits.
+    pack: [],
   };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, base);
@@ -111,8 +195,14 @@ export async function startFakeMemroot(options = {}) {
         // Like real memroot: a call with an argument the tool's inputSchema does not declare is refused.
         const declared = Object.keys(tools.find(tool => tool.name === name)?.inputSchema.properties ?? {});
         const undeclared = name === "connection_status" && Object.keys(args ?? {}).some(key => !declared.includes(key));
+        const issues = argumentIssues(name, args);
+        const refusal = rules => ({ isError: true, content: [{ type: "text", text: text({ error: { code: "invalid_request", message: "Invalid or sensitive tool input. Fix the listed paths and retry.", issues: rules, retryable: false } }) }] });
         const result = undeclared
-          ? { isError: true, content: [{ type: "text", text: text({ error: { code: "invalid_request", message: "Invalid or sensitive tool input. Fix the listed paths and retry.", issues: [{ path: "(arguments)", rule: "arguments must be an object with only the documented keys" }], retryable: false } }) }] }
+          ? refusal([{ path: "(arguments)", rule: "arguments must be an object with only the documented keys" }])
+          : issues.length
+          ? refusal(issues.map(rule => ({ rule })))
+          : name === "memory_retrieve"
+          ? { content: [{ type: "text", text: text({ status: state.pack.length ? "ok" : "no_relevant_memories", pack: state.pack, arguments: args }) }] }
           : name === "connection_status"
           ? { content: [{ type: "text", text: text({ connected: true, account: "test@example.com" }) }] }
           : name === "memory_archive" && args.memory_id === "missing"

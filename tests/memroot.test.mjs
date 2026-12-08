@@ -22,14 +22,15 @@ function setup(t, base = "http://127.0.0.1:9") {
   const env = { ...process.env, HOME: home, CODEX_HOME: join(home, "alt"), T3_BRIDGE_HOME: state, PWD: root };
   delete env.T3_BRIDGE_TIMEOUT_MS;
   delete env.T3_BRIDGE_MCP_TOKEN;
+  delete env.T3CODE_THREAD_ID;
   const run = (args, options = {}) => {
     const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: { ...env, ...options.env }, input: options.input, timeout: 30_000 });
     if (result.error) throw result.error;
     return result;
   };
   // Commands run asynchronously so that the fake server in this process can answer them.
-  const runAsync = (args, cwd = root) => new Promise((resolveRun, reject) => {
-    execFile(process.execPath, [cli, ...args], { encoding: "utf8", cwd, env: { ...env, PWD: cwd }, timeout: 30_000 }, (error, stdout, stderr) => {
+  const runAsync = (args, cwd = root, extraEnv = {}) => new Promise((resolveRun, reject) => {
+    execFile(process.execPath, [cli, ...args], { encoding: "utf8", cwd, env: { ...env, PWD: cwd, ...extraEnv }, timeout: 30_000 }, (error, stdout, stderr) => {
       if (error && typeof error.code !== "number") reject(error);
       else resolveRun({ status: error ? error.code : 0, stdout, stderr });
     });
@@ -41,8 +42,8 @@ function setup(t, base = "http://127.0.0.1:9") {
   assert.equal(enabled.status, 0, enabled.stderr);
   const data = join(state, "data", "memroot");
   /** Runs a command from directory `cwd`: the parsed output on success, otherwise the error text. */
-  const call = async (name, input, cwd) => {
-    const result = await runAsync(["call", name, ...(input === undefined ? [] : [JSON.stringify(input)])], cwd);
+  const call = async (name, input, cwd, extraEnv) => {
+    const result = await runAsync(["call", name, ...(input === undefined ? [] : [JSON.stringify(input)])], cwd, extraEnv);
     if (result.status !== 0) return { ok: false, message: result.stderr, stdout: result.stdout };
     return { ok: true, output: result.stdout.trim() ? JSON.parse(result.stdout) : undefined, raw: result.stdout + result.stderr };
   };
@@ -108,7 +109,8 @@ const tokensOf = ctx => JSON.parse(readFileSync(join(ctx.data, "tokens.json"), "
 test("memroot: without a token, tool commands fail with a message naming memroot.login", async t => {
   const ctx = setup(t);
   for (const name of ["memroot.status", "memroot.search", "memroot.save", "memroot.projects"]) {
-    const result = await ctx.call(name, name === "memroot.search" ? { query: "x" } : undefined);
+    const input = { "memroot.search": { query: "x" }, "memroot.save": { title: "t", lesson: "l" } }[name];
+    const result = await ctx.call(name, input);
     assert.equal(result.ok, false, name);
     assert.match(result.message, /memroot\.login/, name);
   }
@@ -190,7 +192,7 @@ test("memroot: a pasted URL with the wrong state is refused", { skip: !hasScript
   assert.equal(existsSync(join(ctx.data, "tokens.json")), false);
 });
 
-test("memroot: tool commands pass their input through and fill the default project from the tool schema", { skip: !hasScript }, async t => {
+test("memroot: the other tool commands pass their input through and fill the default project from the tool schema", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
   const expect = async (name, input, tool) => {
     const result = await ctx.call(name, input);
@@ -201,9 +203,7 @@ test("memroot: tool commands pass their input through and fill the default proje
   await expect("memroot.projects", undefined, "projects_list");
   await expect("memroot.project-create", { name: "t3-bridge-test" }, "projects_create");
   await expect("memroot.schema", {}, "memory_request_schema");
-  // An explicit project passes through as given (with none, decision 11 makes these fail).
-  await expect("memroot.search", { query: "flaky test", project_id: "p-1" }, "memory_retrieve");
-  await expect("memroot.save", { content: "a decision", project: "p-1" }, "memory_create");
+  // memroot.search and memroot.save build memroot's input from their short forms (tests below).
   await expect("memroot.archive", { memory_id: "m1" }, "memory_archive");
   await expect("memroot.restore", { memory_id: "m1" }, "memory_restore");
   await expect("memroot.feedback", { memory_id: "m1", helpful: true, projectIds: ["p-1"] }, "memory_feedback");
@@ -212,13 +212,13 @@ test("memroot: tool commands pass their input through and fill the default proje
   assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-42" })).output, { scope: "global", project: "p-42" });
   assert.deepEqual((await ctx.call("memroot.project-use")).output, { resolved_project: { id: "p-42", source: "global" }, repository: null, global: "p-42" });
   await ctx.call("memroot.search", { query: "q" });
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { query: "q", project_id: "p-42" });
-  await ctx.call("memroot.save", { content: "c" });
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { content: "c", project: "p-42" });
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "p-42", retrieval_request: { schema_version: 1, query: "q" } });
+  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l" })).ok, true);
+  assert.equal(ctx.fake.state.calls.at(-1).arguments.project_id, "p-42");
   await ctx.call("memroot.feedback", { memory_id: "m1" });
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { memory_id: "m1", projectIds: ["p-42"] });
-  await ctx.call("memroot.search", { query: "q", project_id: "other" });
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { query: "q", project_id: "other" });
+  await ctx.call("memroot.search", { query: "q", project: "other" });
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "other", retrieval_request: { schema_version: 1, query: "q" } });
   await ctx.call("memroot.schema");
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, {});
 
@@ -242,7 +242,7 @@ test("memroot: an expired token is refreshed once and the call succeeds", { skip
 test("memroot: a token the server rejects is refreshed and the call retried", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
   ctx.fake.state.access.clear();
-  const result = await ctx.call("memroot.search", { query: "x", project_id: "p-1" });
+  const result = await ctx.call("memroot.search", { query: "x", project: "p-1" });
   assert.equal(result.ok, true, result.message);
   assert.deepEqual(ctx.fake.state.grants, ["authorization_code", "refresh_token"]);
 });
@@ -329,6 +329,7 @@ test("memroot: projects resolve per repository: explicit, then the repository bi
   const widget = repository(ctx, "widget", "https://user:secret@GitHub.com/acme/widget.git");
   const local = repository(ctx, "local");
   const lastArgs = () => ctx.fake.state.calls.at(-1).arguments;
+  const lastProject = () => lastArgs().project_id;
   const status = async cwd => {
     const result = await ctx.call("memroot.status", undefined, cwd);
     assert.equal(result.ok, true, result.message);
@@ -341,7 +342,7 @@ test("memroot: projects resolve per repository: explicit, then the repository bi
   for (const cwd of [widget.main, widget.worktree, widget.nested]) {
     assert.deepEqual(await status(cwd), { id: "p-widget", source: "repository", key: "github.com/acme/widget" }, cwd);
     assert.equal((await ctx.call("memroot.search", { query: "q" }, cwd)).ok, true);
-    assert.deepEqual(lastArgs(), { query: "q", project_id: "p-widget" }, cwd);
+    assert.equal(lastProject(), "p-widget", cwd);
   }
 
   // A repository without origin binds by the absolute path of its root, shared by its worktrees.
@@ -349,8 +350,8 @@ test("memroot: projects resolve per repository: explicit, then the repository bi
   assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-local" }, local.worktree)).output,
     { scope: "repository", key: root, project: "p-local" });
   assert.deepEqual(await status(local.main), { id: "p-local", source: "repository", key: root });
-  await ctx.call("memroot.save", { content: "c" }, local.nested);
-  assert.deepEqual(lastArgs(), { content: "c", project: "p-local" });
+  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l" }, local.nested)).ok, true);
+  assert.equal(lastProject(), "p-local");
 
   // With "global": true, project-use sets the global default even inside a repository.
   assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-global", global: true }, widget.worktree)).output,
@@ -359,11 +360,11 @@ test("memroot: projects resolve per repository: explicit, then the repository bi
   assert.deepEqual(await status(widget.worktree), { id: "p-widget", source: "repository", key: "github.com/acme/widget" });
   assert.deepEqual(await status(ctx.root), { id: "p-global", source: "global" });
   await ctx.call("memroot.search", { query: "q" }, ctx.root);
-  assert.deepEqual(lastArgs(), { query: "q", project_id: "p-global" });
+  assert.equal(lastProject(), "p-global");
 
   // An explicit project in the input wins over the binding.
-  await ctx.call("memroot.search", { query: "q", project_id: "p-explicit" }, widget.worktree);
-  assert.deepEqual(lastArgs(), { query: "q", project_id: "p-explicit" });
+  await ctx.call("memroot.search", { query: "q", project: "p-explicit" }, widget.worktree);
+  assert.equal(lastProject(), "p-explicit");
   // memroot.status uses the explicit project only locally: connection_status takes no arguments.
   const explicitStatus = await ctx.call("memroot.status", { project_id: "p-explicit" }, widget.worktree);
   assert.equal(explicitStatus.ok, true, explicitStatus.message);
@@ -383,7 +384,7 @@ test("memroot: with no binding and no default, memory commands ask for a project
   const ctx = await loggedIn(t);
   const widget = repository(ctx, "widget", "git@github.com:acme/widget.git");
   assert.deepEqual((await ctx.call("memroot.status", undefined, widget.worktree)).output.resolved_project, { id: null, source: "none" });
-  for (const [name, input] of [["memroot.search", { query: "q" }], ["memroot.save", { content: "c" }], ["memroot.feedback", { memory_id: "m1" }]]) {
+  for (const [name, input] of [["memroot.search", { query: "q" }], ["memroot.save", { title: "t", lesson: "l" }], ["memroot.feedback", { memory_id: "m1" }]]) {
     const calls = ctx.fake.state.calls.length;
     const result = await ctx.call(name, input, widget.worktree);
     assert.equal(result.ok, false, name);
@@ -396,9 +397,232 @@ test("memroot: with no binding and no default, memory commands ask for a project
   assert.equal((await ctx.call("memroot.schema", undefined, widget.worktree)).ok, true);
   assert.equal((await ctx.call("memroot.projects", undefined, widget.worktree)).ok, true);
   // An explicit project needs no binding.
-  assert.equal((await ctx.call("memroot.search", { query: "q", project_id: "p-explicit" }, widget.worktree)).ok, true);
+  assert.equal((await ctx.call("memroot.search", { query: "q", project: "p-explicit" }, widget.worktree)).ok, true);
   // Outside a repository the message has no repository key but the same instructions.
   const outside = await ctx.call("memroot.search", { query: "q" });
   assert.equal(outside.ok, false);
   assert.match(outside.message, /memroot\.project-use/);
+});
+
+// Short forms, git context and the usage log (spec "memroot ergonomics and usage stats", v1).
+
+const PROJECT = "0c71f51b-5b93-4980-ba9d-ca2bd25cdeb8";
+const KINDS = { decision: "architecture_decision", fix: "fix", failed_approach: "failed_approach", convention: "convention" };
+const usageLines = ctx => {
+  const file = join(ctx.data, "usage.jsonl");
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+};
+
+test("memroot: a short-form search sends memroot's retrieval_request with the query and paths", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const result = await ctx.call("memroot.search", { query: "deploy order of the database migration", paths: ["scripts/deploy.sh"], project: PROJECT });
+  assert.equal(result.ok, true, result.message);
+  // Outside any repository: no git context.
+  assert.deepEqual(ctx.fake.state.calls.at(-1), {
+    name: "memory_retrieve",
+    arguments: { project_id: PROJECT, retrieval_request: { schema_version: 1, query: "deploy order of the database migration", context: { paths: ["scripts/deploy.sh"] } } },
+  });
+  assert.deepEqual(result.output.pack, []);
+});
+
+test("memroot: a short-form save of each kind sends a valid memory_request", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const keys = new Set();
+  for (const kind of [...Object.keys(KINDS), undefined]) {
+    const input = { title: "Migrate before deploy " + kind, lesson: "Run the migration before the deploy.", project: PROJECT, ...(kind ? { kind } : {}) };
+    if (kind === "fix") Object.assign(input, { why: "The deploy failed on a missing column.", paths: ["scripts/deploy.sh"] });
+    const result = await ctx.call("memroot.save", input);
+    // The fake server refuses a memory_request that does not match memroot's recorded schema.
+    assert.equal(result.ok, true, kind + ": " + result.message);
+    const { name, arguments: args } = ctx.fake.state.calls.at(-1);
+    assert.equal(name, "memory_create");
+    assert.deepEqual(Object.keys(args).sort(), ["idempotency_key", "memory_request", "project_id"]);
+    assert.equal(args.project_id, PROJECT);
+    assert.ok(args.idempotency_key.length >= 16 && args.idempotency_key.length <= 128);
+    keys.add(args.idempotency_key);
+    const request = args.memory_request;
+    assert.equal(request.schema_version, 2);
+    assert.deepEqual(request.memory, { kind: KINDS[kind ?? "convention"], title: input.title, summary: input.lesson });
+    assert.equal(request.assertions.length, 1);
+    assert.equal(request.assertions[0].statement, input.lesson);
+    assert.equal(request.evidence[0].kind, "agent_initiated");
+    if (kind === "fix") {
+      assert.match(request.evidence[0].summary, /missing column/);
+      assert.match(request.evidence[0].summary, /scripts\/deploy\.sh/);
+    }
+    assert.equal(request.entities, undefined, "no git context outside a repository");
+  }
+  assert.equal(keys.size, 5, "each memory gets its own idempotency key");
+  // The same save again sends the same key, so a retry does not store a second memory.
+  await ctx.call("memroot.save", { title: "Migrate before deploy decision", lesson: "Run the migration before the deploy.", project: PROJECT, kind: "decision" });
+  assert.ok(keys.has(ctx.fake.state.calls.at(-1).arguments.idempotency_key));
+});
+
+test("memroot: inside a git repository search and save send the branch, HEAD and changed paths, never file contents", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  await ctx.call("memroot.project-use", { project: PROJECT });
+  const repo = join(ctx.root, "repo");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  git(repo, "init", "-q", "-b", "feature/context");
+  git(repo, "remote", "add", "origin", "git@github.com:acme/widget.git");
+  writeFileSync(join(repo, "src", "kept.txt"), "COMMITTED-CONTENT-7f3a\n");
+  writeFileSync(join(repo, "src", "changed.txt"), "COMMITTED-CONTENT-8b2c\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "init");
+  const head = git(repo, "rev-parse", "HEAD");
+  writeFileSync(join(repo, "src", "changed.txt"), "MODIFIED-CONTENT-1d9e\n");
+  mkdirSync(join(repo, "notes"));
+  writeFileSync(join(repo, "notes", "new.txt"), "UNTRACKED-CONTENT-5c4a\n");
+  const changed = ["notes/new.txt", "src/changed.txt"];
+
+  // Called from a subfolder: paths are still relative to the repository root.
+  const search = await ctx.call("memroot.search", { query: "widget build" }, join(repo, "src"));
+  assert.equal(search.ok, true, search.message);
+  const request = ctx.fake.state.calls.at(-1).arguments.retrieval_request;
+  assert.deepEqual(request.git_state, { repository_entity_id: "github.com/acme/widget", commit_oid: head, changed_paths: changed });
+  assert.match(request.context.task, /feature\/context/);
+
+  const save = await ctx.call("memroot.save", { title: "Widget build", lesson: "The widget builds with make.", paths: ["Makefile"] }, join(repo, "src"));
+  assert.equal(save.ok, true, save.message);
+  const entities = ctx.fake.state.calls.at(-1).arguments.memory_request.entities;
+  const bySubtype = subtype => entities.filter(entity => entity.subtype === subtype).map(entity => entity.identity);
+  assert.deepEqual(bySubtype("repository"), [{ normalized_remote_or_local_repository_identity: "github.com/acme/widget" }]);
+  assert.deepEqual(bySubtype("branch").map(identity => identity.ref_name), ["feature/context"]);
+  assert.deepEqual(bySubtype("commit").map(identity => identity.commit_oid), [head]);
+  assert.deepEqual(bySubtype("file").map(identity => identity.normalized_posix_path).sort(), ["Makefile", ...changed]);
+
+  const sent = JSON.stringify(ctx.fake.state.calls);
+  for (const content of ["COMMITTED-CONTENT-7f3a", "COMMITTED-CONTENT-8b2c", "MODIFIED-CONTENT-1d9e", "UNTRACKED-CONTENT-5c4a"]) assert.ok(!sent.includes(content), content);
+  assert.ok(!sent.includes("src/kept.txt"), "unchanged files are not sent");
+});
+
+test("memroot: outside a git repository no git context is sent", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const outside = join(ctx.root, "plain");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "file.txt"), "x");
+  assert.equal((await ctx.call("memroot.search", { query: "q", project: PROJECT }, outside)).ok, true);
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments.retrieval_request, { schema_version: 1, query: "q" });
+  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", project: PROJECT }, outside)).ok, true);
+  const request = ctx.fake.state.calls.at(-1).arguments.memory_request;
+  assert.equal(request.entities, undefined);
+  assert.ok(!JSON.stringify(request).includes("file.txt"));
+});
+
+test("memroot: old nested inputs and unknown keys fail with a message that shows the short form", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const searchForm = /memroot\.search takes only[^]*\{"query": /;
+  const saveForm = /memroot\.save takes only[^]*\{"title": [^]*"lesson": [^]*"kind": [^]*decision[^]*fix[^]*failed_approach[^]*convention/;
+  const cases = [
+    ["memroot.search", { retrieval_request: { schema_version: 1, query: "q" } }, searchForm, /retrieval_request/],
+    ["memroot.search", { query: "q", project_id: PROJECT }, searchForm, /project_id/],
+    ["memroot.search", { query: "q", task: "x" }, searchForm, /task/],
+    ["memroot.search", {}, searchForm, /query/],
+    ["memroot.search", { query: "" }, searchForm, /query/],
+    ["memroot.search", { query: "q", paths: "src" }, searchForm, /paths/],
+    ["memroot.save", { idempotency_key: "k".repeat(20), memory_request: { schema_version: 2 } }, saveForm, /memory_request/],
+    ["memroot.save", { title: "t", lesson: "l", summary: "s" }, saveForm, /summary/],
+    ["memroot.save", { title: "t" }, saveForm, /lesson/],
+    ["memroot.save", { title: "t", lesson: "l", kind: "root_cause" }, saveForm, /root_cause/],
+    ["memroot.save", { title: "t", lesson: "l", why: 3 }, saveForm, /why/],
+  ];
+  for (const [name, input, form, problem] of cases) {
+    const calls = ctx.fake.state.calls.length;
+    const result = await ctx.call(name, input);
+    assert.equal(result.ok, false, name + " " + JSON.stringify(input));
+    assert.match(result.message, form, JSON.stringify(input));
+    assert.match(result.message, problem, JSON.stringify(input));
+    assert.equal(ctx.fake.state.calls.length, calls, "nothing is sent for " + JSON.stringify(input));
+  }
+});
+
+test("memroot: every call writes one private usage line without the query or memory text", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const thread = { T3CODE_THREAD_ID: "thread-1" };
+  ctx.fake.state.pack = [{ memory_id: "m1" }, { memory_id: "m2" }];
+  const before = usageLines(ctx).length;
+  assert.equal((await ctx.call("memroot.search", { query: "SECRET-QUERY-6e1f", project: PROJECT }, undefined, thread)).ok, true);
+  ctx.fake.state.pack = [];
+  assert.equal((await ctx.call("memroot.search", { query: "SECRET-QUERY-6e1f", project: PROJECT })).ok, true);
+  assert.equal((await ctx.call("memroot.save", { title: "SECRET-TITLE-2b7d", lesson: "SECRET-LESSON-9a0c", project: PROJECT }, undefined, thread)).ok, true);
+  assert.equal((await ctx.call("memroot.save", { title: "SECRET-TITLE-2b7d" }, undefined, thread)).ok, false);
+  assert.equal((await ctx.call("memroot.archive", { memory_id: "missing" })).ok, false);
+  assert.equal((await ctx.call("memroot.schema")).ok, true);
+
+  const lines = usageLines(ctx).slice(before);
+  assert.equal(lines.length, 6);
+  for (const line of lines) assert.match(line.time, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  const strip = ({ time, ...rest }) => rest;
+  assert.deepEqual(lines.map(strip), [
+    { command: "memroot.search", ok: true, hits: 2, thread: "thread-1" },
+    { command: "memroot.search", ok: true, hits: 0 },
+    { command: "memroot.save", ok: true, thread: "thread-1" },
+    { command: "memroot.save", ok: false, error: "invalid_input", thread: "thread-1" },
+    { command: "memroot.archive", ok: false },
+    { command: "memroot.schema", ok: true },
+  ]);
+  const text = readFileSync(join(ctx.data, "usage.jsonl"), "utf8");
+  for (const secret of ["SECRET-QUERY-6e1f", "SECRET-TITLE-2b7d", "SECRET-LESSON-9a0c"]) assert.ok(!text.includes(secret), secret);
+  assert.equal(statSync(join(ctx.data, "usage.jsonl")).mode & 0o777, 0o600);
+});
+
+test("memroot: memroot's own error code reaches the usage log", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  // A short form the plugin accepts but memroot refuses: a path memroot's schema does not allow.
+  const result = await ctx.call("memroot.search", { query: "q", paths: ["/etc/passwd"], project: PROJECT });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /invalid_request/);
+  assert.deepEqual(usageLines(ctx).at(-1).error, "invalid_request");
+});
+
+test("memroot: the usage log keeps the newest 10 000 lines", async t => {
+  const ctx = setup(t);
+  mkdirSync(ctx.data, { recursive: true });
+  const old = Array.from({ length: 10_001 }, (_, index) => JSON.stringify({ time: "2026-01-01T00:00:00.000Z", command: "memroot.search", ok: true, hits: 0, n: index }));
+  writeFileSync(join(ctx.data, "usage.jsonl"), old.join("\n") + "\n", { mode: 0o600 });
+  assert.equal((await ctx.call("memroot.stats")).ok, true);
+  const lines = usageLines(ctx);
+  assert.equal(lines.length, 10_000);
+  assert.equal(lines[0].n, 2);
+  assert.equal(lines.at(-1).command, "memroot.stats");
+  assert.equal(statSync(join(ctx.data, "usage.jsonl")).mode & 0o777, 0o600);
+});
+
+test("memroot: memroot.stats counts calls, hits, saves and threads in the usage log", async t => {
+  const ctx = setup(t);
+  // Without a log, stats reports zero calls.
+  const empty = await ctx.call("memroot.stats");
+  assert.equal(empty.ok, true, empty.message);
+  assert.equal(empty.output.calls, 0);
+  const fixture = [
+    { time: "2026-12-06T23:59:59.000Z", command: "memroot.search", ok: true, hits: 3, thread: "a" },
+    { time: "2026-12-07T08:00:00.000Z", command: "memroot.search", ok: true, hits: 0, thread: "a" },
+    { time: "2026-12-07T09:00:00.000Z", command: "memroot.search", ok: false, error: "rate_limited", thread: "b" },
+    { time: "2026-12-07T10:00:00.000Z", command: "memroot.search", ok: true, hits: 1 },
+    { time: "2026-12-07T11:00:00.000Z", command: "memroot.save", ok: true, thread: "b" },
+    { time: "2026-12-07T12:00:00.000Z", command: "memroot.save", ok: false, error: "invalid_input", thread: "c" },
+    { time: "2026-12-08T00:00:00.000Z", command: "memroot.save", ok: true },
+    { time: "2026-12-08T01:00:00.000Z", command: "memroot.status", ok: true, thread: "a" },
+  ];
+  // The fixture replaces the log, including the line of the call above; stats counts the log as it was before its own call.
+  writeFileSync(join(ctx.data, "usage.jsonl"), fixture.map(line => JSON.stringify(line)).join("\n") + "\n", { mode: 0o600 });
+  const result = await ctx.call("memroot.stats");
+  assert.equal(result.ok, true, result.message);
+  assert.deepEqual(result.output, {
+    log: join(ctx.data, "usage.jsonl"),
+    calls: 8,
+    failed: 2,
+    from: "2026-12-06T23:59:59.000Z",
+    to: "2026-12-08T01:00:00.000Z",
+    by_command: { "memroot.search": 4, "memroot.save": 3, "memroot.status": 1 },
+    by_day: {
+      "2026-12-06": { "memroot.search": 1 },
+      "2026-12-07": { "memroot.search": 3, "memroot.save": 2 },
+      "2026-12-08": { "memroot.save": 1, "memroot.status": 1 },
+    },
+    searches: { calls: 4, succeeded: 3, with_hits: 2, hit_share: 0.667 },
+    saves: 2,
+    saves_failed: 1,
+    threads: 3,
+  });
 });

@@ -13,12 +13,13 @@
     "memroot.projects": { "run": "bin/memroot.mjs", "description": "List memroot projects" },
     "memroot.project-create": { "run": "bin/memroot.mjs", "description": "Create a memroot project" },
     "memroot.project-use": { "run": "bin/memroot.mjs", "description": "Bind a project to the current repository, given as {\"project\": \"<project id>\"}; add \"global\": true for the default of every folder; {} shows the binding, {\"project\": null} removes it" },
-    "memroot.search": { "run": "bin/memroot.mjs", "description": "Search memories relevant to a task" },
-    "memroot.save": { "run": "bin/memroot.mjs", "description": "Save a memory: a durable decision, fix or failed approach" },
-    "memroot.schema": { "run": "bin/memroot.mjs", "description": "Show the format memroot.save expects" },
+    "memroot.search": { "run": "bin/memroot.mjs", "description": "Search memories relevant to a task, given as {\"query\": \"<one sentence>\"}; optional \"paths\" and \"project\"" },
+    "memroot.save": { "run": "bin/memroot.mjs", "description": "Save a memory, given as {\"title\": \"...\", \"lesson\": \"<one or two sentences>\"}; optional \"kind\" (decision, fix, failed_approach, convention), \"why\", \"paths\", \"project\"" },
+    "memroot.schema": { "run": "bin/memroot.mjs", "description": "Show memroot's own memory format, which memroot.save builds for you" },
     "memroot.archive": { "run": "bin/memroot.mjs", "description": "Archive a memory" },
     "memroot.restore": { "run": "bin/memroot.mjs", "description": "Restore an archived memory" },
-    "memroot.feedback": { "run": "bin/memroot.mjs", "description": "Rate whether a memory helped" }
+    "memroot.feedback": { "run": "bin/memroot.mjs", "description": "Rate whether a memory helped" },
+    "memroot.stats": { "run": "bin/memroot.mjs", "description": "Summarize the local usage log: calls per command and day, search hit share, saves and threads" }
   },
   "config": {
     "baseUrl": { "type": "string", "description": "Address of the memroot service", "default": "https://api.memroot.dev" },

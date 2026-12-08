@@ -1,0 +1,1654 @@
+{
+ "_source": "Recorded from api.memroot.dev on 2026-12-08: inputSchema of memory_create and memory_retrieve from tools/list, and json_schema of memory_request_schema (schema_version 2).",
+ "memory_create": {
+  "type": "object",
+  "properties": {
+   "project_id": {
+    "type": "string",
+    "format": "uuid",
+    "description": "The selected project_id (see projects_list); never guessed or inferred from a folder."
+   },
+   "capture_selection": {
+    "type": "object",
+    "description": "Memroot CLI capture only; never invented by a live agent, not stored or logged."
+   },
+   "dry_run": {
+    "type": "boolean",
+    "description": "Validate without storing or using the idempotency_key; graph conflicts surface only on the real call."
+   },
+   "idempotency_key": {
+    "type": "string",
+    "minLength": 16,
+    "maxLength": 128,
+    "description": "Retry with the same key and identical memory_request: a refusal with error.retryable true stored nothing. Do not retry when error.retryable is false: fix the request as error.message says (after graph_conflict, valid_time_in_future or invalid input the same key may carry the fix; after idempotency_conflict use a new key)."
+   },
+   "memory_request": {
+    "type": "object",
+    "description": "Enums and bounds are listed; role, entity and cap rules are server-enforced (memory_request_schema).",
+    "properties": {
+     "schema_version": {
+      "type": "number",
+      "enum": [
+       1,
+       2
+      ],
+      "description": "2 is current; 1 needs valid_time."
+     },
+     "memory": {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "type": "string",
+        "enum": [
+         "architecture_decision",
+         "invariant",
+         "convention",
+         "bug",
+         "root_cause",
+         "fix",
+         "failed_approach",
+         "preference",
+         "code_landmark",
+         "ownership_boundary",
+         "procedure"
+        ]
+       },
+       "title": {
+        "type": "string"
+       },
+       "summary": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind",
+       "title",
+       "summary"
+      ]
+     },
+     "entities": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "assertions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+       "type": "object",
+       "properties": {
+        "ref": {
+         "type": "string"
+        },
+        "assertion_type": {
+         "type": "string",
+         "enum": [
+          "descriptive",
+          "normative",
+          "causal",
+          "remedial",
+          "preference",
+          "ownership",
+          "location"
+         ],
+         "description": "Set by predicate: has_property descriptive; requires/forbids/recommends normative."
+        },
+        "predicate": {
+         "type": "string",
+         "enum": [
+          "has_property",
+          "uses",
+          "depends_on",
+          "implements",
+          "applies_to",
+          "part_of",
+          "requires",
+          "forbids",
+          "recommends",
+          "causes",
+          "fails_because",
+          "fixes",
+          "avoids",
+          "prefers",
+          "disfavors",
+          "owns",
+          "maintains",
+          "located_in",
+          "defined_in"
+         ]
+        },
+        "statement": {
+         "type": "string"
+        },
+        "subject": {
+         "type": "object"
+        },
+        "object": {
+         "type": "object"
+        },
+        "confidence": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1,
+         "description": "At most 0.8 with agent_initiated evidence."
+        },
+        "importance": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 5,
+         "description": "At most 4 with agent_initiated evidence."
+        },
+        "git_applicability": {
+         "type": "object"
+        },
+        "evidence_refs": {
+         "type": "array",
+         "minItems": 1,
+         "items": {
+          "type": "string"
+         }
+        },
+        "provenance_refs": {
+         "type": "array",
+         "minItems": 1,
+         "items": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "ref",
+        "assertion_type",
+        "predicate",
+        "statement",
+        "subject",
+        "object",
+        "confidence",
+        "importance",
+        "git_applicability",
+        "evidence_refs"
+       ]
+      }
+     },
+     "assertion_relations": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "memory_relations": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "enum": [
+          "supersedes"
+         ]
+        },
+        "target_memory_id": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 256
+        },
+        "evidence_refs": {
+         "type": "array",
+         "minItems": 1,
+         "maxItems": 16,
+         "items": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "type",
+        "target_memory_id",
+        "evidence_refs"
+       ]
+      }
+     },
+     "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "object",
+       "properties": {
+        "ref": {
+         "type": "string"
+        },
+        "kind": {
+         "type": "string",
+         "enum": [
+          "user_attestation",
+          "agent_initiated"
+         ]
+        },
+        "locator_version": {
+         "type": "number",
+         "enum": [
+          1
+         ]
+        },
+        "locator": {
+         "type": "object"
+        },
+        "summary": {
+         "type": "string",
+         "description": "What the lesson rests on: what you saw, ran or read, or what the user said and why; not that they asked to save it."
+        }
+       },
+       "required": [
+        "ref",
+        "kind",
+        "locator_version",
+        "locator",
+        "summary"
+       ]
+      }
+     },
+     "provenance": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "object",
+       "properties": {
+        "ref": {
+         "type": "string"
+        },
+        "origin": {
+         "type": "string",
+         "enum": [
+          "direct_api"
+         ]
+        },
+        "source_id": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 256
+        }
+       },
+       "required": [
+        "ref",
+        "origin"
+       ]
+      }
+     }
+    },
+    "required": [
+     "schema_version",
+     "memory",
+     "assertions",
+     "evidence"
+    ]
+   }
+  },
+  "required": [
+   "project_id",
+   "idempotency_key",
+   "memory_request"
+  ],
+  "additionalProperties": false
+ },
+ "memory_retrieve": {
+  "type": "object",
+  "properties": {
+   "project_id": {
+    "type": "string",
+    "format": "uuid",
+    "description": "The selected project_id (see projects_list); never guessed or inferred from a folder."
+   },
+   "retrieval_request": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+     "schema_version": {
+      "type": "number",
+      "const": 1
+     },
+     "query": {
+      "type": "string",
+      "description": "Write the query yourself: one sentence under 20 words naming the symptom, component and exact code identifiers; never the user's message, code, logs, stack traces, timestamps, record IDs, secrets or personal data."
+     },
+     "context": {
+      "type": "object",
+      "properties": {
+       "task": {
+        "type": "string"
+       },
+       "paths": {
+        "maxItems": 32,
+        "type": "array",
+        "items": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 512,
+         "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*(?:^|\\/)\\.\\.(?:\\/|$))[^\\\\]+$"
+        }
+       }
+      },
+      "additionalProperties": false,
+      "description": "Add context.task (5-15 words of your own) and, when known, context.paths (up to 32 repository-relative paths); omit unknown fields; never paste the user's message, conversation, file contents, logs, secrets or personal data."
+     },
+     "git_state": {
+      "default": null,
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "repository_entity_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+         },
+         "commit_oid": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40,128}$"
+         },
+         "changed_paths": {
+          "default": [],
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+           "type": "string",
+           "maxLength": 1024,
+           "pattern": "^(?!\\/)(?!.*(?:^|\\/)\\.\\.(?:\\/|$)).+$"
+          }
+         }
+        },
+        "required": [
+         "repository_entity_id",
+         "commit_oid"
+        ],
+        "additionalProperties": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "budget": {
+      "default": {
+       "max_items": 8,
+       "max_characters": 12000,
+       "max_assertions_per_memory": 4,
+       "max_evidence_per_item": 3,
+       "max_provenance_per_item": 2
+      },
+      "type": "object",
+      "properties": {
+       "max_items": {
+        "default": 8,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 20
+       },
+       "max_characters": {
+        "default": 12000,
+        "type": "integer",
+        "minimum": 512,
+        "maximum": 32000
+       },
+       "max_assertions_per_memory": {
+        "default": 4,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+       },
+       "max_evidence_per_item": {
+        "default": 3,
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5
+       },
+       "max_provenance_per_item": {
+        "default": 2,
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 3
+       }
+      },
+      "additionalProperties": false
+     },
+     "consistency": {
+      "default": {
+       "d1_bookmark": null
+      },
+      "type": "object",
+      "properties": {
+       "d1_bookmark": {
+        "default": null,
+        "anyOf": [
+         {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "required": [
+     "schema_version",
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "required": [
+   "project_id",
+   "retrieval_request"
+  ],
+  "additionalProperties": false
+ },
+ "memory_request": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "schema_version": {
+    "type": "number",
+    "enum": [
+     1,
+     2
+    ]
+   },
+   "memory": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "architecture_decision",
+       "invariant",
+       "convention",
+       "bug",
+       "root_cause",
+       "fix",
+       "failed_approach",
+       "preference",
+       "code_landmark",
+       "ownership_boundary",
+       "procedure"
+      ]
+     },
+     "title": {
+      "type": "string"
+     },
+     "summary": {
+      "type": "string"
+     },
+     "valid_time": {
+      "type": "object",
+      "properties": {
+       "from": {
+        "anyOf": [
+         {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+         },
+         {
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?:Z))$"
+         }
+        ]
+       },
+       "to": {
+        "anyOf": [
+         {
+          "anyOf": [
+           {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+           },
+           {
+            "type": "string",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?:Z))$"
+           }
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "from",
+       "to"
+      ],
+      "additionalProperties": false
+     },
+     "provenance_refs": {
+      "default": [],
+      "maxItems": 64,
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[a-z0-9_-]{1,64}$"
+      }
+     }
+    },
+    "required": [
+     "kind",
+     "title",
+     "summary"
+    ],
+    "additionalProperties": false
+   },
+   "entities": {
+    "maxItems": 128,
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "ref": {
+       "type": "string",
+       "pattern": "^[a-z0-9_-]{1,64}$"
+      },
+      "family": {
+       "type": "string",
+       "enum": [
+        "code",
+        "engineering"
+       ]
+      },
+      "subtype": {
+       "type": "string",
+       "enum": [
+        "repository",
+        "module",
+        "directory",
+        "file",
+        "symbol",
+        "commit",
+        "branch",
+        "release",
+        "dependency",
+        "service",
+        "endpoint",
+        "database",
+        "index",
+        "queue",
+        "bucket",
+        "worker",
+        "pull_request",
+        "issue",
+        "concept",
+        "technology",
+        "framework",
+        "library",
+        "language",
+        "protocol",
+        "configuration",
+        "environment",
+        "region",
+        "incident",
+        "error",
+        "behavior",
+        "test",
+        "command",
+        "document",
+        "adr"
+       ]
+      },
+      "name": {
+       "type": "string"
+      },
+      "identity": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "normalized_remote_or_local_repository_identity": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "normalized_remote_or_local_repository_identity"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "repository_entity_id": {
+           "type": "string"
+          },
+          "commit_oid": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "repository_entity_id",
+          "commit_oid"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "repository_entity_id": {
+           "type": "string"
+          },
+          "ref_name": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "repository_entity_id",
+          "ref_name"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "repository_entity_id": {
+           "type": "string"
+          },
+          "normalized_posix_path": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "repository_entity_id",
+          "normalized_posix_path"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "repository_entity_id": {
+           "type": "string"
+          },
+          "language": {
+           "type": "string"
+          },
+          "fully_qualified_symbol": {
+           "type": "string"
+          },
+          "signature_hash": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "repository_entity_id",
+          "language",
+          "fully_qualified_symbol"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "service_entity_id": {
+           "type": "string"
+          },
+          "method": {
+           "type": "string",
+           "pattern": "^[!#$%&'*+\\-.^_\\x60|~0-9A-Z]+$"
+          },
+          "normalized_route_template": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "service_entity_id",
+          "method",
+          "normalized_route_template"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "normalized_name": {
+           "type": "string"
+          },
+          "parent_entity_id": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "normalized_name"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "required": [
+      "ref",
+      "family",
+      "subtype",
+      "name",
+      "identity"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "assertions": {
+    "minItems": 1,
+    "maxItems": 8,
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "ref": {
+       "type": "string",
+       "pattern": "^[a-z0-9_-]{1,64}$"
+      },
+      "assertion_type": {
+       "type": "string",
+       "enum": [
+        "descriptive",
+        "normative",
+        "causal",
+        "remedial",
+        "preference",
+        "ownership",
+        "location"
+       ]
+      },
+      "predicate": {
+       "type": "string",
+       "enum": [
+        "has_property",
+        "uses",
+        "depends_on",
+        "implements",
+        "applies_to",
+        "part_of",
+        "requires",
+        "forbids",
+        "recommends",
+        "causes",
+        "fails_because",
+        "fixes",
+        "avoids",
+        "prefers",
+        "disfavors",
+        "owns",
+        "maintains",
+        "located_in",
+        "defined_in"
+       ]
+      },
+      "statement": {
+       "type": "string"
+      },
+      "subject": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "entity_ref": {
+           "type": "string",
+           "pattern": "^[a-z0-9_-]{1,64}$"
+          }
+         },
+         "required": [
+          "entity_ref"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "existing_entity_id": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 256
+          }
+         },
+         "required": [
+          "existing_entity_id"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "context_entity": {
+           "type": "string",
+           "enum": [
+            "tenant",
+            "project",
+            "caller"
+           ]
+          }
+         },
+         "required": [
+          "context_entity"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      },
+      "object": {
+       "anyOf": [
+        {
+         "anyOf": [
+          {
+           "type": "object",
+           "properties": {
+            "entity_ref": {
+             "type": "string",
+             "pattern": "^[a-z0-9_-]{1,64}$"
+            }
+           },
+           "required": [
+            "entity_ref"
+           ],
+           "additionalProperties": false
+          },
+          {
+           "type": "object",
+           "properties": {
+            "existing_entity_id": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 256
+            }
+           },
+           "required": [
+            "existing_entity_id"
+           ],
+           "additionalProperties": false
+          },
+          {
+           "type": "object",
+           "properties": {
+            "context_entity": {
+             "type": "string",
+             "enum": [
+              "tenant",
+              "project",
+              "caller"
+             ]
+            }
+           },
+           "required": [
+            "context_entity"
+           ],
+           "additionalProperties": false
+          }
+         ]
+        },
+        {
+         "type": "object",
+         "properties": {
+          "literal": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "boolean",
+              "integer",
+              "decimal",
+              "string",
+              "semver",
+              "duration_ms"
+             ]
+            },
+            "value": {
+             "type": [
+              "boolean",
+              "number",
+              "string"
+             ]
+            }
+           },
+           "required": [
+            "type",
+            "value"
+           ],
+           "additionalProperties": false
+          },
+          "qualifier": {
+           "type": "string",
+           "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          }
+         },
+         "required": [
+          "literal",
+          "qualifier"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      },
+      "confidence": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 1
+      },
+      "importance": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 5
+      },
+      "valid_time": {
+       "type": "object",
+       "properties": {
+        "from": {
+         "anyOf": [
+          {
+           "type": "string",
+           "format": "date-time",
+           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          {
+           "type": "string",
+           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?:Z))$"
+          }
+         ]
+        },
+        "to": {
+         "anyOf": [
+          {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date-time",
+             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            {
+             "type": "string",
+             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?:Z))$"
+            }
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "from",
+        "to"
+       ],
+       "additionalProperties": false
+      },
+      "git_applicability": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "rule": {
+           "type": "string",
+           "const": "all_commits"
+          }
+         },
+         "required": [
+          "rule"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "rule": {
+           "type": "string",
+           "enum": [
+            "at_commit",
+            "descendants_of"
+           ]
+          },
+          "repository_entity_id": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 256
+          },
+          "commit_oid": {
+           "type": "string",
+           "pattern": "^[a-f0-9]{40,128}$"
+          }
+         },
+         "required": [
+          "rule",
+          "repository_entity_id",
+          "commit_oid"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "rule": {
+           "type": "string",
+           "const": "until_descendant"
+          },
+          "repository_entity_id": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 256
+          },
+          "from_commit_oid": {
+           "type": "string",
+           "pattern": "^[a-f0-9]{40,128}$"
+          },
+          "until_commit_oid": {
+           "type": "string",
+           "pattern": "^[a-f0-9]{40,128}$"
+          }
+         },
+         "required": [
+          "rule",
+          "repository_entity_id",
+          "from_commit_oid",
+          "until_commit_oid"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "rule": {
+           "type": "string",
+           "const": "path_or_symbol_present"
+          },
+          "repository_entity_id": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 256
+          },
+          "path": {
+           "anyOf": [
+            {
+             "type": "string",
+             "maxLength": 1024
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "symbol_entity_id": {
+           "anyOf": [
+            {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 256
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "content_sha256": {
+           "anyOf": [
+            {
+             "type": "string",
+             "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "rule",
+          "repository_entity_id",
+          "path",
+          "symbol_entity_id",
+          "content_sha256"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "rule": {
+           "type": "string",
+           "const": "release_range"
+          },
+          "repository_entity_id": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 256
+          },
+          "lower": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "version": {
+               "type": "string",
+               "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+              },
+              "inclusive": {
+               "type": "boolean"
+              }
+             },
+             "required": [
+              "version",
+              "inclusive"
+             ],
+             "additionalProperties": false
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "upper": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "version": {
+               "type": "string",
+               "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+              },
+              "inclusive": {
+               "type": "boolean"
+              }
+             },
+             "required": [
+              "version",
+              "inclusive"
+             ],
+             "additionalProperties": false
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "rule",
+          "repository_entity_id",
+          "lower",
+          "upper"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      },
+      "evidence_refs": {
+       "minItems": 1,
+       "maxItems": 128,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_-]{1,64}$"
+       }
+      },
+      "provenance_refs": {
+       "minItems": 1,
+       "maxItems": 64,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_-]{1,64}$"
+       }
+      }
+     },
+     "required": [
+      "ref",
+      "assertion_type",
+      "predicate",
+      "statement",
+      "subject",
+      "object",
+      "confidence",
+      "importance",
+      "git_applicability",
+      "evidence_refs",
+      "provenance_refs"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "assertion_relations": {
+    "maxItems": 128,
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "enum": [
+        "depends_on",
+        "confirms",
+        "contradicts",
+        "supersedes",
+        "refines"
+       ]
+      },
+      "source": {
+       "type": "object",
+       "properties": {
+        "assertion_ref": {
+         "type": "string",
+         "pattern": "^[a-z0-9_-]{1,64}$"
+        }
+       },
+       "required": [
+        "assertion_ref"
+       ],
+       "additionalProperties": false
+      },
+      "target": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "assertion_ref": {
+           "type": "string",
+           "pattern": "^[a-z0-9_-]{1,64}$"
+          }
+         },
+         "required": [
+          "assertion_ref"
+         ],
+         "additionalProperties": false
+        },
+        {
+         "type": "object",
+         "properties": {
+          "existing_assertion_id": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 256
+          }
+         },
+         "required": [
+          "existing_assertion_id"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      },
+      "evidence_refs": {
+       "minItems": 1,
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_-]{1,64}$"
+       }
+      }
+     },
+     "required": [
+      "type",
+      "source",
+      "target",
+      "evidence_refs"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "memory_relations": {
+    "maxItems": 16,
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string",
+       "const": "supersedes"
+      },
+      "target_memory_id": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 256
+      },
+      "evidence_refs": {
+       "minItems": 1,
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_-]{1,64}$"
+       }
+      }
+     },
+     "required": [
+      "type",
+      "target_memory_id",
+      "evidence_refs"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "evidence": {
+    "minItems": 1,
+    "maxItems": 128,
+    "type": "array",
+    "items": {
+     "oneOf": [
+      {
+       "type": "object",
+       "properties": {
+        "ref": {
+         "type": "string",
+         "pattern": "^[a-z0-9_-]{1,64}$"
+        },
+        "kind": {
+         "type": "string",
+         "const": "user_attestation"
+        },
+        "locator_version": {
+         "type": "number",
+         "const": 1
+        },
+        "locator": {
+         "type": "object",
+         "properties": {},
+         "additionalProperties": false,
+         "description": "locator takes no keys: send {} and name files in the summary or statement."
+        },
+        "summary": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "ref",
+        "kind",
+        "locator_version",
+        "locator",
+        "summary"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "ref": {
+         "type": "string",
+         "pattern": "^[a-z0-9_-]{1,64}$"
+        },
+        "kind": {
+         "type": "string",
+         "const": "agent_initiated"
+        },
+        "locator_version": {
+         "type": "number",
+         "const": 1
+        },
+        "locator": {
+         "type": "object",
+         "properties": {},
+         "additionalProperties": false,
+         "description": "locator takes no keys: send {} and name files in the summary or statement."
+        },
+        "summary": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "ref",
+        "kind",
+        "locator_version",
+        "locator",
+        "summary"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "object",
+       "properties": {
+        "ref": {
+         "type": "string",
+         "pattern": "^[a-z0-9_-]{1,64}$"
+        },
+        "kind": {
+         "type": "string",
+         "const": "session_reference"
+        },
+        "locator_version": {
+         "type": "number",
+         "const": 1
+        },
+        "locator": {
+         "type": "object",
+         "properties": {
+          "agent": {
+           "type": "string",
+           "enum": [
+            "claude_code",
+            "codex",
+            "grok"
+           ]
+          },
+          "session_ref": {
+           "type": "string",
+           "pattern": "^[a-f0-9]{64}$"
+          },
+          "session_ended_at": {
+           "type": "string",
+           "format": "date-time",
+           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "extractor": {
+           "type": "object",
+           "properties": {
+            "runner": {
+             "type": "string",
+             "enum": [
+              "claude_code",
+              "codex",
+              "grok"
+             ]
+            },
+            "prompt_version": {
+             "type": "string",
+             "pattern": "^[A-Za-z0-9._:/@+-]{1,128}$"
+            },
+            "schema_version": {
+             "type": "string",
+             "pattern": "^[A-Za-z0-9._:/@+-]{1,128}$"
+            },
+            "model": {
+             "anyOf": [
+              {
+               "type": "string",
+               "pattern": "^[A-Za-z0-9._:/@+-]{1,128}$"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            }
+           },
+           "required": [
+            "runner",
+            "prompt_version",
+            "schema_version",
+            "model"
+           ],
+           "additionalProperties": false
+          },
+          "segments": {
+           "minItems": 1,
+           "maxItems": 16,
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "label": {
+              "type": "string",
+              "pattern": "^[UAST][0-9]{1,5}$"
+             },
+             "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+             }
+            },
+            "required": [
+             "label",
+             "sha256"
+            ],
+            "additionalProperties": false
+           }
+          },
+          "references": {
+           "type": "object",
+           "properties": {
+            "paths": {
+             "maxItems": 16,
+             "type": "array",
+             "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+             }
+            },
+            "symbols": {
+             "maxItems": 16,
+             "type": "array",
+             "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+             }
+            },
+            "commits": {
+             "maxItems": 8,
+             "type": "array",
+             "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{7,64}$"
+             }
+            }
+           },
+           "required": [
+            "paths",
+            "symbols",
+            "commits"
+           ],
+           "additionalProperties": false
+          }
+         },
+         "required": [
+          "agent",
+          "session_ref",
+          "session_ended_at",
+          "extractor",
+          "segments",
+          "references"
+         ],
+         "additionalProperties": false
+        },
+        "summary": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "ref",
+        "kind",
+        "locator_version",
+        "locator",
+        "summary"
+       ],
+       "additionalProperties": false
+      }
+     ]
+    }
+   },
+   "provenance": {
+    "minItems": 1,
+    "maxItems": 64,
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "ref": {
+       "type": "string",
+       "pattern": "^[a-z0-9_-]{1,64}$"
+      },
+      "origin": {
+       "type": "string",
+       "enum": [
+        "direct_api",
+        "session_extraction",
+        "import",
+        "system_reconciliation"
+       ]
+      },
+      "adapter": {
+       "type": "string",
+       "enum": [
+        "codex",
+        "claude_code",
+        "cursor",
+        "opencode"
+       ]
+      },
+      "source_id": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 256
+      },
+      "prompt_version": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9._:/@+-]{1,128}$"
+      },
+      "model_version": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9._:/@+-]{1,128}$"
+      }
+     },
+     "required": [
+      "ref",
+      "origin",
+      "source_id"
+     ],
+     "additionalProperties": false
+    }
+   }
+  },
+  "required": [
+   "schema_version",
+   "memory",
+   "entities",
+   "assertions",
+   "assertion_relations",
+   "memory_relations",
+   "evidence",
+   "provenance"
+  ],
+  "additionalProperties": false
+ },
+ "assertion_type_by_predicate": {
+  "has_property": "descriptive",
+  "uses": "descriptive",
+  "depends_on": "descriptive",
+  "implements": "descriptive",
+  "applies_to": "descriptive",
+  "part_of": "descriptive",
+  "requires": "normative",
+  "forbids": "normative",
+  "recommends": "normative",
+  "causes": "causal",
+  "fails_because": "causal",
+  "fixes": "remedial",
+  "avoids": "remedial",
+  "prefers": "preference",
+  "disfavors": "preference",
+  "owns": "ownership",
+  "maintains": "ownership",
+  "located_in": "location",
+  "defined_in": "location"
+ }
+}
