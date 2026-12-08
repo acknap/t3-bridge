@@ -7,7 +7,7 @@ description: Shared engineering memory in memroot.dev. Use at the start of every
 
 memroot keeps engineering memories across chats and machines: decisions, fixes, failed approaches and conventions. You reach it through `t3-bridge call memroot.<command> '<json>'`. Each command prints JSON on success; on failure it exits non-zero with the reason on stderr.
 
-Run every command from inside the repository you work on: the memory commands use the memroot project bound to that repository, and they add the repository's git context for you (below).
+Run every command from inside the repository you work on. The memory commands use the memroot project the user chose for this machine, which every repository shares (or a project bound to this repository, if the user bound one), and they add the repository's git context for you (below). You never pick the project.
 
 ## Before you start a task
 
@@ -46,21 +46,21 @@ When you saved several memories, name each title after `saved`, separated by `;`
 
 ## Other commands
 
-- `memroot.status`: the connection, the account, and the project the memory commands use here (`resolved_project`).
-- `memroot.projects`, `memroot.project-create`: list or create projects.
-- `memroot.project-use '{"project": "<project_id>"}'`: bind a project to the current repository. Memory commands use it when you give no `"project"`.
+- `memroot.status`: the connection, the account, and the project the memory commands use here (`resolved_project`, with its name).
+- `memroot.projects`: list projects.
+- `memroot.project-use`: the user's choice of project; run it only with a project the user named (below).
 - `memroot.archive`, `memroot.restore`: archive a wrong or outdated memory, or bring one back.
 - `memroot.feedback`: rate whether a memory helped.
 - `memroot.stats`: how often memory was searched and saved on this machine.
 
 ## When no project is selected
 
-If a memory command fails with a message naming `memroot.project-use`, no project is bound to this repository. Ask the user which memroot project to use: show them the projects `memroot.projects` lists, and offer to create one named after the repository with `memroot.project-create`. Never choose or create a project without the user's answer. When they have answered, run in the repository:
+If a memory command fails with a message starting `No memroot project is selected`, tell the user once that memory is off until they choose a memroot project, either by running `T3_BRIDGE_TIMEOUT_MS=600000 t3-bridge call memroot.login` in a terminal on this machine, which asks for the project, or with:
 
-    t3-bridge call memroot.project-use '{"project": "<project_id>"}'
+    t3-bridge call memroot.project-use '{"name": "<project name>"}'
 
-Then repeat the command that failed. Until the user answers, continue the task without memory.
+Never choose or create a project yourself, and do not ask which project to use; continue the task without memory. Only if the user then names a project in the chat, run that command with their name and repeat the command that failed.
 
 ## When memroot is not connected
 
-If a command fails with a message naming `memroot.login`, tell the user once that memroot is not connected and that they can connect it by running the command the message gives in a terminal on this machine. Do not run `memroot.login` yourself; continue the task without memory.
+If any other command fails with a message naming `memroot.login`, tell the user once that memroot is not connected and that they can connect it by running the command the message gives in a terminal on this machine. Do not run `memroot.login` yourself; continue the task without memory.

@@ -35,22 +35,30 @@ Log in once per machine, in a terminal on the machine where t3-bridge runs, not 
 - **The browser runs on the same computer.** The browser returns to a listener the command opened on `127.0.0.1`, and the login finishes by itself.
 - **The browser runs on another computer**, for example when you reach this machine over SSH. After you approve, the browser shows a page that does not load, with an address starting `http://127.0.0.1:47613/callback?code=`. Copy that whole address from the browser's address bar, paste it into the terminal and press Enter.
 
-The command ends with `{"loggedIn":true,...}`. Check the connection with `t3-bridge call memroot.status`. Then choose the memroot project of each repository your agents work in ([Project binding](#project-binding)); until then, the first agent that needs memory asks you.
+After the sign-in, the command lists your memroot projects in the terminal and asks for the project every repository on this machine uses:
+
+    Your memroot projects:
+      1. t3-bridge-test (current)
+      2. Amber Pond
+    Every repository on this machine will use the project you choose here.
+    Enter the number of a project, or the name of a new project to create, or press Enter to keep t3-bridge-test:
+
+Enter a number to select that project, or a name to create a project with that name (a name that already exists selects that project). Empty input keeps the current project when one is selected, and otherwise asks again. The choice becomes the global default ([Project](#project)), and the command ends with `{"loggedIn":true,...,"project":{"id":"...","name":"...","created":false}}`. Check it with `t3-bridge call memroot.status`. From then on every agent, in every repository, reads and writes that project without asking you.
 
 The login renews itself: when the access token expires, the next command refreshes it. When memroot no longer accepts the refresh, or nobody has logged in, every command fails with a message that names `memroot.login`; run the command above again. Agents do not run `memroot.login` themselves; the skill tells them to point you to it and to continue without memory.
 
 ## Commands
 
-Every command is `t3-bridge call memroot.<name> '<json>'` and prints its answer as JSON. `memroot.search` and `memroot.save` take short forms ([Search and save](#search-and-save)) and build memroot's own input from them. The other commands that talk to memroot pass their JSON input unchanged to one of memroot's tools and print that tool's answer; memroot defines that input, and the examples below use the field names memroot's tools take. When memroot rejects an input, the command fails with memroot's message. `project_id` is a project's UUID from `memroot.projects`; the memory commands fill it in from the project bound to the current repository, or the global default (below), when you leave it out. `idempotency_key` is a string of 16 to 128 characters that is new for each new project; repeat the same key only to retry the same request.
+Every command is `t3-bridge call memroot.<name> '<json>'` and prints its answer as JSON. `memroot.search` and `memroot.save` take short forms ([Search and save](#search-and-save)) and build memroot's own input from them. The other commands that talk to memroot pass their JSON input unchanged to one of memroot's tools and print that tool's answer; memroot defines that input, and the examples below use the field names memroot's tools take. When memroot rejects an input, the command fails with memroot's message. `project_id` is a project's UUID from `memroot.projects`; the memory commands fill it in from the selected project ([Project](#project)) when you leave it out. `idempotency_key` is a string of 16 to 128 characters that is new for each new project; repeat the same key only to retry the same request.
 
 | Command | memroot tool | Example |
 | --- | --- | --- |
 | `memroot.login` | none (OAuth login) | `T3_BRIDGE_TIMEOUT_MS=600000 t3-bridge call memroot.login` |
 | `memroot.logout` | none | `t3-bridge call memroot.logout` |
-| `memroot.status` | `connection_status`, plus the resolved project | `t3-bridge call memroot.status` |
+| `memroot.status` | `connection_status`, plus the resolved project and its name (from `projects_list`) | `t3-bridge call memroot.status` |
 | `memroot.projects` | `projects_list` | `t3-bridge call memroot.projects` |
 | `memroot.project-create` | `projects_create` | `t3-bridge call memroot.project-create '{"name": "my-service", "idempotency_key": "my-service-project-0001"}'` |
-| `memroot.project-use` | none (local binding) | `t3-bridge call memroot.project-use '{"project": "<project_id>"}'` |
+| `memroot.project-use` | `projects_list` and `projects_create` for a name; none for an id | `t3-bridge call memroot.project-use '{"name": "<project name>"}'` |
 | `memroot.search` | `memory_retrieve` | `t3-bridge call memroot.search '{"query": "login test fails after session refresh"}'` |
 | `memroot.save` | `memory_create` | `t3-bridge call memroot.save '{"title": "Refresh the session before retrying login", "lesson": "The retry reused the expired session; refresh it first.", "kind": "fix"}'` |
 | `memroot.schema` | `memory_request_schema` | `t3-bridge call memroot.schema` (memroot's full memory format, which `memroot.save` builds for you) |
@@ -84,7 +92,7 @@ memroot has no delete: an outdated or wrong memory is archived (`reason` is `wro
 
 The plugin builds memroot's `memory_request` (`schema_version` 2) in the form memroot documents as valid for every kind: the memory's `title`, the lesson as its `summary`, one `has_property` assertion stating the lesson, and `agent_initiated` evidence whose summary is `why` and the `paths`. Inside a git repository it adds entities for the repository, the branch, the `HEAD` commit, the `paths` and the changed files. The `idempotency_key` is derived from the project and the `memory_request`, so repeating the same save after a network error stores no second memory.
 
-In both commands `project` (optional) overrides the [project binding](#project-binding). Any other key, including the nested `retrieval_request`, `memory_request` or `idempotency_key` that earlier versions took, is refused with a message that shows the short form. The other commands keep their memroot input.
+In both commands `project` (optional) overrides the [selected project](#project). Any other key, including the nested `retrieval_request`, `memory_request` or `idempotency_key` that earlier versions took, is refused with a message that shows the short form. The other commands keep their memroot input.
 
 ### Git context
 
@@ -94,7 +102,7 @@ When the folder a command runs from is inside a git repository, `memroot.search`
 - the `HEAD` commit (none before the first commit);
 - the paths of changed files: staged, unstaged and untracked, relative to the repository root, at most 100.
 
-Search sends the commit and the changed paths as memroot's `git_state`, with the repository key ([Project binding](#project-binding)) as `repository_entity_id`. memroot's search input has no branch field, so the branch goes into `context.task` as `Work on git branch <branch> of this repository`. Save sends all three as entities of the memory, as described above. File contents are never read or sent. Outside a repository nothing is added.
+Search sends the commit and the changed paths as memroot's `git_state`, with the repository key ([Project](#project)) as `repository_entity_id`. memroot's search input has no branch field, so the branch goes into `context.task` as `Work on git branch <branch> of this repository`. Save sends all three as entities of the memory, as described above. File contents are never read or sent. Outside a repository nothing is added.
 
 ### The Memory line
 
@@ -122,26 +130,32 @@ It holds the time (UTC), the command, `ok`, the `error` code of a failed call wh
 
 Delete the file to start counting afresh.
 
-### Project binding
+### Project
 
-memroot keeps memories in projects, and memroot asks clients never to pick a project by themselves. The plugin works out the project of each memory command in this order:
+memroot keeps memories in projects, and memroot asks clients never to pick a project by themselves. You choose one project when you log in, and every agent in every repository on this machine shares it: the global default project. The plugin works out the project of each memory command in this order:
 
 1. the project in the command's input (`project` for search and save, `project_id` for the others);
-2. the project bound to the git repository the command runs in;
+2. the project bound to the git repository the command runs in, if you bound one;
 3. the global default project;
-4. none: the memory command fails with a message that tells the agent to ask you which project to use.
+4. none: the memory command fails with a message that names `memroot.login` and `memroot.project-use`.
+
+Change the global default without logging in again, from any folder:
+
+    t3-bridge call memroot.project-use '{"name": "<project name>"}'
+
+It selects the project with exactly that name, or creates it with `projects_create` when your account has none. `'{"project": "<project_id>"}'` selects a project by the id `memroot.projects` lists, without calling memroot or checking that the project exists. `'{"project": null}'` removes the global default, and `t3-bridge call memroot.project-use` alone shows the binding of the current repository, the global default and the project that results. `"global": true`, which earlier versions needed, is still accepted and changes nothing.
+
+To give one repository a project of its own, add `"repository": true` and run the command inside that repository:
+
+    t3-bridge call memroot.project-use '{"name": "<project name>", "repository": true}'
 
 The repository is the one containing the folder the command runs from (the shell's current folder, which t3-bridge passes on in `PWD`). It is identified by its `origin` remote, reduced to host and path: `https://github.com/acme/widget.git` and `git@github.com:acme/widget.git` both become `github.com/acme/widget`. A repository without `origin` is identified by the absolute path of its main folder. So every clone with the same `origin`, every worktree, and every chat in them share one binding.
 
-Bind a repository by running, inside it, with the `project_id` that `memroot.projects` lists:
-
-    t3-bridge call memroot.project-use '{"project": "<project_id>"}'
-
-Add `"global": true` to set the global default instead, the project of every folder that is in no bound repository; outside any repository, `project-use` always sets the global default. `t3-bridge call memroot.project-use` alone shows the binding, the global default and the project that results, and `'{"project": null}'` removes the repository's binding (with `"global": true`, the global default). `memroot.status` also shows the resolved project, as `resolved_project` with `source` `explicit`, `repository` (with the repository's `key`), `global` or `none`. `project-use` makes no call to memroot and does not check that the project exists.
+`'{"project": null, "repository": true}'` removes that binding, and the repository uses the global default again. `memroot.status` shows the resolved project, as `resolved_project` with its `id`, its `name` (null when memroot does not list it), and `source` `explicit`, `repository` (with the repository's `key`), `global` or `none`.
 
 The project is filled in only for the memory commands whose memroot tool takes a project (`search`, `save`, `archive`, `restore`, `feedback`): the command reads the tool's input schema from memroot and fills its project field. `memroot.schema`, `memroot.projects` and `memroot.project-create` never get a project.
 
-When no project resolves, the skill tells agents to ask you which project to use (or whether to create one named after the repository with `memroot.project-create`) and then to run `memroot.project-use` in the repository. Agents never choose or create a project without your answer.
+When no project resolves, the skill tells agents to tell you once to run `memroot.login` or `memroot.project-use '{"name": "..."}'`, and to continue without memory. Agents never choose or create a project themselves.
 
 ## Log out
 
