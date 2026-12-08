@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { authorize, endpoint } from "./auth.js";
 import { lifecycle, diagnostic, dispatch } from "./hooks.js";
@@ -10,10 +10,12 @@ import { execute } from "./protocol.js";
 import { checkPlugin, newPlugin } from "./scaffold.js";
 import { serve } from "./serve.js";
 import { serviceCheck } from "./service.js";
+import { setupService } from "./setup.js";
 import { disable, discard, enable, enabled, home, install, status, uninstall } from "./state.js";
 
 const help = [
   "Usage: t3-bridge <command>",
+  "  setup [--yes | --no-restart]",
   "  install | uninstall | list",
   "  enable <path-or-id> [--activation always|auto|manual]",
   "  disable <id>",
@@ -52,6 +54,26 @@ function installedCommand() {
     if (existsSync(candidate) && realpath(candidate) === self) return candidate;
   }
   return undefined;
+}
+
+/** Asks a yes-or-no question and reads the answer from stdin; no answer is no. */
+function ask(question: string) {
+  process.stdout.write(question);
+  const byte = Buffer.alloc(1);
+  let answer = "";
+  for (;;) {
+    let count;
+    try { count = readSync(0, byte, 0, 1, null); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EAGAIN") break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      continue;
+    }
+    if (count === 0 || byte[0] === 10) break;
+    answer += byte.toString("latin1");
+  }
+  if (!process.stdin.isTTY) process.stdout.write("\n");
+  return /^\s*y(es)?\s*$/i.test(answer);
 }
 
 function t3Url(value?: string) {
@@ -127,6 +149,20 @@ async function main([command, ...args]: string[]) {
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid callback port");
       await authorize(t3Url(values["t3-url"]), port);
     }
+    return;
+  }
+  if (command === "setup") {
+    const { values } = parseArgs({ args, options: { yes: { type: "boolean" }, "no-restart": { type: "boolean" } } });
+    if (values.yes && values["no-restart"]) throw new Error("Pass --yes or --no-restart, not both");
+    install();
+    console.log("Installed in " + home);
+    const command = installedCommand();
+    if (!command) throw new Error("The t3-bridge command is not on PATH. Install it with install.sh, as the README says.");
+    console.log("The t3-bridge command is " + command);
+    setupService({
+      platform: process.platform, directory: dirname(command), env: process.env, ask, log: line => console.log(line),
+      restart: values.yes ? "yes" : values["no-restart"] ? "no" : "ask",
+    });
     return;
   }
   switch (command) {
