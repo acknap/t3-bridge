@@ -86,12 +86,42 @@ async function eventually(predicate, description) {
   assert.fail(description);
 }
 
+/** A stand-in machine for a printed service check: stand-in commands come first on PATH, and the login shell takes its PATH from $HOME/login-path. */
+function serviceFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "bridge-service-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const home = join(root, "home");
+  const fake = join(root, "fake");
+  const bin = join(root, "bin dir's");
+  for (const dir of [home, fake, bin]) mkdirSync(dir);
+  writeFileSync(join(bin, "t3-bridge"), "#!/bin/sh\n", { mode: 0o755 });
+  const shell = join(fake, "login-shell");
+  // T3 reads the login shell's PATH with `$SHELL -ilc`; this shell accepts only that form.
+  writeFileSync(shell, '#!/bin/sh\n[ "$1" = -ilc ] || exit 64\nread -r PATH < "$HOME/login-path"\nexport PATH\nexec /bin/sh -c "$2"\n', { mode: 0o755 });
+  const run = (check, { loginPath = "/usr/bin:/bin", env = {} } = {}) => {
+    writeFileSync(join(home, "login-path"), loginPath + "\n");
+    const result = spawnSync("/bin/sh", ["-c", check], {
+      encoding: "utf8", env: { PATH: fake + ":/usr/bin:/bin", HOME: home, SHELL: shell, ...env }, timeout: 15_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  return { home, fake, bin, run };
+}
+
+/** Starts a process with the given PATH, standing in for the service's main process. */
+async function serviceProcess(t, path) {
+  const child = spawn("/bin/sleep", ["30"], { env: { PATH: path } });
+  t.after(() => child.kill());
+  await once(child, "spawn");
+  return String(child.pid);
+}
+
 test("install prints the installed command and a line that checks the T3 service finds it", async t => {
+  const { serviceCheck } = await import("../dist/service.js");
   const { root, env } = setup(t);
   const bin = join(root, "bin dir's");
-  const fake = join(root, "fake");
   mkdirSync(bin);
-  mkdirSync(fake);
   chmodSync(cli, 0o755); // npm marks the bin executable when it installs the package
   symlinkSync(cli, join(bin, "t3-bridge"));
   const nodeDir = dirname(process.execPath);
@@ -102,28 +132,73 @@ test("install prints the installed command and a line that checks the T3 service
   const lines = result.stdout.trim().split("\n");
   assert.equal(lines[1], "The t3-bridge command is " + join(bin, "t3-bridge"));
   assert.equal(lines[2], "If T3 runs as a background service, check that its agents find this command:");
-  const check = lines[3].trim();
-  assert.match(check, /t3code\.service/);
-
-  // The check reads the PATH of the service's main process; a stand-in systemctl names a process to inspect.
-  writeFileSync(join(fake, "systemctl"), '#!/bin/sh\necho "$SERVICE_PID"\n', { mode: 0o755 });
-  const probe = async path => {
-    const child = spawn("/bin/sleep", ["30"], { env: { PATH: path } });
-    t.after(() => child.kill());
-    await once(child, "spawn");
-    const run = spawnSync("/bin/sh", ["-c", check], {
-      encoding: "utf8", env: { PATH: fake + ":/usr/bin:/bin", SERVICE_PID: String(child.pid) },
-    });
-    child.kill();
-    return run.stdout.trim();
-  };
-  assert.equal(await probe("/usr/bin:" + bin + ":/bin"), "t3-bridge: found on the PATH of t3code.service");
-  assert.equal(await probe("/usr/bin:/bin"), "t3-bridge: not found on the PATH of t3code.service");
+  assert.equal(lines[3], "  " + serviceCheck(bin, process.platform));
 
   const bare = spawnSync(process.execPath, [cli, "install"], { encoding: "utf8", env: { ...env, PATH: "/usr/bin:/bin" } });
   assert.equal(bare.status, 0, bare.stderr);
   assert.match(bare.stdout, /The t3-bridge command is not on PATH\./);
   assert.doesNotMatch(bare.stdout, /t3code\.service/);
+});
+
+test("the Linux service check reads the PATH of t3code.service and of the login shell", async t => {
+  const { serviceCheck } = await import("../dist/service.js");
+  const { fake, bin, run } = serviceFixture(t);
+  const check = serviceCheck(bin, "linux");
+  assert.doesNotMatch(check, /launchctl|PlistBuddy/);
+  // A stand-in systemctl names the service's main process, or 0 when the service is not running.
+  writeFileSync(join(fake, "systemctl"), '#!/bin/sh\n[ "$*" = "--user show --property MainPID --value t3code.service" ] && echo "${SERVICE_PID:-0}"\n', { mode: 0o755 });
+  const withBin = await serviceProcess(t, "/usr/bin:" + bin + ":/bin");
+  const without = await serviceProcess(t, "/usr/bin:/bin");
+  const login = bin + ":/usr/bin:/bin";
+
+  assert.equal(run(check, { env: { SERVICE_PID: withBin } }), "t3-bridge: found on the PATH of t3code.service");
+  assert.equal(run(check, { env: { SERVICE_PID: withBin }, loginPath: login }), "t3-bridge: found on the PATH of t3code.service");
+
+  const viaLogin = run(check, { env: { SERVICE_PID: without }, loginPath: login });
+  assert.match(viaLogin, /^t3-bridge: not on the PATH of t3code\.service, but your login shell finds it\. T3 adds the PATH of your login shell for its agents when the service starts/);
+  assert.match(viaLogin, /restart the service from a terminal outside T3 when no chat is working: systemctl --user restart t3code\.service$/);
+
+  const neither = run(check, { env: { SERVICE_PID: without } });
+  assert.equal(neither, "t3-bridge: not found on the PATH of t3code.service or of your login shell. Add " + bin +
+    " to the PATH in your login startup file, then restart the service: see docs/background-service.md");
+
+  assert.equal(run(check, { loginPath: login }), "t3-bridge: t3code.service is not running, so its PATH was not checked. " +
+    "Your login shell finds t3-bridge, and T3 adds the PATH of your login shell for its agents when the service starts.");
+  assert.equal(run(check), "t3-bridge: t3code.service is not running, and your login shell does not find t3-bridge. Add " + bin +
+    " to the PATH in your login startup file before the service starts: see docs/background-service.md");
+});
+
+test("the macOS service check reads the PATH of the T3 launch agent and of the login shell", async t => {
+  const { serviceCheck } = await import("../dist/service.js");
+  const { fake, bin, run } = serviceFixture(t);
+  const check = serviceCheck(bin, "darwin");
+  assert.doesNotMatch(check, /systemctl|\/proc/);
+  // Stand-ins for launchctl (the agent is loaded when AGENT_LOADED is set) and PlistBuddy (the agent's PATH is AGENT_PATH).
+  writeFileSync(join(fake, "launchctl"), '#!/bin/sh\n[ "$*" = "print gui/$(id -u)/com.t3tools.t3code.service" ] && [ -n "$AGENT_LOADED" ]\n', { mode: 0o755 });
+  writeFileSync(join(fake, "PlistBuddy"), '#!/bin/sh\n[ "$1" = -c ] && [ "$2" = "Print :EnvironmentVariables:PATH" ] &&' +
+    ' [ "$3" = "$HOME/Library/LaunchAgents/com.t3tools.t3code.service.plist" ] && printf "%s\\n" "$AGENT_PATH"\n', { mode: 0o755 });
+  const agent = "the T3 launch agent com.t3tools.t3code.service";
+  const login = bin + ":/usr/bin:/bin";
+  const loaded = { AGENT_LOADED: "1", AGENT_PATH: "/usr/bin:/bin" };
+
+  assert.equal(run(check, { env: { ...loaded, AGENT_PATH: "/opt/homebrew/bin:" + bin + ":/usr/bin" } }), "t3-bridge: found on the PATH of " + agent);
+
+  const viaLogin = run(check, { env: loaded, loginPath: login });
+  assert.match(viaLogin, new RegExp("^t3-bridge: not on the PATH of " + agent + ", but your login shell finds it\\. T3 adds the PATH of your login shell for its agents when the service starts"));
+  assert.match(viaLogin, /restart the service from a terminal outside T3 when no chat is working: t3 service restart$/);
+
+  assert.equal(run(check, { env: loaded }), "t3-bridge: not found on the PATH of " + agent + " or of your login shell. Add " + bin +
+    " to the PATH in your login startup file, then restart the service: see docs/background-service.md");
+  assert.equal(run(check, { loginPath: login }), "t3-bridge: " + agent + " is not loaded, so its PATH was not checked. " +
+    "Your login shell finds t3-bridge, and T3 adds the PATH of your login shell for its agents when the service starts.");
+  assert.equal(run(check), "t3-bridge: " + agent + " is not loaded, and your login shell does not find t3-bridge. Add " + bin +
+    " to the PATH in your login startup file before the service starts: see docs/background-service.md");
+});
+
+test("the service check is printed only for Linux and macOS", async () => {
+  const { serviceCheck } = await import("../dist/service.js");
+  assert.equal(serviceCheck("/usr/local/bin", "win32"), undefined);
+  assert.equal(serviceCheck("/usr/local/bin", "freebsd"), undefined);
 });
 
 test("install is inert and ten plugins can be enabled simultaneously", t => {

@@ -9,6 +9,7 @@ import { activation, builtinMoments, eventName } from "./manifest.js";
 import { execute } from "./protocol.js";
 import { checkPlugin, newPlugin } from "./scaffold.js";
 import { serve } from "./serve.js";
+import { serviceCheck } from "./service.js";
 import { disable, enable, enabled, home, install, status, uninstall } from "./state.js";
 
 const help = [
@@ -35,8 +36,6 @@ function payload(raw?: string): unknown {
   catch { throw new Error("Invalid JSON argument"); }
 }
 
-const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-
 function realpath(file: string) {
   try { return realpathSync(file); }
   catch { return undefined; }
@@ -53,13 +52,6 @@ function installedCommand() {
     if (existsSync(candidate) && realpath(candidate) === self) return candidate;
   }
   return undefined;
-}
-
-/** A shell line that reports whether the PATH of the running T3 background service contains the command's directory. */
-function serviceCheck(directory: string) {
-  return "tr '\\0' '\\n' < /proc/\"$(systemctl --user show --property MainPID --value t3code.service)\"/environ" +
-    " | sed -n 's/^PATH=//p' | tr ':' '\\n' | grep -qxF " + shellQuote(directory) +
-    " && echo 't3-bridge: found on the PATH of t3code.service' || echo 't3-bridge: not found on the PATH of t3code.service'";
 }
 
 function t3Url(value?: string) {
@@ -147,8 +139,11 @@ async function main([command, ...args]: string[]) {
         if (!command) console.log("The t3-bridge command is not on PATH. Install the package as the README says.");
         else {
           console.log("The t3-bridge command is " + command);
-          console.log("If T3 runs as a background service, check that its agents find this command:");
-          console.log("  " + serviceCheck(dirname(command)));
+          const check = serviceCheck(dirname(command), process.platform);
+          if (check) {
+            console.log("If T3 runs as a background service, check that its agents find this command:");
+            console.log("  " + check);
+          }
         }
       }
       break;
