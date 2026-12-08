@@ -275,7 +275,8 @@ function builtin(name: string) {
 function origin(input: string, state: Ledger): { dir: string; source: string } {
   if (inspect(resolve(input))) {
     const dir = realpathSync(resolve(input));
-    if (inspect(copies) && contains(realpathSync(copies), dir)) throw new Error(dir + ": a copy made by t3-bridge; enable the plugin by its name or original path");
+    const made = Object.keys(state.plugins).some(id => bridgeCopy(id, state.plugins[id]) && contains(realpathSync(join(copies, id)), dir));
+    if (made) throw new Error(dir + ": a copy made by t3-bridge; enable the plugin by its name or original path");
     return { dir, source: dir };
   }
   const named = builtin(input);
@@ -306,10 +307,18 @@ function removeCopy(id: string) {
   if (inspect(copies) && !readdirSync(copies).length) rmdirSync(copies);
 }
 
-/** Removes the copy that `entry` ran from once the plugin is disabled; a plugin enabled by path before copies has none. */
-function discardCopy(id: string, entry: Entry | undefined) {
+/**
+ * Whether `entry` runs from a copy that t3-bridge made: only entries with a `source` do. An entry without one was enabled by
+ * path, by an earlier version or in place, and its folder is the author's own, even when it is `$T3_BRIDGE_HOME/plugins/<id>`.
+ */
+function bridgeCopy(id: string, entry: Entry | undefined) {
   const copy = join(copies, id);
-  if (entry?.status === "disabled" && inspect(copy) && (entry.dir === copy || entry.dir === realpathSync(copy))) removeCopy(id);
+  return entry?.source !== undefined && inspect(copy) !== undefined && (entry.dir === copy || entry.dir === realpathSync(copy));
+}
+
+/** Removes the copy that `entry` ran from once the plugin is disabled; a folder t3-bridge did not copy is never removed. */
+function discardCopy(id: string, entry: Entry | undefined) {
+  if (entry?.status === "disabled" && bridgeCopy(id, entry)) removeCopy(id);
 }
 
 /** After `disable` ran the plugin's own `plugin.disabled` hook from its copy, removes that copy. */
@@ -334,6 +343,12 @@ export function enable(input: string, override: Activation | undefined, warn: (m
       return;
     }
     if (previous && previous.status !== "disabled") cleanup(state, [previous], warn);
+    // A folder that already is where the copy would go is enabled in place, as before copies, and never copied onto itself.
+    const destination = join(copies, original.id);
+    if (inspect(destination) && realpathSync(destination) === original.dir) {
+      result = activate(state, original, undefined, override, warn);
+      return;
+    }
     const copy = copyPlugin(original.id, from.dir);
     try {
       const plugin = loadManifest(copy);
@@ -348,12 +363,12 @@ export function enable(input: string, override: Activation | undefined, warn: (m
   return result;
 }
 
-function activate(state: Ledger, plugin: Manifest, source: string, override: Activation | undefined, warn: (message: string) => void) {
+function activate(state: Ledger, plugin: Manifest, source: string | undefined, override: Activation | undefined, warn: (message: string) => void) {
   const mode = override ?? plugin.activation;
   if (plugin.skills.length && mode !== "auto" && !plugin.entrySkill) throw new Error(plugin.id + ": " + mode + " requires entrySkill");
   configuration(plugin, pluginSettings(plugin.id));
   const plan = activationPlan(plugin, mode);
-  const entry: Entry = { dir: plugin.dir, source, mode, status: "enabling", artifacts: [] };
+  const entry: Entry = { dir: plugin.dir, ...(source === undefined ? {} : { source }), mode, status: "enabling", artifacts: [] };
   state.plugins[plugin.id] = entry;
   save(state);
   const apply = (bucket: Artifact[], item: Artifact, write: () => void) => {

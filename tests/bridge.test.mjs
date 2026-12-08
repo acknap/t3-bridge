@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -498,6 +498,84 @@ test("a plugin enabled by path before plugins were copied keeps working, and dis
   assert.equal(existsSync(join(home, ".claude", "skills", "alpha")), false);
   assert.deepEqual(snapshot(source), sourceBefore);
   assert.match(call(["list"]).stdout, /No plugins enabled/);
+});
+
+/**
+ * A plugin that earlier versions enabled by path from its own folder `$T3_BRIDGE_HOME/plugins/alpha`, as
+ * `t3-bridge plugin new alpha --dir ~/.t3-bridge/plugins` lays it out: its ledger entry has that folder as `dir` and no `source`.
+ */
+function ownFolderInPluginsFolder(t) {
+  const context = setup(t);
+  const { root, state, call } = context;
+  const source = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
+  call(["install"]);
+  call(["enable", source, "--activation", "always"]);
+  const folder = join(state, "plugins", "alpha");
+  const ledgerFile = join(state, "ledger.json");
+  const ledger = readJson(ledgerFile);
+  assert.equal(ledger.plugins.alpha.dir, folder);
+  delete ledger.plugins.alpha.source;
+  writeJson(ledgerFile, ledger);
+  rmSync(source, { recursive: true });
+  writeFileSync(join(folder, "notes.md"), "the author's own file\n");
+  return { ...context, folder, ledgerFile, before: snapshot(folder) };
+}
+
+test("disable leaves alone a plugin folder that earlier versions enabled by path inside the plugins folder", t => {
+  const { home, folder, before, call } = ownFolderInPluginsFolder(t);
+  assert.equal(call(["call", "alpha.hello"]).stdout, "Hello from alpha\n");
+  call(["disable", "alpha"]);
+  assert.equal(existsSync(join(home, ".claude", "skills", "alpha")), false);
+  assert.deepEqual(snapshot(folder), before);
+  assert.match(call(["list"]).stdout, /No plugins enabled/);
+});
+
+test("uninstall leaves alone a plugin folder that earlier versions enabled by path inside the plugins folder", t => {
+  const { home, folder, before, call } = ownFolderInPluginsFolder(t);
+  call(["uninstall"]);
+  assert.equal(existsSync(join(home, ".claude", "skills", "alpha")), false);
+  assert.deepEqual(snapshot(folder), before);
+});
+
+test("enable by id of a plugin that earlier versions enabled by path inside the plugins folder enables it in place", t => {
+  const { root, home, folder, ledgerFile, before, call } = ownFolderInPluginsFolder(t);
+  // Disabled the old way: the entry stays, without source, and its folder stays.
+  const ledger = readJson(ledgerFile);
+  const backup = join(root, "backup");
+  cpSync(folder, backup, { recursive: true });
+  call(["disable", "alpha"]);
+  rmSync(folder, { recursive: true, force: true });
+  cpSync(backup, folder, { recursive: true });
+  writeJson(ledgerFile, { ...readJson(ledgerFile), plugins: { alpha: { ...ledger.plugins.alpha, status: "disabled", artifacts: [] } } });
+
+  assert.equal(call(["enable", "alpha", "--activation", "always"]).stdout, "Enabled alpha\n");
+  assert.deepEqual(snapshot(folder), before);
+  assert.equal(call(["list"]).stdout, "alpha\talways\tenabled\t" + folder + "\n");
+  assert.equal(call(["call", "alpha.hello"]).stdout, "Hello from alpha\n");
+  assert.equal(readJson(ledgerFile).plugins.alpha.source, undefined);
+  call(["disable", "alpha"]);
+  assert.equal(existsSync(join(home, ".claude", "skills", "alpha")), false);
+  assert.deepEqual(snapshot(folder), before);
+});
+
+test("enable by path of an own folder inside the plugins folder enables it in place; a copy made by enable is refused", t => {
+  const { root, home, state, folder, ledgerFile, before, call } = ownFolderInPluginsFolder(t);
+  assert.equal(call(["enable", folder]).stdout, "Plugin already enabled\n");
+  assert.deepEqual(snapshot(folder), before);
+
+  const beta = call(["plugin", "new", "beta", "--dir", join(state, "plugins")]).stdout.trim();
+  const betaBefore = snapshot(beta);
+  assert.equal(call(["enable", beta]).stdout, "Enabled beta\n");
+  assert.equal(readJson(ledgerFile).plugins.beta.dir, beta);
+  assert.equal(readJson(ledgerFile).plugins.beta.source, undefined);
+  assert.equal(call(["call", "beta.hello"]).stdout, "Hello from beta\n");
+  call(["disable", "beta"]);
+  assert.equal(existsSync(join(home, ".claude", "skills", "beta")), false);
+  assert.deepEqual(snapshot(beta), betaBefore);
+
+  const gamma = call(["plugin", "new", "gamma", "--dir", root]).stdout.trim();
+  call(["enable", gamma]);
+  assert.match(call(["enable", join(state, "plugins", "gamma")], { code: 1 }).stderr, /a copy made by t3-bridge/);
 });
 
 test("existing skill collisions fail without partial activation", t => {
