@@ -13,7 +13,7 @@ import test from "node:test";
 import { nextSchedule, Schedules } from "../dist/schedule.js";
 
 const cli = resolve("dist/cli.js");
-const example = resolve("examples/journal");
+const example = resolve("examples/mini-coding-team");
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value));
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
 
@@ -48,6 +48,20 @@ const echo = '#!/usr/bin/env node\n' +
   'const req = JSON.parse(readFileSync(0, "utf8"));\n' +
   'if (req.type === "hook") appendFileSync(process.env.T3_BRIDGE_HOME + "/test-events", JSON.stringify(req) + "\\n");\n' +
   'console.log(JSON.stringify({ok:true,output:req}));\n';
+
+/** Appends each run.finished event as an occurredAt, threadId and outcome row; the runs.show command prints the rows. */
+const runLog = '#!/usr/bin/env node\n' +
+  'import { appendFileSync, mkdirSync, readFileSync } from "node:fs";\n' +
+  'const req = JSON.parse(readFileSync(0, "utf8"));\n' +
+  'const dir = process.env.T3_BRIDGE_HOME + "/data/runs";\n' +
+  'let output = "";\n' +
+  'if (req.type === "hook") {\n' +
+  '  mkdirSync(dir, { recursive: true });\n' +
+  '  appendFileSync(dir + "/runs.tsv", [req.event.occurredAt, req.event.threadId, req.event.outcome].join("\\t") + "\\n");\n' +
+  '} else {\n' +
+  '  try { output = readFileSync(dir + "/runs.tsv", "utf8"); } catch {}\n' +
+  '}\n' +
+  'console.log(JSON.stringify({ok:true,output}));\n';
 
 function records(state) {
   const file = join(state, "test-events");
@@ -340,7 +354,7 @@ test("install and uninstall preserve an existing bridge directory", t => {
 
 test("uninstall disables enabled plugins once and preserves operator and plugin data", t => {
   const { root, home, state, call } = setup(t);
-  const files = ["logs/hooks.log", "data/journal/journal.tsv", "data/notes.txt", "targets.json"];
+  const files = ["logs/hooks.log", "data/runs/runs.tsv", "data/notes.txt", "targets.json"];
   for (const file of files) {
     const path = join(state, file);
     mkdirSync(dirname(path), { recursive: true });
@@ -545,7 +559,9 @@ test("serve polls T3 events, recovers from unauthorized and restarted sessions, 
   const ctx = setup(t);
   const { state, root, call } = ctx;
   call(["install"]);
-  call(["enable", example]);
+  call(["enable", fixture(root, "runs", {
+    hooks: { "run.finished": "handler" }, commands: { "runs.show": { run: "handler", description: "show runs" } },
+  }, runLog)]);
   call(["enable", fixture(root, "input", { hooks: { "input.needed": "handler" } }, echo)]);
   let rebooted = false;
   let authenticated = false;
@@ -598,7 +614,7 @@ test("serve polls T3 events, recovers from unauthorized and restarted sessions, 
   const runner = await start(t, ctx, ["serve", "--t3-url", url]);
   await eventually(() => authenticated, "initial authentication did not happen");
   token("fresh");
-  await eventually(() => records(state).length > 0 && call(["call", "journal.show"]).stdout.includes("first\tcompleted"), "first T3 events not delivered");
+  await eventually(() => records(state).length > 0 && call(["call", "runs.show"]).stdout.includes("first\tcompleted"), "first T3 events not delivered");
   const first = records(state)[0];
   assert.deepEqual(first.event, {
     threadId: "first", projectId: "project", runId: "run", requestId: "request", kind: "question",
@@ -611,11 +627,11 @@ test("serve polls T3 events, recovers from unauthorized and restarted sessions, 
   assert.equal(saved.cursors["thread.run_settled"], "boot1.1");
   rebooted = true;
   const resumed = await start(t, ctx, ["serve", "--t3-url", url]);
-  await eventually(() => call(["call", "journal.show"]).stdout.includes("second\tfailed"), "T3 poll did not recover");
+  await eventually(() => call(["call", "runs.show"]).stdout.includes("second\tfailed"), "T3 poll did not recover");
   assert.ok(sawRestartCursor);
   assert.ok(issued.some(([name]) => name === "thread.needs_input"));
-  call(["disable", "journal"]);
-  assert.match(call(["call", "journal.show"], { code: 1 }).stderr, /Command not found/);
+  call(["disable", "runs"]);
+  assert.match(call(["call", "runs.show"], { code: 1 }).stderr, /Command not found/);
   resumed.child.kill();
   await resumed.done;
 });
