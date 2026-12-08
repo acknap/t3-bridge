@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { authorize, endpoint } from "./auth.js";
 import { lifecycle, diagnostic, dispatch } from "./hooks.js";
@@ -10,10 +10,12 @@ import { execute } from "./protocol.js";
 import { checkPlugin, newPlugin } from "./scaffold.js";
 import { serve } from "./serve.js";
 import { serviceCheck } from "./service.js";
-import { disable, enable, enabled, home, install, status, uninstall } from "./state.js";
+import { setupService } from "./setup.js";
+import { disable, discard, enable, enabled, home, install, status, uninstall } from "./state.js";
 
 const help = [
   "Usage: t3-bridge <command>",
+  "  setup [--yes | --no-restart]",
   "  install | uninstall | list",
   "  enable <path-or-id> [--activation always|auto|manual]",
   "  disable <id>",
@@ -52,6 +54,26 @@ function installedCommand() {
     if (existsSync(candidate) && realpath(candidate) === self) return candidate;
   }
   return undefined;
+}
+
+/** Asks a yes-or-no question and reads the answer from stdin; no answer is no. */
+function ask(question: string) {
+  process.stdout.write(question);
+  const byte = Buffer.alloc(1);
+  let answer = "";
+  for (;;) {
+    let count;
+    try { count = readSync(0, byte, 0, 1, null); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EAGAIN") break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      continue;
+    }
+    if (count === 0 || byte[0] === 10) break;
+    answer += byte.toString("latin1");
+  }
+  if (!process.stdin.isTTY) process.stdout.write("\n");
+  return /^\s*y(es)?\s*$/i.test(answer);
 }
 
 function t3Url(value?: string) {
@@ -129,6 +151,20 @@ async function main([command, ...args]: string[]) {
     }
     return;
   }
+  if (command === "setup") {
+    const { values } = parseArgs({ args, options: { yes: { type: "boolean" }, "no-restart": { type: "boolean" } } });
+    if (values.yes && values["no-restart"]) throw new Error("Pass --yes or --no-restart, not both");
+    install();
+    console.log("Installed in " + home);
+    const command = installedCommand();
+    if (!command) throw new Error("The t3-bridge command is not on PATH. Install it with install.sh, as the README says.");
+    console.log("The t3-bridge command is " + command);
+    setupService({
+      platform: process.platform, directory: dirname(command), env: process.env, ask, log: line => console.log(line),
+      restart: values.yes ? "yes" : values["no-restart"] ? "no" : "ask",
+    });
+    return;
+  }
   switch (command) {
     case "install":
       expect(args, 0);
@@ -163,7 +199,11 @@ async function main([command, ...args]: string[]) {
       expect(args, 1);
       const invocation = enabled(diagnostic).find(item => item.id === args[0]);
       const dir = disable(args[0], console.error);
-      if (invocation && dir) await lifecycle(invocation, "plugin.disabled");
+      try {
+        if (invocation && dir) await lifecycle(invocation, "plugin.disabled");
+      } finally {
+        discard(args[0]);
+      }
       console.log("Disabled " + args[0]);
       break;
     }
