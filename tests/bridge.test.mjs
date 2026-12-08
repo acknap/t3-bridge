@@ -563,6 +563,8 @@ test("serve polls T3 events, recovers from unauthorized and restarted sessions, 
     hooks: { "run.finished": "handler" }, commands: { "runs.show": { run: "handler", description: "show runs" } },
   }, runLog)]);
   call(["enable", fixture(root, "input", { hooks: { "input.needed": "handler" } }, echo)]);
+  const occurred = { first: "2026-12-05T00:00:00.000Z", second: "2026-12-05T00:02:00.000Z" };
+  const runs = () => call(["call", "runs.show"]).stdout.split("\n").filter(Boolean);
   let rebooted = false;
   let authenticated = false;
   let sawRestartCursor = false;
@@ -589,11 +591,12 @@ test("serve polls T3 events, recovers from unauthorized and restarted sessions, 
       const id = rebooted ? "second" : "first";
       const upcoming = rebooted ? "boot2.1" : "boot1.1";
       if (rebooted && cursor === "boot1.1") sawRestartCursor = true;
+      // Each event happened at its own time, and T3 published it later: the hook gets occurredAt, not the envelope's timestamp.
       const event = {
         eventId: id,
-        timestamp: "2026-12-05T00:00:00.000Z",
+        timestamp: "2026-12-05T09:00:00.000Z",
         data: {
-          type: name, threadId: id, projectId: "project", runId: "run", occurredAt: "2026-12-05T00:00:00.000Z",
+          type: name, threadId: id, projectId: "project", runId: "run", occurredAt: occurred[id],
           ...(run ? { outcome } : { requestId: "request", kind: "question" }),
         },
       };
@@ -614,7 +617,8 @@ test("serve polls T3 events, recovers from unauthorized and restarted sessions, 
   const runner = await start(t, ctx, ["serve", "--t3-url", url]);
   await eventually(() => authenticated, "initial authentication did not happen");
   token("fresh");
-  await eventually(() => records(state).length > 0 && call(["call", "runs.show"]).stdout.includes("first\tcompleted"), "first T3 events not delivered");
+  await eventually(() => records(state).length > 0 && runs().length > 0, "first T3 events not delivered");
+  assert.deepEqual(runs(), [occurred.first + "\tfirst\tcompleted"]);
   const first = records(state)[0];
   assert.deepEqual(first.event, {
     threadId: "first", projectId: "project", runId: "run", requestId: "request", kind: "question",
@@ -627,7 +631,8 @@ test("serve polls T3 events, recovers from unauthorized and restarted sessions, 
   assert.equal(saved.cursors["thread.run_settled"], "boot1.1");
   rebooted = true;
   const resumed = await start(t, ctx, ["serve", "--t3-url", url]);
-  await eventually(() => call(["call", "runs.show"]).stdout.includes("second\tfailed"), "T3 poll did not recover");
+  await eventually(() => runs().length > 1, "T3 poll did not recover");
+  assert.deepEqual(runs(), [occurred.first + "\tfirst\tcompleted", occurred.second + "\tsecond\tfailed"]);
   assert.ok(sawRestartCursor);
   assert.ok(issued.some(([name]) => name === "thread.needs_input"));
   call(["disable", "runs"]);
