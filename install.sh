@@ -12,6 +12,8 @@ set -eu
 repo=https://github.com/acknap/t3-bridge.git
 ref=${T3_BRIDGE_REF:-main}
 prefix=$HOME/.local
+# Also reaches the npm that `npm pack` starts for the build.
+export NPM_CONFIG_UPDATE_NOTIFIER=false
 
 say() { printf 't3-bridge install: %s\n' "$*"; }
 fail() { printf 't3-bridge install: %s\n' "$*" >&2; exit 1; }
@@ -40,10 +42,10 @@ git -C "$work/src" fetch -q --depth 1 "$repo" "$ref"
 git -C "$work/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
 commit=$(git -C "$work/src" rev-parse HEAD)
 say "building $commit"
-(cd "$work/src" && npm ci --include=dev --no-audit --no-fund --no-update-notifier --loglevel=error >/dev/null &&
-  npm pack --pack-destination "$work" --no-update-notifier --loglevel=error >/dev/null)
+(cd "$work/src" && npm ci --include=dev --no-audit --no-fund --loglevel=error >/dev/null &&
+  npm pack --pack-destination "$work" --loglevel=error >/dev/null)
 say "installing into $prefix"
-npm install --global --prefix "$prefix" --no-audit --no-fund --no-update-notifier --loglevel=error "$work"/t3-bridge-*.tgz >/dev/null
+npm install --global --prefix "$prefix" --no-audit --no-fund --loglevel=error "$work"/t3-bridge-*.tgz >/dev/null
 bridge=$prefix/bin/t3-bridge
 [ -x "$bridge" ] || fail "$bridge is missing after npm install"
 say "installed $bridge from $commit"
