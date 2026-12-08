@@ -3,12 +3,15 @@
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
+import { gitContext } from "../lib/git.mjs";
 import { deadline } from "../lib/http.mjs";
 import { login } from "../lib/login.mjs";
 import { toolOutput, withConnection } from "../lib/mcp.mjs";
 import { endpoints, Session } from "../lib/oauth.mjs";
 import { noProjectError, repositoryKey, resolveProject, useProject } from "../lib/project.mjs";
+import { idempotencyKey, memoryRequest, retrievalRequest, saveInput, searchInput } from "../lib/requests.mjs";
 import { openStore } from "../lib/store.mjs";
+import { errorCode, recordUsage, usageEntry, usageStats } from "../lib/usage.mjs";
 
 const TOOLS = {
   "memroot.status": "connection_status",
@@ -45,6 +48,39 @@ function projectProperty(tool, schema) {
   return names.length === 1 ? { name: names[0], array: properties[names[0]]?.type === "array" } : undefined;
 }
 
+/** The property of `tool` that names its project, from memroot's tools/list. */
+async function projectPropertyOf(connection, tool) {
+  const listed = await connection.request("tools/list", {});
+  return projectProperty(tool, listed?.tools?.find(item => item.name === tool)?.inputSchema);
+}
+
+/**
+ * memroot.search and memroot.save: the short form, checked before anything is sent, becomes
+ * memroot's nested input with the git context of the caller's repository and the resolved project.
+ */
+async function callShortForm(ep, store, name, input) {
+  const short = name === "memroot.search" ? searchInput(input) : saveInput(input);
+  const session = new Session(ep, store, deadline());
+  session.tokens();
+  const key = repositoryKey();
+  const resolved = resolveProject(store, short.project === undefined ? {} : { project: short.project }, key);
+  const git = key ? gitContext() : null;
+  const tool = TOOLS[name];
+  return withConnection(ep, session, async connection => {
+    const property = await projectPropertyOf(connection, tool);
+    if (resolved.id === null) throw noProjectError(key);
+    const project = property ? { [property.name]: property.array ? [resolved.id] : resolved.id } : {};
+    let args;
+    if (name === "memroot.search") {
+      args = { ...project, retrieval_request: retrievalRequest(short, git, key) };
+    } else {
+      const request = memoryRequest(short, git, key);
+      args = { ...project, idempotency_key: idempotencyKey(resolved.id, request), memory_request: request };
+    }
+    return toolOutput(await connection.request("tools/call", { name: tool, arguments: args }));
+  });
+}
+
 async function callTool(ep, store, tool, input) {
   const session = new Session(ep, store, deadline());
   session.tokens();
@@ -54,8 +90,7 @@ async function callTool(ep, store, tool, input) {
     // memroot.status uses its input only to resolve the project: connection_status takes no arguments.
     let args = tool === "connection_status" ? {} : input;
     if (PROJECT_SCOPED.has(tool) && resolved.source !== "explicit") {
-      const listed = await connection.request("tools/list", {});
-      const property = projectProperty(tool, listed?.tools?.find(item => item.name === tool)?.inputSchema);
+      const property = await projectPropertyOf(connection, tool);
       if (property) {
         if (resolved.id === null) throw noProjectError(key);
         args = { ...input, [property.name]: property.array ? [resolved.id] : resolved.id };
@@ -70,12 +105,12 @@ async function callTool(ep, store, tool, input) {
 async function run(request) {
   const name = request.name;
   const home = process.env.T3_BRIDGE_HOME;
-  if (request.type !== "command" || !(name in TOOLS || ["memroot.login", "memroot.logout", "memroot.project-use"].includes(name))) {
+  if (request.type !== "command" || !(name in TOOLS || ["memroot.login", "memroot.logout", "memroot.project-use", "memroot.stats"].includes(name))) {
     throw new Error("Unsupported memroot invocation " + name);
   }
   if (underPluginCheck(home)) return { check: true, message: name + " made no network call under plugin check" };
   const input = request.input ?? {};
-  if (!isObject(input)) throw new Error("Expected a JSON object as input");
+  if (!isObject(input)) throw Object.assign(new Error("Expected a JSON object as input"), { code: "invalid_input" });
   const settings = settingsOf(request.plugin?.config ?? {});
   const ep = endpoints(settings.baseUrl);
   const store = openStore(home);
@@ -85,13 +120,37 @@ async function run(request) {
     return { loggedIn: false, message: "Removed the memroot tokens from this machine. Logout does not revoke the authorization at memroot." };
   }
   if (name === "memroot.project-use") return useProject(store, input);
+  if (name === "memroot.stats") return usageStats(home);
+  if (name === "memroot.search" || name === "memroot.save") return callShortForm(ep, store, name, input);
   return callTool(ep, store, TOOLS[name], input);
 }
 
+/** One line in the usage log for every memroot.* call; a failure to write it never fails the call. */
+function logUsage(request, ok, output, error) {
+  const home = process.env.T3_BRIDGE_HOME;
+  const command = request?.name;
+  if (!home || typeof command !== "string" || !command.startsWith("memroot.") || underPluginCheck(home)) return;
+  try {
+    recordUsage(home, usageEntry({
+      command,
+      ok,
+      error: ok ? undefined : errorCode(error),
+      hits: ok && command === "memroot.search" && Array.isArray(output?.pack) ? output.pack.length : undefined,
+      thread: process.env.T3CODE_THREAD_ID,
+    }));
+  } catch (failure) {
+    process.stderr.write("memroot: could not write the usage log: " + failure.message + "\n");
+  }
+}
+
 const respond = response => process.stdout.write(JSON.stringify(response) + "\n", () => process.exit(0));
+let request;
 try {
-  const output = await run(JSON.parse(readFileSync(0, "utf8")));
+  request = JSON.parse(readFileSync(0, "utf8"));
+  const output = await run(request);
+  logUsage(request, true, output);
   respond({ ok: true, output });
 } catch (error) {
+  logUsage(request, false, undefined, error);
   respond({ ok: false, error: { message: error.message } });
 }
