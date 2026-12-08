@@ -2,12 +2,17 @@
 
 ## Enable, list and disable
 
-Run these from the t3-bridge clone. A plugin is enabled by its path, so keep the clone where it is while a plugin from it is enabled.
+Enable a plugin that ships with t3-bridge by its name, and any other plugin by its folder:
 
-    t3-bridge plugin check ./examples/mini-coding-team
-    t3-bridge enable ./examples/mini-coding-team
+    t3-bridge enable mini-coding-team
+    t3-bridge plugin check ./greeter
+    t3-bridge enable ./greeter
     t3-bridge list
-    t3-bridge disable mini-coding-team
+    t3-bridge disable greeter
+
+`enable` copies the plugin into `$T3_BRIDGE_HOME/plugins` (by default `~/.t3-bridge/plugins`) and runs it from there, so the folder it came from can move or go away, and an update of t3-bridge leaves the copy as it is. It copies the plugin's skills into the agents' skill folders and, for a plugin enabled as `always`, adds a marked block to the agents' instruction files; it creates those files and their folders if they do not exist. `disable` removes all of it again, including the copy, the instruction files and folders that `enable` created, and the block from files that existed; it keeps files you edited since. `t3-bridge enable <id>` enables a disabled plugin again, copied again from the built-in plugin or the folder it was first enabled from.
+
+Plugins enabled by path before t3-bridge copied plugins keep running from the folder they were enabled from, also after an update; `list` shows that folder. Keep it until you disable them.
 
 Plugins apply across all projects. A plugin's README says whether it needs more than `enable`: the [mini-coding-team](../examples/mini-coding-team) plugin needs nothing more, and a plugin with T3 event hooks needs T3 events, below.
 
@@ -29,6 +34,6 @@ flowchart LR
   Bridge -->|Starts threads via the T3 CLI| T3
 ~~~
 
-## Install and uninstall
+## Setup, install and uninstall
 
-`install` creates bridge state under `~/.t3-bridge`. With no enabled plugins, it adds no skills or instructions. Stop `serve` before `t3-bridge uninstall` to disable all plugins and remove bridge-managed state and activations. Plugin data, logs and other user files in the bridge home are kept.
+`setup`, which `install.sh` runs, creates bridge state under `~/.t3-bridge`, then puts the folder of the `t3-bridge` command on the `PATH` of T3's background service and offers to restart it: see [T3 as a background service](background-service.md#setup-does-this-for-you). `install` only creates the bridge state and prints a line that checks whether agents of the service find `t3-bridge`. With no enabled plugins, neither adds skills or instructions. Stop `serve` before `t3-bridge uninstall` to disable all plugins and remove bridge-managed state, plugin copies and activations. Plugin data, logs and other user files in the bridge home are kept.

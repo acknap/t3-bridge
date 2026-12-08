@@ -68,7 +68,7 @@ Every executable receives one JSON request on stdin.
 }
 ~~~
 
-Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
+`plugin.dir` is the directory the plugin runs from, which is also the executable's working directory: its copy in `$T3_BRIDGE_HOME/plugins/<id>`, or, for a plugin enabled by path before t3-bridge copied plugins, the directory it was enabled from. Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
 
 Write exactly one JSON response to stdout, then exit 0. Success is `{"ok":true,"output":"Hi Sam"}`. `output` is optional. Application errors are `{"ok":false,"error":{"message":"Reason"}}`. Send diagnostics to stderr. A nonzero exit, invalid response, more than 1 MiB of stdout or a timeout is a failed invocation. The default timeout is 30 seconds. Set `T3_BRIDGE_TIMEOUT_MS` to change it.
 

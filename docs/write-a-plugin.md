@@ -1,6 +1,6 @@
 # Write your first plugin
 
-Use Node.js 24+ and the bridge CLI from the [installation instructions](../README.md). Run these commands in a directory where you want to keep the plugin. The bridge reads this directory on each invocation.
+Use Node.js 24+ and the bridge CLI from the [installation instructions](../README.md). Run these commands in a directory where you want to keep the plugin. `enable` copies the plugin's directory into `$T3_BRIDGE_HOME/plugins` (by default `~/.t3-bridge/plugins`), and the bridge runs the plugin from that copy.
 
     t3-bridge plugin new greeter
     t3-bridge plugin check ./greeter
@@ -15,9 +15,9 @@ The last command prints `Hello from greeter`. The scaffold gives you three files
 | `greeter/skills/greeter/SKILL.md` | Tells the agent when to run the command |
 | `greeter/bin/hello.mjs` | Reads the JSON request and writes the JSON response |
 
-Open a new T3 chat and ask it to use the greeter greeting. With automatic skill discovery, the skill tells the agent to invoke `t3-bridge call greeter.hello`. The command needs to be on PATH in the agent's shell: see step 2 of the [installation](../README.md#install), and [T3 as a background service](background-service.md) if T3 runs as one.
+Open a new T3 chat and ask it to use the greeter greeting. With automatic skill discovery, the skill tells the agent to invoke `t3-bridge call greeter.hello`. The command needs to be on PATH in the agent's shell: `install.sh` sees to that (see the [installation](../README.md#install)), and [T3 as a background service](background-service.md) explains it if T3 runs as one.
 
-Edit `bin/hello.mjs` to change the returned greeting, then repeat `plugin check` and `call`. Executables can use any language available on your machine, and must have execute permission and a shebang when they are scripts. Keep logs on stderr so stdout contains only the JSON response.
+Edit `bin/hello.mjs` to change the returned greeting, then repeat `plugin check`. The enabled plugin is a copy, so run `t3-bridge disable greeter` and `t3-bridge enable ./greeter` to use the change, then `call` again. Executables can use any language available on your machine, and must have execute permission and a shebang when they are scripts. Keep logs on stderr so stdout contains only the JSON response.
 
 The scaffold also declares a `run.finished` hook. It receives the event after T3 settles a turn. Approve access with `t3-bridge auth` and run `t3-bridge serve` to receive those events. Add handling for `request.type === "hook"` in the executable to make it react. The [hook protocol](reference.md#commands-and-hook-protocol) lists each hook's event payload.
 

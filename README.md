@@ -17,42 +17,46 @@ t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets the
 
 ## Install
 
-**1. Build and install the command** from a clone that stays where it is: plugins are enabled by their path inside it, so do not move or delete it while a plugin from it is enabled.
+Run these two commands as the user that runs T3, without `sudo`:
 
-    git clone https://github.com/acknap/t3-bridge.git ~/t3-bridge
-    cd ~/t3-bridge
-    npm ci --include=dev
-    npm pack
-    npm install --global --prefix "$HOME/.local" ./t3-bridge-0.1.0.tgz
+    curl -fsSL https://raw.githubusercontent.com/acknap/t3-bridge/main/install.sh | sh
+    t3-bridge enable mini-coding-team
 
-**2. Put `~/.local/bin` on your PATH**, in this shell and, once, in the login startup file of the account that runs T3, so that its agents find `t3-bridge`:
+If the second command says that `t3-bridge` is not found, run it by its full path instead: `~/.local/bin/t3-bridge enable mini-coding-team`.
 
-    export PATH="$HOME/.local/bin:$PATH"
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
+The first command checks the requirements above and names what to install if one is missing. It downloads t3-bridge from GitHub, installs the `t3-bridge` command into `~/.local/bin`, and runs `t3-bridge setup`, which:
 
-Use `~/.zprofile` instead of `~/.profile` with zsh, the macOS default. Bash reads only the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, so use that file. On Debian and Ubuntu, the stock `~/.profile` already adds `~/.local/bin` when that folder exists, so the `echo` line is not needed there.
+- creates the bridge's folder `~/.t3-bridge`;
+- finds T3's background service, if T3 runs as one (set up with `t3 service install` or `t3 up`), says what it will change, and puts `~/.local/bin` on the `PATH` that agents of the service get. On Linux it adds a drop-in to the systemd user unit `t3code.service`; on macOS it adds a line to your login shell's startup file, such as `~/.zprofile`, because T3 reads that `PATH` when its launch agent starts. If it finds no service, it says so and changes nothing;
+- asks `Restart t3code.service now? This interrupts running chats.` Agents find `t3-bridge` only after the service restarts, and the restart stops every chat that is working. Answer `y` when no chat is working. If you answer no, or the command runs without a terminal, it prints the restart command for later;
+- ends with whether agents of the service find `t3-bridge`.
 
-**3. Set up the bridge:**
+An agent in a T3 chat can run both commands for you. `setup` then sees that it runs inside T3 and does not restart the service, because the restart would stop that chat too: it prints the restart command, and you run it in a terminal outside T3 when no chat is working (`systemctl --user restart t3code.service` on Linux).
 
-    t3-bridge install
-
-It prints where the `t3-bridge` command is and a check line for step 5.
-
-**4. Enable a plugin**, for example the mini-coding-team:
-
-    t3-bridge plugin check ./examples/mini-coding-team
-    t3-bridge enable ./examples/mini-coding-team
-
-If T3 runs as a background service, chats can use the plugin only after step 5 is done: enabling reaches every chat at once, but its agents find `t3-bridge` only after that step.
-
-Each plugin's README says what else it needs: the [mini-coding-team](examples/mini-coding-team/README.md#before-the-first-chat) needs no `auth` or `serve`, but has its own list of what the machine and the project need; plugins with T3 event hooks need [`auth` and `serve`](docs/usage.md#t3-events-auth-and-serve).
-
-**5. If T3 runs as a background service** (`t3 service install` or `t3 up`), do this step yourself in a terminal outside T3, not from a T3 chat; an agent that installs t3-bridge from a chat hands this step to you. Run the check line that step 3 printed. It says whether agents of the service find `t3-bridge` and, if not, what to do. After a first install it usually says `restart may be needed`: T3 reads your login shell's `PATH` only when the service starts, and `~/.local/bin` is new. A new chat that runs `command -v t3-bridge` decides it: if that prints nothing, restart the service. Restarting stops running chats, so do it when no chat is working. [T3 as a background service](docs/background-service.md) has the details for Linux (systemd) and macOS (launchd).
+The second command enables the [mini-coding-team](examples/mini-coding-team) plugin, which ships with t3-bridge. `enable` copies the plugin into `~/.t3-bridge/plugins`, copies its skills into the agents' skill folders and adds a short block to the agents' instruction files, `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`; it creates those files if they do not exist. The plugin's [README](examples/mini-coding-team/README.md#before-the-first-chat) lists what the machine and each project need before the first chat.
 
 Then start a new chat and ask it to run `t3-bridge list`: it prints the enabled plugins.
 
+To answer the restart question without a terminal, pass `--yes` (restart) or `--no-restart` (never restart) to `setup`: `curl -fsSL https://raw.githubusercontent.com/acknap/t3-bridge/main/install.sh | sh -s -- --yes`.
+
+## Update
+
+Run the first command again:
+
+    curl -fsSL https://raw.githubusercontent.com/acknap/t3-bridge/main/install.sh | sh
+
+It installs the latest t3-bridge over the old one. Enabled plugins keep working: each runs from its copy in `~/.t3-bridge/plugins`, which the update leaves as it is. To move a built-in plugin to the version that came with the update, disable it and enable it again. The service's `PATH` already has `~/.local/bin`, so `setup` changes nothing there and does not ask to restart.
+
+## Uninstall
+
+    t3-bridge uninstall
+    npm uninstall --global --prefix ~/.local t3-bridge
+
+`uninstall` disables every plugin, which removes what `enable` added, and removes the bridge's own state; plugin data and logs in `~/.t3-bridge` are kept. To take `~/.local/bin` off the service's `PATH` again, see [T3 as a background service](docs/background-service.md#undo-setup).
+
 ## Learn more
 
-- [T3 as a background service](docs/background-service.md): how agents of the service get their PATH, the check line's answers, and the Linux and macOS steps.
-- [Use plugins](docs/usage.md): enable, list and disable plugins, T3 events with `auth` and `serve`, and what `install` and `uninstall` change.
+- [Use plugins](docs/usage.md): enable by name or path, list and disable plugins, T3 events with `auth` and `serve`, and what `setup`, `install` and `uninstall` change.
+- [T3 as a background service](docs/background-service.md): how agents of the service get their `PATH`, what `setup` changes, the check line's answers, and the same steps by hand for Linux (systemd) and macOS (launchd).
+- [Install from a clone](docs/install-from-source.md): build and install t3-bridge yourself from a Git clone.
 - [Write your first plugin](docs/write-a-plugin.md), the [plugin manifest and protocol](docs/reference.md), and [testing a plugin](docs/testing.md).
