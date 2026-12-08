@@ -8,7 +8,7 @@ The plugin is also a reference example of a t3-bridge plugin that uses an extern
 
 ## Privacy
 
-Everything an agent saves with `memroot.save` leaves this machine and is stored by memroot.dev, under memroot's own terms. Searches send their query text to memroot too. The plugin's skill tells agents never to save secrets or personal data, but that is an instruction, not a filter: nothing checks what an agent sends. Do not enable the plugin for work whose details must not leave the machine.
+Everything an agent saves with `memroot.save` leaves this machine and is stored by memroot.dev, under memroot's own terms. Searches send their query text to memroot too. Inside a git repository, both also send the repository's `origin` (host and path), the current branch, the `HEAD` commit and the names of changed files, never their contents ([Git context](#git-context)). The plugin's skill tells agents never to save secrets or personal data, but that is an instruction, not a filter: nothing checks what an agent sends. Do not enable the plugin for work whose details must not leave the machine.
 
 The plugin keeps its login on this machine in `$T3_BRIDGE_HOME/data/memroot/` (by default `~/.t3-bridge/data/memroot/`), in files only your user can read. No command prints the access or refresh token.
 
@@ -20,7 +20,7 @@ You need t3-bridge installed and on the `PATH` of the shells your agents use (se
 
 From a clone of this repository, enable it by path instead: `t3-bridge enable ./examples/memroot`.
 
-The plugin is enabled as `always`: `enable` copies its skill into the agents' skill folders and adds a block to the agents' instruction files (both listed in `config/targets.default.json`) that tells every new chat to load the skill. The skill tells the agent to run `memroot.search` before it starts a task and `memroot.save` after a durable decision, fix or failed approach. `disable` removes the skill, the block and the plugin's copy; it keeps the login in `~/.t3-bridge/data/memroot/`. With `--activation auto` the agent decides by itself when memory is useful.
+The plugin is enabled as `always`: `enable` copies its skill into the agents' skill folders and adds a block to the agents' instruction files (both listed in `config/targets.default.json`) that tells every new chat to load the skill. The skill tells the agent to run `memroot.search` before it starts a task, `memroot.save` after a durable decision, fix or failed approach, and to end every task with a `Memory:` line ([The Memory line](#the-memory-line)). `disable` removes the skill, the block and the plugin's copy; it keeps the login in `~/.t3-bridge/data/memroot/`. With `--activation auto` the agent decides by itself when memory is useful.
 
 The plugin needs neither `t3-bridge auth` nor `t3-bridge serve`: it has no hooks.
 
@@ -41,7 +41,7 @@ The login renews itself: when the access token expires, the next command refresh
 
 ## Commands
 
-Every command is `t3-bridge call memroot.<name> '<json>'`. A command that talks to memroot passes its JSON input unchanged to one of memroot's tools and prints that tool's answer as JSON. memroot defines the input of its tools; the examples below use the field names memroot's tools take. `memroot.schema` describes the format of a memory in full, and when memroot rejects an input, the command fails with memroot's message. `project_id` is a project's UUID from `memroot.projects`; the memory commands fill it in from the project bound to the current repository, or the global default (below), when you leave it out. `idempotency_key` is a string of 16 to 128 characters that is new for each new project or memory; repeat the same key only to retry the same request.
+Every command is `t3-bridge call memroot.<name> '<json>'` and prints its answer as JSON. `memroot.search` and `memroot.save` take short forms ([Search and save](#search-and-save)) and build memroot's own input from them. The other commands that talk to memroot pass their JSON input unchanged to one of memroot's tools and print that tool's answer; memroot defines that input, and the examples below use the field names memroot's tools take. When memroot rejects an input, the command fails with memroot's message. `project_id` is a project's UUID from `memroot.projects`; the memory commands fill it in from the project bound to the current repository, or the global default (below), when you leave it out. `idempotency_key` is a string of 16 to 128 characters that is new for each new project; repeat the same key only to retry the same request.
 
 | Command | memroot tool | Example |
 | --- | --- | --- |
@@ -51,20 +51,82 @@ Every command is `t3-bridge call memroot.<name> '<json>'`. A command that talks 
 | `memroot.projects` | `projects_list` | `t3-bridge call memroot.projects` |
 | `memroot.project-create` | `projects_create` | `t3-bridge call memroot.project-create '{"name": "my-service", "idempotency_key": "my-service-project-0001"}'` |
 | `memroot.project-use` | none (local binding) | `t3-bridge call memroot.project-use '{"project": "<project_id>"}'` |
-| `memroot.search` | `memory_retrieve` | `t3-bridge call memroot.search '{"retrieval_request": {"schema_version": 1, "query": "login test fails after session refresh", "context": {"task": "fix the flaky login test"}}}'` |
-| `memroot.save` | `memory_create` | `t3-bridge call memroot.save '{"idempotency_key": "<new key>", "memory_request": <a memory in the format memroot.schema gives>}'` |
-| `memroot.schema` | `memory_request_schema` | `t3-bridge call memroot.schema` |
+| `memroot.search` | `memory_retrieve` | `t3-bridge call memroot.search '{"query": "login test fails after session refresh"}'` |
+| `memroot.save` | `memory_create` | `t3-bridge call memroot.save '{"title": "Refresh the session before retrying login", "lesson": "The retry reused the expired session; refresh it first.", "kind": "fix"}'` |
+| `memroot.schema` | `memory_request_schema` | `t3-bridge call memroot.schema` (memroot's full memory format, which `memroot.save` builds for you) |
 | `memroot.archive` | `memory_archive` | `t3-bridge call memroot.archive '{"memory_id": "<memory_id>", "reason": "outdated", "authority": "user_request"}'` |
 | `memroot.restore` | `memory_restore` | `t3-bridge call memroot.restore '{"memory_id": "<memory_id>", "archive_id": "<archive_id from memroot.archive>"}'` |
 | `memroot.feedback` | `memory_feedback` | `t3-bridge call memroot.feedback '{"feedback": [{"memory_id": "<memory_id>", "event": "helped"}]}'` |
+| `memroot.stats` | none (local usage log) | `t3-bridge call memroot.stats` |
 
 memroot has no delete: an outdated or wrong memory is archived (`reason` is `wrong`, `outdated`, `duplicate`, `user_requested` or `sensitive`; `authority` is `user_request`, or `agent_verified` with a one-sentence `note`), and `memroot.restore` brings it back within 24 hours. `feedback` events are `helped`, `verified` and `less_important`.
+
+### Search and save
+
+`memroot.search` takes only:
+
+    {"query": "<one sentence>", "paths": ["<repository-relative path>"], "project": "<project_id>"}
+
+`query` is required: one sentence of your own naming the symptom, the component and the code identifiers. `paths` (optional) are the files you know the task concerns. The plugin sends memroot a `retrieval_request` with `schema_version` 1, the query, the paths as `context.paths`, and the [git context](#git-context). The answer is memroot's: its `pack` lists the memories found, and is empty when none is relevant.
+
+`memroot.save` takes only:
+
+    {"title": "<short title>", "lesson": "<one or two sentences>", "kind": "convention", "why": "<what it rests on>", "paths": ["<repository-relative path>"], "project": "<project_id>"}
+
+`title` and `lesson` are required. `kind` is one of four, mapped to memroot's kinds:
+
+| `kind` | memroot `memory.kind` | For |
+| --- | --- | --- |
+| `decision` | `architecture_decision` | a choice and its reason |
+| `fix` | `fix` | the cause and fix of a bug |
+| `failed_approach` | `failed_approach` | an approach that did not work, and why |
+| `convention` (default) | `convention` | a rule of the project |
+
+The plugin builds memroot's `memory_request` (`schema_version` 2) in the form memroot documents as valid for every kind: the memory's `title`, the lesson as its `summary`, one `has_property` assertion stating the lesson, and `agent_initiated` evidence whose summary is `why` and the `paths`. Inside a git repository it adds entities for the repository, the branch, the `HEAD` commit, the `paths` and the changed files. The `idempotency_key` is derived from the project and the `memory_request`, so repeating the same save after a network error stores no second memory.
+
+In both commands `project` (optional) overrides the [project binding](#project-binding). Any other key, including the nested `retrieval_request`, `memory_request` or `idempotency_key` that earlier versions took, is refused with a message that shows the short form. The other commands keep their memroot input.
+
+### Git context
+
+When the folder a command runs from is inside a git repository, `memroot.search` and `memroot.save` add:
+
+- the current branch (none on a detached `HEAD`);
+- the `HEAD` commit (none before the first commit);
+- the paths of changed files: staged, unstaged and untracked, relative to the repository root, at most 100.
+
+Search sends the commit and the changed paths as memroot's `git_state`, with the repository key ([Project binding](#project-binding)) as `repository_entity_id`. memroot's search input has no branch field, so the branch goes into `context.task` as `Work on git branch <branch> of this repository`. Save sends all three as entities of the memory, as described above. File contents are never read or sent. Outside a repository nothing is added.
+
+### The Memory line
+
+The skill tells every agent, including one working on a task another agent gave it, to end every task with one line: `Memory: saved <title>` or `Memory: nothing to save — <reason>`. An agent writing in another language may translate it. The line makes it visible in each chat whether the agent considered saving.
+
+### Usage log and stats
+
+Every `memroot.*` call appends one JSON line to `$T3_BRIDGE_HOME/data/memroot/usage.jsonl`:
+
+    {"time":"2026-12-08T10:15:02.114Z","command":"memroot.search","ok":true,"hits":2,"thread":"<T3 thread id>"}
+
+It holds the time (UTC), the command, `ok`, the `error` code of a failed call when there is one (memroot's own code, or `invalid_input`, `login_required`, `no_project`, `network`), `hits` (the number of memories a successful search returned) and `thread` (`T3CODE_THREAD_ID`, which T3 sets for its agents' commands). It never holds the query, the memory text or any other input. The file keeps the newest 10 000 lines and has mode 0600.
+
+`t3-bridge call memroot.stats` summarizes the log:
+
+| Field | Meaning |
+| --- | --- |
+| `calls`, `failed` | All calls in the log, and those that failed |
+| `from`, `to` | The times of the oldest and newest line |
+| `by_command` | Calls per command |
+| `by_day` | Calls per command for each UTC day |
+| `searches` | `calls`, `succeeded`, `with_hits` (searches that returned at least one memory) and `hit_share` (`with_hits` / `succeeded`, rounded to 3 digits) |
+| `saves`, `saves_failed` | Successful and failed saves |
+| `threads` | Distinct thread ids |
+
+Delete the file to start counting afresh.
 
 ### Project binding
 
 memroot keeps memories in projects, and memroot asks clients never to pick a project by themselves. The plugin works out the project of each memory command in this order:
 
-1. the project in the command's input (`project_id`);
+1. the project in the command's input (`project` for search and save, `project_id` for the others);
 2. the project bound to the git repository the command runs in;
 3. the global default project;
 4. none: the memory command fails with a message that tells the agent to ask you which project to use.
@@ -104,5 +166,6 @@ Set these in `$T3_BRIDGE_HOME/config.json`, for example `{"plugins":{"memroot":{
 | `tokens.json` | The access and refresh tokens |
 | `bindings.json` | The project bound to each repository, by repository key |
 | `settings.json` | The global default project |
+| `usage.jsonl` | The [usage log](#usage-log-and-stats) |
 
-All four are in `$T3_BRIDGE_HOME/data/memroot/`, which only your user can open; the files have mode 0600.
+All five are in `$T3_BRIDGE_HOME/data/memroot/`, which only your user can open; the files have mode 0600.

@@ -1,41 +1,57 @@
 ---
 name: memroot
-description: Shared engineering memory in memroot.dev. Use at the start of every coding task to search what earlier chats learned, and after a durable decision, fix or failed approach to save it.
+description: Shared engineering memory in memroot.dev. Use at the start of every coding task to search what earlier chats learned, and after a durable decision, fix or failed approach to save it. Every task ends with a "Memory:" line.
 ---
 
 # memroot memory
 
 memroot keeps engineering memories across chats and machines: decisions, fixes, failed approaches and conventions. You reach it through `t3-bridge call memroot.<command> '<json>'`. Each command prints JSON on success; on failure it exits non-zero with the reason on stderr.
 
-Run every command from inside the repository you work on: the memory commands use the memroot project bound to that repository.
+Run every command from inside the repository you work on: the memory commands use the memroot project bound to that repository, and they add the repository's git context for you (below).
 
 ## Before you start a task
 
-Run a search with a short description of the task before you read code or plan:
+Search before you read code or plan, with one sentence of your own naming the symptom, the component and the code identifiers:
 
-    t3-bridge call memroot.search '{"retrieval_request": {"schema_version": 1, "query": "<one sentence of your own naming the symptom, component and code identifiers>", "context": {"task": "<the task in 5-15 words>"}}}'
+    t3-bridge call memroot.search '{"query": "login test fails after the session refresh in auth/session.ts"}'
 
-Use what it returns: follow earlier decisions, reuse known fixes, and do not repeat approaches recorded as failed. Mention to the user which memories you relied on. If a memory turned out wrong or useful, rate it with `memroot.feedback`.
+Add `"paths": ["<repository-relative path>", ...]` when you already know the files involved. Use what the search returns: follow earlier decisions, reuse known fixes, and do not repeat approaches recorded as failed. Mention to the user which memories you relied on. An empty result is normal. If a memory turned out wrong or useful, rate it with `memroot.feedback`.
 
 ## After a durable decision, fix or failed approach
 
-When the work produces something a later chat should know, save it: a decision and its reason, the cause and fix of a bug, an approach that failed and why, a project convention. Do not save routine progress, guesses, or anything secret (tokens, passwords, private keys, personal data): saved memories leave this machine.
+When the work produces something a later chat should know, save it at once, one memory per lesson:
 
-Before your first save in a chat, read the format memroot expects:
+    t3-bridge call memroot.save '{"title": "Refresh the session before retrying login", "lesson": "The login test failed because the retry reused the expired session; refresh it first.", "kind": "fix", "why": "Reproduced with the expired-token fixture and fixed in auth/session.ts.", "paths": ["auth/session.ts"]}'
 
-    t3-bridge call memroot.schema
+- `title` and `lesson` are required; the lesson is one or two sentences.
+- `kind` is `decision` (a choice and its reason), `fix` (the cause and fix of a bug), `failed_approach` (what did not work and why) or `convention` (a rule of the project); the default is `convention`.
+- `why` says what the lesson rests on: what you saw, ran or read. `paths` lists the repository-relative files it concerns.
 
-Then save one memory per fact, in that format, with an `idempotency_key` of 16 to 128 characters that is new for each memory:
+Save lessons, not progress: no plans, status, guesses or task goals. Never save secrets (tokens, passwords, private keys) or personal data: saved memories leave this machine.
 
-    t3-bridge call memroot.save '{"idempotency_key": "<new key>", "memory_request": <the memory, in the format memroot.schema gave>}'
+## What the commands send
+
+Inside a git repository, `memroot.search` and `memroot.save` also send the current branch, the `HEAD` commit and the paths of changed files (staged, unstaged and untracked, relative to the repository root). They never send file contents. Outside a repository they add nothing.
+
+Each `memroot.*` call also writes one line to a local usage log (the command, whether it worked, the number of memories a search returned and the chat's thread id; never the query or the memory text). `t3-bridge call memroot.stats` summarizes it.
+
+## End every task with a Memory line
+
+Every agent that uses this skill ends every task, including a task given to it by another agent, with exactly one of these lines as the last line of its final answer:
+
+    Memory: saved <title of the memory you saved>
+    Memory: nothing to save — <the reason in a few words>
+
+When you saved several memories, name each title after `saved`, separated by `;`. When you write to the user in another language, you may translate the line, keeping its form.
 
 ## Other commands
 
 - `memroot.status`: the connection, the account, and the project the memory commands use here (`resolved_project`).
 - `memroot.projects`, `memroot.project-create`: list or create projects.
-- `memroot.project-use '{"project": "<project_id>"}'`: bind a project to the current repository. Memory commands fill in `project_id` when you give none.
+- `memroot.project-use '{"project": "<project_id>"}'`: bind a project to the current repository. Memory commands use it when you give no `"project"`.
 - `memroot.archive`, `memroot.restore`: archive a wrong or outdated memory, or bring one back.
 - `memroot.feedback`: rate whether a memory helped.
+- `memroot.stats`: how often memory was searched and saved on this machine.
 
 ## When no project is selected
 
