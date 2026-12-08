@@ -57,13 +57,20 @@ function setup(t, base = "http://127.0.0.1:9") {
   return { root, home, state, env, data, run, call, direct, configure };
 }
 
-/** Runs memroot.login in a pseudo-terminal; `answer(url, write)` completes the browser step. */
-async function loginInTerminal(ctx, answer) {
+const PROJECT_PROMPT = /Enter the number of a project/g;
+
+/**
+ * Runs memroot.login in a pseudo-terminal; `answer(url, write)` completes the browser step, and each
+ * project prompt after it gets the next line of `projects` (none once they run out).
+ */
+async function loginInTerminal(ctx, answer, projects = ["Default project"]) {
   const command = [process.execPath, cli, "call", "memroot.login"].map(part => "'" + part + "'").join(" ");
   const args = process.platform === "darwin" ? ["-q", "/dev/null", "sh", "-c", command] : ["-qec", command, "/dev/null"];
   const child = spawn("script", args, { env: { ...ctx.env, T3_BRIDGE_TIMEOUT_MS: "20000" }, stdio: ["pipe", "pipe", "pipe"] });
   let output = "";
   let answered = false;
+  let prompts = 0;
+  const write = line => child.stdin.write(line + "\r");
   const done = new Promise(resolveDone => child.on("close", code => resolveDone(code)));
   await new Promise((resolveUrl, reject) => {
     const timer = setTimeout(() => reject(new Error("no authorization URL in: " + output)), 15_000);
@@ -73,7 +80,10 @@ async function loginInTerminal(ctx, answer) {
       if (match && !answered) {
         answered = true;
         clearTimeout(timer);
-        Promise.resolve(answer(match[1], line => child.stdin.write(line + "\r"))).then(resolveUrl, reject);
+        Promise.resolve(answer(match[1], write)).then(resolveUrl, reject);
+      }
+      for (const count = (output.match(PROJECT_PROMPT) ?? []).length; prompts < count; prompts++) {
+        if (prompts < projects.length) write(projects[prompts]);
       }
     };
     child.stdout.on("data", read);
@@ -82,7 +92,7 @@ async function loginInTerminal(ctx, answer) {
   });
   const code = await done;
   child.stdin.destroy();
-  return { code, output };
+  return { code, output, prompts };
 }
 
 /** The approval step of a browser on this machine: follows the redirect to the loopback listener. */
@@ -147,9 +157,11 @@ test("memroot: login through the loopback redirect stores private tokens and pri
   assert.ok(!ctx.loginOutput.includes(tokens.access_token));
   assert.ok(!ctx.loginOutput.includes(tokens.refresh_token));
   assert.deepEqual(ctx.fake.state.grants, ["authorization_code"]);
+  // The login created and selected the project named at its prompt.
+  const selected = JSON.parse(readFileSync(join(ctx.data, "settings.json"), "utf8")).defaultProject;
   const status = await ctx.call("memroot.status");
   assert.equal(status.ok, true, status.message);
-  assert.deepEqual(status.output, { connected: true, account: "test@example.com", resolved_project: { id: null, source: "none" } });
+  assert.deepEqual(status.output, { connected: true, account: "test@example.com", resolved_project: { id: selected, source: "global", name: "Default project" } });
   assert.ok(!status.raw.includes(tokensOf(ctx).access_token));
 });
 
@@ -176,6 +188,74 @@ test("memroot: login accepts the redirect URL pasted into the terminal and reuse
   const again = await loginInTerminal(ctx, paste);
   assert.equal(again.code, 0, again.output);
   assert.equal(fake.state.registrations, registered);
+});
+
+/** The project the login output names, from the command's JSON line. */
+const loginProject = output => JSON.parse(/\{"loggedIn":true.*\}/.exec(output)[0]).project;
+const defaultProject = ctx => JSON.parse(readFileSync(join(ctx.data, "settings.json"), "utf8")).defaultProject;
+
+async function loginWithProjects(t, projects) {
+  const fake = await startFakeMemroot();
+  t.after(fake.close);
+  fake.state.projects.push({ project_id: "p-alpha", name: "Alpha" }, { project_id: "p-beta", name: "Beta" });
+  return { ...setup(t, fake.base), fake };
+}
+
+test("memroot: after sign-in, login lists the projects and a number selects one as the global default", { skip: !hasScript }, async t => {
+  const ctx = await loginWithProjects(t);
+  const { code, output, prompts } = await loginInTerminal(ctx, approveOnLoopback, ["2"]);
+  assert.equal(code, 0, output);
+  assert.equal(prompts, 1);
+  assert.match(output, /1\. Alpha/);
+  assert.match(output, /2\. Beta/);
+  assert.match(output, /memroot uses the project Beta/);
+  assert.deepEqual(loginProject(output), { id: "p-beta", name: "Beta", created: false });
+  assert.equal(defaultProject(ctx), "p-beta");
+  assert.equal(ctx.fake.state.calls.filter(call => call.name === "projects_create").length, 0);
+  const status = await ctx.call("memroot.status");
+  assert.deepEqual(status.output.resolved_project, { id: "p-beta", source: "global", name: "Beta" });
+  for (const token of [tokensOf(ctx).access_token, tokensOf(ctx).refresh_token]) assert.ok(!output.includes(token));
+});
+
+test("memroot: at the login prompt a new name creates the project and selects it", { skip: !hasScript }, async t => {
+  const ctx = await loginWithProjects(t);
+  const { code, output } = await loginInTerminal(ctx, approveOnLoopback, ["Gamma"]);
+  assert.equal(code, 0, output);
+  const project = loginProject(output);
+  assert.equal(project.name, "Gamma");
+  assert.equal(project.created, true);
+  const creates = ctx.fake.state.calls.filter(call => call.name === "projects_create");
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0].arguments.name, "Gamma");
+  assert.ok(creates[0].arguments.idempotency_key.length >= 16);
+  assert.equal(defaultProject(ctx), project.id);
+  assert.match(output, /memroot uses the project Gamma/);
+  assert.deepEqual((await ctx.call("memroot.status")).output.resolved_project, { id: project.id, source: "global", name: "Gamma" });
+});
+
+test("memroot: at the login prompt empty input keeps the current project", { skip: !hasScript }, async t => {
+  const ctx = await loginWithProjects(t);
+  assert.equal((await ctx.call("memroot.project-use", { project: "p-alpha" })).ok, true);
+  const { code, output, prompts } = await loginInTerminal(ctx, approveOnLoopback, [""]);
+  assert.equal(code, 0, output);
+  assert.equal(prompts, 1);
+  assert.match(output, /1\. Alpha \(current\)/);
+  assert.match(output, /press Enter to keep Alpha/);
+  assert.deepEqual(loginProject(output), { id: "p-alpha", name: "Alpha", created: false });
+  assert.equal(defaultProject(ctx), "p-alpha");
+});
+
+test("memroot: at the login prompt empty input without a current project asks again", { skip: !hasScript }, async t => {
+  const ctx = await loginWithProjects(t);
+  const { code, output, prompts } = await loginInTerminal(ctx, approveOnLoopback, ["", "7", "1"]);
+  assert.equal(code, 0, output);
+  assert.equal(prompts, 3);
+  assert.doesNotMatch(output, /press Enter to keep/);
+  assert.match(output, /No project is selected yet/);
+  assert.match(output, /There is no project number 7/);
+  assert.deepEqual(loginProject(output), { id: "p-alpha", name: "Alpha", created: false });
+  assert.equal(defaultProject(ctx), "p-alpha");
+  assert.equal(ctx.fake.state.calls.filter(call => call.name === "projects_create").length, 0);
 });
 
 test("memroot: a pasted URL with the wrong state is refused", { skip: !hasScript }, async t => {
