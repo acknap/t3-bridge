@@ -16,6 +16,9 @@ const isObject = node => node !== null && typeof node === "object" && !Array.isA
 const isEntry = node => isObject(node) && typeof node.value === "string" && Object.values(node).every(item => item === null || typeof item !== "object");
 
 export const newCredential = () => "t3b_" + randomBytes(32).toString("base64url");
+/** A provider process's credential for `t3-bridge call` from the VM: never valid for MCP, as an MCP credential is never valid for calls. */
+export const CALL_CREDENTIAL = /^t3c_[A-Za-z0-9_-]{43}$/;
+export const newCallCredential = () => "t3c_" + randomBytes(32).toString("base64url");
 export const mcpUrls = port => new Set(["127.0.0.1", "localhost", "[::1]"].map(host => "http://" + host + ":" + port + "/mcp"));
 
 export class LeakError extends Error {}

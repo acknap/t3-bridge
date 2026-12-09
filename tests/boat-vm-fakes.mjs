@@ -151,15 +151,20 @@ process.exit(3);
 `;
 
 // The provider CLI on a fake VM. `--version` prints a version; otherwise it logs its arguments, folder, the names of
-// its environment variables and each input line to $HOME/cli.log, echoes each input line on stdout, and exits at the
-// end of its input (or at once with --exit N). It writes "cli-stderr" to stderr when given --stderr.
+// its environment variables, the call endpoint and credential it got, and each input line to $HOME/cli.log, echoes
+// each input line on stdout, and exits at the end of its input (or at once with --exit N). It writes "cli-stderr" to
+// stderr when given --stderr. `--run <command>` runs the command with sh in its own environment, as an agent's shell
+// would, and exits with its status.
 const FAKE_CLI = String.raw`#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("fakecli 9.9.9"); process.exit(0); }
 const log = entry => appendFileSync(join(process.env.HOME, "cli.log"), JSON.stringify(entry) + "\n");
-log({ args, cwd: process.cwd(), env: Object.keys(process.env).sort(), passed: Object.fromEntries(["T3CODE_THREAD_ID", "PASS_ME", "OTHER"].map(name => [name, process.env[name] ?? null])) });
+log({ args, cwd: process.cwd(), env: Object.keys(process.env).sort(), passed: Object.fromEntries(["T3CODE_THREAD_ID", "PASS_ME", "OTHER"].map(name => [name, process.env[name] ?? null])),
+  call: { url: process.env.T3_BRIDGE_CALL_URL ?? null, token: process.env.T3_BRIDGE_CALL_TOKEN ?? null } });
+if (args[0] === "--run") process.exit(spawnSync("/bin/sh", ["-c", args[1]], { stdio: "inherit" }).status ?? 1);
 if (args.includes("--stderr")) process.stderr.write("cli-stderr\n");
 if (args.includes("--exit")) process.exit(Number(args[args.indexOf("--exit") + 1]));
 let rest = "";

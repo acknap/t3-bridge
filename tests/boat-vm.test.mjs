@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -38,7 +39,9 @@ async function harness(t, { settings } = {}) {
     PATH: tools + ":" + process.env.PATH, HOME: home, T3_BRIDGE_HOME: bridge, T3CODE_HOME: t3home,
     FAKE_BOAT_ROOT: boatRoot, FAKE_BOAT_COORD: home, FAKE_T3_ROOT: t3Root, LANG: "C",
     BOAT_VM_READY_WAIT_MS: "5000", BOAT_VM_TUNNEL_WAIT_MS: "10000", BOAT_VM_DELETE_WAIT_MS: "3000", BOAT_VM_POLL_MS: "100",
-    BOAT_VM_GRACE_MS: "300", BOAT_VM_DETACH_WAIT_MS: "3000",
+    BOAT_VM_GRACE_MS: "300", BOAT_VM_DETACH_WAIT_MS: "3000", BOAT_VM_CALL_REFRESH_MS: "200",
+    // As the bridge sets it for every command: the path of its CLI, which `start` records for the relay.
+    T3_BRIDGE_CLI: resolve("dist/cli.js"),
   };
   const config = { environment: "test-env", t3Port: t3.port, passEnv: "PASS_ME" };
 
@@ -701,6 +704,356 @@ function sameIdentity(process_) {
     return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) === process_.start;
   } catch { return false; }
 }
+
+// Calls from the VM -----------------------------------------------------------------------------------------------
+
+const shellQuote = text => "'" + String(text).replaceAll("'", "'\\''") + "'";
+
+/** A host plugin whose commands record what they saw in $T3_BRIDGE_HOME/probe-seen and answer as their input asks. */
+const PROBE = String.raw`#!/usr/bin/env node
+import { appendFileSync, closeSync, openSync, readFileSync, readlinkSync } from "node:fs";
+const request = JSON.parse(readFileSync(0, "utf8"));
+const input = request.input ?? {};
+let devTty = true;
+try { closeSync(openSync("/dev/tty", "r")); } catch { devTty = false; }
+const env = process.env;
+appendFileSync(env.T3_BRIDGE_HOME + "/probe-seen", JSON.stringify({
+  name: request.name, input, pwd: env.PWD ?? null, callerCwd: readlinkSync("/proc/" + process.ppid + "/cwd"),
+  thread: env.T3CODE_THREAD_ID ?? null, callerDir: env.BOAT_VM_CALLER_DIR ?? null, callerVm: env.BOAT_VM_CALLER_VM ?? null,
+  home: env.T3_BRIDGE_HOME ?? null, vmOnly: env.VM_ONLY ?? null, callUrl: env.T3_BRIDGE_CALL_URL ?? null,
+  callToken: env.T3_BRIDGE_CALL_TOKEN ?? null, stdinTty: process.stdin.isTTY === true, devTty,
+}) + "\n");
+if (input.stderr) process.stderr.write(input.stderr);
+if (input.sleep) await new Promise(resolve => setTimeout(resolve, input.sleep));
+if (input.exit) process.exit(input.exit);
+if (input.fail) process.stdout.write(JSON.stringify({ ok: false, error: { message: input.fail } }));
+else process.stdout.write(JSON.stringify({ ok: true, ...(input.output === undefined ? {} : { output: input.output }) }));
+`;
+
+/** Runs `command`; resolves with its exit code, its stdout as bytes and its stderr as text. */
+function collect(command, args, options) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    const out = [], err = [];
+    child.stdout.on("data", data => out.push(data));
+    child.stderr.on("data", data => err.push(data));
+    child.on("error", reject);
+    child.on("close", code => resolvePromise({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") }));
+  });
+}
+
+/** This machine's bridge with the probe plugin and boat-vm enabled, and a started run `vm`; `startEnv` goes to `start` and so to its relay. */
+async function callSetup(h, vm, startEnv = {}) {
+  const probe = join(h.root, "probe");
+  mkdirSync(join(probe, "bin"), { recursive: true });
+  writeFileSync(join(probe, "bin", "probe.mjs"), PROBE, { mode: 0o755 });
+  writeJson(join(probe, "plugin.json"), {
+    apiVersion: 1, id: "probe", version: "1.0.0", description: "probe",
+    commands: { "probe.run": { run: "bin/probe.mjs", description: "probe" }, "probe.slow": { run: "bin/probe.mjs", description: "slow", timeoutMs: 1000 } },
+  });
+  writeJson(join(h.bridge, "targets.json"), { skillFolders: ["~/.agentrc/skills"], instructionFiles: ["~/.agentrc/INSTRUCTIONS.md"], providerCommands: { fakedriver: "fakecli" } });
+  for (const args of [["install"], ["enable", probe], ["enable", "boat-vm"]]) {
+    const result = await bridgeCli(h, args);
+    assert.equal(result.code, 0, result.stderr);
+  }
+  writeFileSync(join(h.boatRoot, "next-id"), vm);
+  const response = await h.command("boat-vm.start", { target: SOURCE }, {}, startEnv);
+  assert.equal(response.ok, true, JSON.stringify(response));
+  return readJson(runFile(h, vm));
+}
+
+const seen = h => existsSync(join(h.bridge, "probe-seen"))
+  ? readFileSync(join(h.bridge, "probe-seen"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+const relayLog = (h, vm) => readFileSync(join(h.bridge, "data", "boat-vm", "runs", vm, "relay.log"), "utf8");
+
+/** A live provider process of run `vm` in folder `cwd`: resolves with the call endpoint and credential its CLI got on the VM. */
+async function liveCaller(t, h, vm, { cwd = h.home, thread } = {}) {
+  const before = cliLog(h, vm).filter(entry => entry.call).length;
+  const { child, done } = wrapper(h, vm, ["--serve"], { cwd, env: thread === undefined ? {} : { T3CODE_THREAD_ID: thread }, open: true });
+  t.after(() => { child.stdin.end(); return done; });
+  for (let i = 0; i < 100; i++) {
+    const entry = cliLog(h, vm).filter(entry => entry.call)[before];
+    if (entry) return { ...entry.call, child, done };
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  }
+  throw new Error("the provider did not start");
+}
+
+/**
+ * Runs `t3-bridge <args>` on the fake VM of `vm` from the VM's copy of folder `cwd`, with only `env` added to the VM's
+ * environment; `shell` runs the script with that shell instead of its #! line.
+ */
+function vmBridge(h, vm, args, { cwd = h.home, env = {}, shell } = {}) {
+  const assignments = Object.entries(env).map(([name, value]) => " " + name + "=" + shellQuote(value)).join("");
+  const command = "mkdir -p " + shellQuote(cwd) + " && cd " + shellQuote(cwd) + " && env" + assignments + (shell ? " " + shell : "") +
+    ' "$HOME/.local/bin/t3-bridge"' + args.map(arg => " " + shellQuote(arg)).join("");
+  return collect("boat", ["ssh", vm, command], { env: h.env });
+}
+const callEnv = caller => ({ T3_BRIDGE_CALL_URL: caller.url, T3_BRIDGE_CALL_TOKEN: caller.token });
+/** The same `t3-bridge` command run on this machine, from folder `cwd`. */
+const hostBridge = (h, args, cwd) => collect(process.execPath, [resolve("dist/cli.js"), ...args], { env: h.env, cwd });
+
+/** One call in the relay's wire format, as the VM script sends it; returns the HTTP status and the decoded answer. */
+async function rawCall(record, token, { name = "probe.run", pwd = "/vm/dir", input = "{}" } = {}) {
+  const body = Buffer.concat([Buffer.from(Buffer.from(name).toString("base64") + "\n" + Buffer.from(pwd).toString("base64") + "\n"), Buffer.from(input)]);
+  const response = await fetch("http://127.0.0.1:" + record.remotePort + "/call", {
+    method: "POST", body, headers: token ? { authorization: "Bearer " + token } : {},
+  });
+  const data = Buffer.from(await response.arrayBuffer());
+  const at = data.indexOf(10);
+  const [magic, code, length] = data.subarray(0, at).toString("utf8").split(" ");
+  assert.equal(magic, "t3-bridge-call/1");
+  return {
+    status: response.status, code: Number(code), stdout: data.subarray(at + 1, at + 1 + Number(length)).toString("utf8"),
+    stderr: data.subarray(at + 1 + Number(length)).toString("utf8"),
+  };
+}
+
+test("the wrapper gives the CLI on the VM the relay's call endpoint and a call credential of its own", async t => {
+  const h = await harness(t);
+  writeFileSync(join(h.boatRoot, "next-id"), "bx_cred1");
+  // A host variable of the same name, even one passEnv names, does not replace them.
+  const response = await h.command("boat-vm.start", { target: SOURCE }, { passEnv: "PASS_ME T3_BRIDGE_CALL_TOKEN T3_BRIDGE_CALL_URL" });
+  assert.equal(response.ok, true, JSON.stringify(response));
+  const record = readJson(runFile(h, "bx_cred1"));
+  assert.equal(record.bridgeCli, resolve("dist/cli.js"), "start records the bridge's CLI for the relay");
+  for (let i = 0; i < 2; i++) {
+    const run = await wrapper(h, "bx_cred1", ["--exit", "0"], { env: { T3_BRIDGE_CALL_TOKEN: "host-value", T3_BRIDGE_CALL_URL: "host-url" } }).done;
+    assert.equal(run.code, 0, run.stderr);
+  }
+  const calls = cliLog(h, "bx_cred1").map(entry => entry.call);
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.url, "http://127.0.0.1:" + record.remotePort + "/call");
+    assert.match(call.token, /^t3c_[A-Za-z0-9_-]{43}$/);
+  }
+  assert.notEqual(calls[0].token, calls[1].token, "each provider process has its own call credential");
+});
+
+test("a call from the VM runs the plugin command on the host in the provider's folder, with its thread, and returns its answer unchanged", async t => {
+  const h = await harness(t);
+  // The relay's own environment holds another thread and folder: the starter's.
+  const record = await callSetup(h, "bx_call1", { T3CODE_THREAD_ID: "lead-thread", PWD: "/" });
+  const folder = join(h.home, "projects", "app");
+  mkdirSync(folder, { recursive: true });
+  const caller = await liveCaller(t, h, "bx_call1", { cwd: folder, thread: "thread-7" });
+  const vmDir = join(h.home, "work", "clone");
+  const input = { output: "héllo\nwörld\n", stderr: "probe-stderr ü\n" };
+  const fromVm = await vmBridge(h, "bx_call1", ["call", "probe.run", JSON.stringify(input)], { cwd: vmDir, env: { ...callEnv(caller), VM_ONLY: "from-vm" } });
+  const onHost = await hostBridge(h, ["call", "probe.run", JSON.stringify(input)], folder);
+  assert.equal(fromVm.code, 0, fromVm.stderr);
+  assert.equal(onHost.code, 0, onHost.stderr);
+  assert.deepEqual(fromVm.stdout, onHost.stdout);
+  assert.equal(fromVm.stdout.toString("utf8"), "héllo\nwörld\n\n");
+  assert.equal(fromVm.stderr, onHost.stderr);
+  assert.equal(fromVm.stderr, "probe-stderr ü\n");
+  const command = seen(h)[0];
+  assert.deepEqual(command.input, input);
+  assert.equal(command.callerCwd, folder, "the host's t3-bridge call ran in the provider's folder");
+  assert.equal(command.pwd, folder);
+  assert.equal(command.thread, "thread-7");
+  assert.equal(command.callerDir, vmPath(h.boatRoot, "bx_call1", vmDir), "BOAT_VM_CALLER_DIR is the folder of the call on the VM");
+  assert.equal(command.callerVm, "bx_call1");
+  assert.equal(command.home, h.bridge);
+  assert.deepEqual([command.vmOnly, command.callUrl, command.callToken], [null, null, null], "nothing of the VM's environment reaches the command");
+  assert.deepEqual([command.stdinTty, command.devTty], [false, false], "the command runs without a terminal");
+
+  // Failures, an omitted input and a command without output, each as on the host.
+  for (const args of [["call", "probe.run", '{"fail":"probe says no"}'], ["call", "probe.run", '{"exit":3}'], ["call", "probe.run"], ["call", "probe.absent"]]) {
+    const vm = await vmBridge(h, "bx_call1", args, { cwd: vmDir, env: callEnv(caller) });
+    const host = await hostBridge(h, args, folder);
+    assert.deepEqual([vm.code, vm.stdout, vm.stderr], [host.code, host.stdout, host.stderr], args.join(" "));
+  }
+  assert.match((await hostBridge(h, ["call", "probe.run", '{"exit":3}'], folder)).stderr, /^t3-bridge: probe probe\.run .*exited with 3\n$/);
+  assert.deepEqual(seen(h).find(entry => entry.input && !Object.keys(entry.input).length && entry.callerVm === "bx_call1").input, {});
+
+  // A provider process that T3 gave no thread: the command gets none, not the relay's.
+  const unthreaded = await liveCaller(t, h, "bx_call1", { cwd: folder });
+  assert.equal((await vmBridge(h, "bx_call1", ["call", "probe.run"], { env: callEnv(unthreaded) })).code, 0);
+  assert.equal(seen(h).at(-1).thread, null);
+
+  // From the agent's own shell on the VM, with the environment the wrapper gives it.
+  const agent = await wrapper(h, "bx_call1", ["--run", "t3-bridge call probe.run '{\"output\":\"via-agent\"}'"], { cwd: folder, env: { T3CODE_THREAD_ID: "thread-8" } }).done;
+  assert.equal(agent.code, 0, agent.stderr);
+  assert.equal(agent.stdout, "via-agent\n");
+  assert.deepEqual([seen(h).at(-1).thread, seen(h).at(-1).pwd], ["thread-8", folder]);
+
+  // One log line per call: name, thread, exit code and duration; never its input or output.
+  const log = relayLog(h, "bx_call1");
+  assert.match(log, /call probe\.run thread thread-7 exit 0 \d+ ms\n/);
+  assert.match(log, /call probe\.run thread thread-7 exit 1 \d+ ms\n/);
+  assert.match(log, /call probe\.run thread - exit 0 \d+ ms\n/);
+  assert.match(log, /call probe\.run thread thread-8 exit 0 \d+ ms\n/);
+  for (const text of ["héllo", "probe-stderr", "probe says no", "via-agent", "output", "fail"]) assert.equal(log.includes(text), false, text);
+  assert.equal(log.includes(caller.token), false);
+});
+
+test("the relay refuses a call without a live call credential, boat-vm's own commands, and input that is not JSON or over 128 KiB", async t => {
+  const h = await harness(t);
+  const record = await callSetup(h, "bx_call2");
+  const caller = await liveCaller(t, h, "bx_call2", { thread: "thread-1" });
+  const { credential: mcpCredential } = await liveProvider(t, h, "bx_call2", "thread-mcp");
+  const ended = await wrapper(h, "bx_call2", ["--exit", "0"]).done;
+  assert.equal(ended.code, 0, ended.stderr);
+  const endedToken = cliLog(h, "bx_call2").filter(entry => entry.call).at(-1).call.token;
+  // A provider process killed outright never withdraws its credential: the relay sees that it no longer runs.
+  const killed = await liveCaller(t, h, "bx_call2", { thread: "thread-killed" });
+  killed.child.kill("SIGKILL");
+  await killed.done;
+  const before = seen(h).length;
+  const refused = async (env, args, expected) => {
+    const result = await vmBridge(h, "bx_call2", args, { env });
+    assert.equal(result.code, 1, args.join(" ") + ": " + result.stderr);
+    assert.equal(result.stdout.length, 0);
+    if (typeof expected === "string") assert.equal(result.stderr, expected);
+    else assert.match(result.stderr, expected);
+  };
+  for (const token of ["t3c_" + "x".repeat(43), endedToken, killed.token, mcpCredential, "not-a-credential"]) {
+    await refused({ ...callEnv(caller), T3_BRIDGE_CALL_TOKEN: token }, ["call", "probe.run"], /^t3-bridge: the call was refused: .*credential.*\n$/);
+  }
+  const bare = await rawCall(record, null);
+  assert.equal(bare.code, 1);
+  assert.match(bare.stderr, /^t3-bridge: the call was refused: .*credential/);
+  assert.equal((await mcp(record, caller.token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 403, "a call credential is no MCP credential");
+  for (const name of Object.keys(readJson(join(plugin, "plugin.json")).commands)) {
+    await refused(callEnv(caller), ["call", name, name === "boat-vm.stop" ? '{"vm":"bx_call2"}' : "{}"], "t3-bridge: " + name + " cannot be called from a worker VM\n");
+  }
+  assert.equal(readJson(runFile(h, "bx_call2")).state, "active");
+  await refused(callEnv(caller), ["call", "probe.run", "not json"], "t3-bridge: Invalid JSON argument\n");
+  await refused(callEnv(caller), ["call", "probe.run", "{}", "extra"], "t3-bridge: Invalid arguments. See t3-bridge --help.\n");
+  const large = await rawCall(record, caller.token, { input: JSON.stringify({ pad: "x".repeat(128 * 1024) }) });
+  assert.equal(large.code, 1);
+  assert.equal(large.stderr, "t3-bridge: the call was refused: its input is larger than 128 KiB\n");
+  assert.equal(seen(h).length, before, "no refused call reached a command");
+  const near = "x".repeat(128 * 1024 - 64 - '{"pad":""}'.length);
+  const accepted = await rawCall(record, caller.token, { input: JSON.stringify({ pad: near }) });
+  assert.equal(accepted.code, 0, accepted.stderr);
+  assert.equal(seen(h).at(-1).input.pad, near);
+});
+
+test("a call over its time limit returns the bridge's time-out error, and after stop a call is refused", async t => {
+  const h = await harness(t);
+  const record = await callSetup(h, "bx_call3");
+  const caller = await liveCaller(t, h, "bx_call3", { thread: "thread-3" });
+  const slow = await vmBridge(h, "bx_call3", ["call", "probe.slow", '{"sleep":3000}'], { env: callEnv(caller) });
+  assert.equal(slow.code, 1);
+  assert.match(slow.stderr, /^t3-bridge: probe probe\.slow \(.+\): timed out after 1000 ms\n$/);
+  assert.match(relayLog(h, "bx_call3"), /call probe\.slow thread thread-3 exit 1 \d+ ms\n/);
+  // The VM stays reachable after this stop: Boat has not finished deleting it.
+  writeFileSync(join(h.boatRoot, "delete-status"), "pending");
+  const stopped = await h.command("boat-vm.stop", { vm: "bx_call3" });
+  assert.equal(readJson(runFile(h, "bx_call3")).retirement.status, "done", JSON.stringify(stopped));
+  const before = seen(h).length;
+  const after = await vmBridge(h, "bx_call3", ["call", "probe.run"], { env: callEnv(caller) });
+  assert.equal(after.code, 1);
+  assert.match(after.stderr, /^t3-bridge: /);
+  await assert.rejects(rawCall(record, caller.token));
+  assert.equal(seen(h).length, before);
+});
+
+test("after the relay restarts, a running provider's call credential works again", async t => {
+  const h = await harness(t);
+  await callSetup(h, "bx_call4");
+  const caller = await liveCaller(t, h, "bx_call4", { thread: "thread-4" });
+  assert.equal((await vmBridge(h, "bx_call4", ["call", "probe.run", '{"output":"one"}'], { env: callEnv(caller) })).code, 0);
+  const pidFile = join(h.bridge, "data", "boat-vm", "runs", "bx_call4", "relay.pid");
+  const relay = readJson(pidFile).pid;
+  process.kill(relay, "SIGKILL");
+  for (const line of readFileSync(join(h.boatRoot, "forwards"), "utf8").trim().split("\n")) {
+    try { process.kill(Number(line.split(" ")[3]), "SIGKILL"); } catch {}
+  }
+  let result;
+  for (let i = 0; i < 100; i++) {
+    result = await vmBridge(h, "bx_call4", ["call", "probe.run", '{"output":"two"}'], { env: callEnv(caller) });
+    if (result.code === 0) break;
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 100));
+  }
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stdout.toString("utf8"), "two\n");
+  assert.notEqual(readJson(pidFile).pid, relay, "a new relay answered");
+});
+
+// The t3-bridge script on the VM ----------------------------------------------------------------------------------
+
+test("start installs t3-bridge on the VM: a POSIX sh script, mode 0755, that runs only call and says what is missing", async t => {
+  const h = await harness(t);
+  const script = vm => join(h.boatRoot, vm, "home", ".local", "bin", "t3-bridge");
+  // A file already there is replaced.
+  mkdirSync(join(script("bx_script"), ".."), { recursive: true });
+  writeFileSync(script("bx_script"), "old", { mode: 0o600 });
+  await startRun(h, "bx_script");
+  assert.equal(readFileSync(script("bx_script"), "utf8"), readFileSync(join(plugin, "vm", "t3-bridge"), "utf8"));
+  assert.equal(mode(script("bx_script")), 0o755);
+  assert.match(readFileSync(script("bx_script"), "utf8"), /^#!\/bin\/sh\n/);
+  for (const shell of ["sh", "dash"].filter(name => name === "sh" || existsSync("/usr/bin/" + name) || existsSync("/bin/" + name))) {
+    const checked = await collect(shell, ["-n", script("bx_script")], {});
+    assert.equal(checked.code, 0, shell + ": " + checked.stderr);
+  }
+  const endpoint = { T3_BRIDGE_CALL_URL: "http://127.0.0.1:9/call", T3_BRIDGE_CALL_TOKEN: "t3c_" + "a".repeat(43) };
+  for (const args of [["list"], ["--help"], [], ["enable", "x"]]) {
+    const result = await vmBridge(h, "bx_script", args, { env: endpoint });
+    assert.deepEqual([result.code, result.stdout.length, result.stderr], [1, 0, 't3-bridge: only "call" works on a worker VM\n'], args.join(" "));
+  }
+  for (const env of [{}, { T3_BRIDGE_CALL_URL: endpoint.T3_BRIDGE_CALL_URL }, { T3_BRIDGE_CALL_TOKEN: endpoint.T3_BRIDGE_CALL_TOKEN }]) {
+    const result = await vmBridge(h, "bx_script", ["call", "probe.run"], { env });
+    assert.deepEqual([result.code, result.stderr], [1, "t3-bridge: no call endpoint in this shell: run it from the worker's agent session\n"], JSON.stringify(env));
+  }
+  const noCurl = await vmBridge(h, "bx_script", ["call", "probe.run"], { env: { ...endpoint, PATH: join(h.root, "empty-bin") } });
+  assert.deepEqual([noCurl.code, noCurl.stderr], [1, "t3-bridge: curl is needed on the VM to forward calls\n"]);
+  const unreachable = await vmBridge(h, "bx_script", ["call", "probe.run"], { env: endpoint });
+  assert.equal(unreachable.code, 1);
+  assert.match(unreachable.stderr, /^t3-bridge: [^\n]+\n$/);
+});
+
+test("the VM script sends the name, its folder and the input, and passes stdout bytes, stderr and the exit code unchanged", async t => {
+  const h = await harness(t);
+  await startRun(h, "bx_script2");
+  const requests = [];
+  let reply;
+  const server = createServer((request, response) => {
+    const chunks = [];
+    request.on("data", chunk => chunks.push(chunk));
+    request.on("end", () => {
+      requests.push({ method: request.method, url: request.url, authorization: request.headers.authorization, body: Buffer.concat(chunks) });
+      response.writeHead(reply.status ?? 200, { "content-length": reply.body.length });
+      response.end(reply.body);
+    });
+  });
+  await new Promise(resolvePromise => server.listen(0, "127.0.0.1", resolvePromise));
+  t.after(() => new Promise(resolvePromise => server.close(resolvePromise)));
+  const env = { T3_BRIDGE_CALL_URL: "http://127.0.0.1:" + server.address().port + "/call", T3_BRIDGE_CALL_TOKEN: "t3c_" + "b".repeat(43) };
+  const frame = (code, stdout, stderr) => Buffer.concat([Buffer.from("t3-bridge-call/1 " + code + " " + stdout.length + "\n"), stdout, Buffer.from(stderr)]);
+  const bytes = Buffer.from([0x00, 0xff, 0x0a, 0xc3, 0xa9, 0x41]); // A NUL, an invalid UTF-8 byte, a newline, "é", and no final newline.
+  const vmDir = join(h.home, "it's a dir");
+  const shells = [undefined, ...["dash"].filter(name => existsSync("/usr/bin/" + name) || existsSync("/bin/" + name))];
+  for (const shell of shells) {
+    const cases = [
+      [frame(7, bytes, "remote stderr ü\nsecond line"), 7, bytes, "remote stderr ü\nsecond line"],
+      [frame(0, Buffer.alloc(0), ""), 0, Buffer.alloc(0), ""],
+      [frame(1, Buffer.alloc(0), "t3-bridge: refused here\n"), 1, Buffer.alloc(0), "t3-bridge: refused here\n", 403],
+    ];
+    for (const [body, code, stdout, stderr, status] of cases) {
+      reply = { body, status };
+      const result = await vmBridge(h, "bx_script2", ["call", "probe.thing", '{"a": [1, "x y"]}'], { cwd: vmDir, env, shell });
+      assert.deepEqual([result.code, result.stdout, result.stderr], [code, stdout, stderr], String(shell));
+    }
+    const sent = requests.at(-1);
+    assert.deepEqual([sent.method, sent.url, sent.authorization], ["POST", "/call", "Bearer " + env.T3_BRIDGE_CALL_TOKEN]);
+    const [name, pwd] = sent.body.toString("utf8").split("\n");
+    assert.equal(Buffer.from(name, "base64").toString("utf8"), "probe.thing");
+    assert.equal(Buffer.from(pwd, "base64").toString("utf8"), vmPath(h.boatRoot, "bx_script2", vmDir));
+    assert.equal(sent.body.subarray(name.length + pwd.length + 2).toString("utf8"), '{"a": [1, "x y"]}');
+    // An omitted input is {}.
+    reply = { body: frame(0, Buffer.alloc(0), "") };
+    assert.equal((await vmBridge(h, "bx_script2", ["call", "probe.thing"], { env, shell })).code, 0);
+    assert.equal(requests.at(-1).body.toString("utf8").split("\n")[2], "{}");
+    // An answer that is not a call frame.
+    reply = { body: Buffer.from("Bad Gateway"), status: 502 };
+    const bad = await vmBridge(h, "bx_script2", ["call", "probe.thing"], { env, shell });
+    assert.equal(bad.code, 1);
+    assert.match(bad.stderr, /^t3-bridge: [^\n]*502[^\n]*\n$/);
+  }
+});
 
 // Step 8: stop and list --------------------------------------------------------------------------------------------
 

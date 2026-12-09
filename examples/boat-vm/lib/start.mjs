@@ -107,6 +107,8 @@ export async function start(input, config, pluginDir, targets) {
     environment, t3Port, settingsPath: path, secretsDir: join(dirname(path), "secrets", "files"),
     binaryPath: join(realpathSync(pluginDir), "bin", "boat-provider.mjs"),
     cli, passEnv,
+    // The bridge's CLI, which the relay runs for a worker's `t3-bridge call` on the VM (the bridge sets T3_BRIDGE_CLI).
+    bridgeCli: process.env.T3_BRIDGE_CLI ?? null,
     // The VM port its provider processes reach the run's relay on. One VM serves one run, so a fixed port is free;
     // it lies below Linux's default ephemeral range (32768-60999), so no outgoing connection on the VM holds it.
     remotePort: 21000 + randomBytes(2).readUInt16BE() % 8000,

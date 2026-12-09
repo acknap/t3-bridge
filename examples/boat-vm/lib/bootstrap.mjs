@@ -1,10 +1,13 @@
 // What `start` sets up on a new VM: every skill folder and instruction file of the bridge's targets that exists on
 // this machine is copied to the VM, without boat-vm's own skill and instruction block. A target under this machine's
 // home folder goes to the same path under the VM user's home; any other target goes to the same absolute path.
-// The folder T3 writes request_secret delivery files to is created at the same path on the VM.
+// The folder T3 writes request_secret delivery files to is created at the same path on the VM. The plugin's
+// vm/t3-bridge is installed as ~/.local/bin/t3-bridge (mode 0755, replacing what is there), so a worker can run
+// `t3-bridge call` on the VM.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { remote } from "./boat.mjs";
 import { PLUGIN_ID } from "./common.mjs";
 
@@ -79,10 +82,21 @@ export function copies(targets) {
   return found;
 }
 
-/** The setup script for the VM: the secrets folder ($secrets), then each copy to its destination ($target<n>). */
+const VM_BRIDGE = join(dirname(fileURLToPath(import.meta.url)), "..", "vm", "t3-bridge");
+
+/** Shell lines that install the VM's t3-bridge script as ~/.local/bin/t3-bridge, mode 0755, replacing any file there. */
+function installBridge() {
+  const bin = '"$HOME/.local/bin"';
+  return makeFolder(bin) + "\n" +
+    "printf '%s' " + quote(readFileSync(VM_BRIDGE).toString("base64")) + " | base64 -d > " + bin + "/.t3-bridge.new\n" +
+    "chmod 755 " + bin + "/.t3-bridge.new\nmv -f " + bin + "/.t3-bridge.new " + bin + "/t3-bridge\n";
+}
+
+/** The setup script for the VM: the secrets folder ($secrets), the t3-bridge script, then each copy to its destination ($target<n>). */
 export function setupScript(found) {
   let script = "set -eu\numask 077\n";
   script += makeFolder('"$secrets"') + '\nchmod 700 "$secrets"\n';
+  script += installBridge();
   for (const [index, { kind, source }] of found.entries()) {
     const target = '"$target' + index + '"';
     if (kind === "folder") script += makeFolder(target) + "\n" + copyFolder(source, target, PLUGIN_ID);
