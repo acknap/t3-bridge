@@ -37,6 +37,17 @@ function setup(t) {
   return { root, home, state, env, call };
 }
 
+/** The targets a request carries without a targets.json: the default file's, with ${VAR:-default} and a leading ~ expanded. */
+function defaultTargets({ home, env }) {
+  const defaults = readJson(resolve("config/targets.default.json"));
+  const expand = path => path.replace(/\$\{([A-Z_][A-Z0-9_]*)(?::-([^}]*))?\}/g, (_match, name, fallback) => env[name] || fallback)
+    .replace(/^~(?=\/|$)/, home);
+  return {
+    skillFolders: defaults.skillFolders.map(expand), instructionFiles: defaults.instructionFiles.map(expand),
+    providerCommands: defaults.providerCommands,
+  };
+}
+
 function fixture(root, id, fields = {}, executable) {
   const dir = join(root, id);
   mkdirSync(dir);
@@ -656,7 +667,7 @@ test("mini-coding-team example checks and saves models", t => {
 });
 
 test("command, lifecycle, custom event and hook failures have isolated JSON contracts", t => {
-  const { root, state, call } = setup(t);
+  const { root, home, state, env, call } = setup(t);
   const hooks = { "plugin.enabled": "handler", "plugin.disabled": "handler", "deploy.done": "handler" };
   const plugin = fixture(root, "good", {
     hooks, config: { color: { type: "string", description: "color", default: "blue" } },
@@ -670,7 +681,7 @@ test("command, lifecycle, custom event and hook failures have isolated JSON cont
   const command = JSON.parse(call(["call", "hello", '{"first":true}']).stdout);
   assert.deepEqual(command, {
     apiVersion: 1, type: "command", name: "hello", plugin: { id: "good", dir: join(state, "plugins", "good"), config: { color: "blue" } },
-    input: { first: true },
+    targets: defaultTargets({ home, env }), input: { first: true },
   });
   const result = call(["emit", "deploy.done", '{"x":1}'], { env: { T3_BRIDGE_TIMEOUT_MS: "1000" } });
   assert.match(result.stderr, /fails deploy\.done .*exited with 9/);
@@ -683,6 +694,51 @@ test("command, lifecycle, custom event and hook failures have isolated JSON cont
   assert.match(call(["call", "hello"], { code: 1 }).stderr, /Command not found/);
   assert.deepEqual(records(state).filter(event => event.name.startsWith("plugin.")).map(event => [event.name, event.event.pluginId]),
     [["plugin.enabled", "good"], ["plugin.disabled", "good"]]);
+});
+
+test("commands and hooks receive the targets, expanded, with providerCommands; targets.json overrides a whole key", t => {
+  const { root, home, state, env, call } = setup(t);
+  const defaults = defaultTargets({ home, env });
+  const plugin = fixture(root, "probe", {
+    hooks: { "probe.event": "handler" }, commands: { "probe.request": { run: "handler", description: "probe" } },
+  }, echo);
+  call(["install"]);
+  call(["enable", plugin]);
+  const received = () => {
+    const command = JSON.parse(call(["call", "probe.request"]).stdout);
+    call(["emit", "probe.event", "{}"]);
+    const hook = records(state).filter(event => event.name === "probe.event").at(-1);
+    assert.equal(hook.type, "hook");
+    return [command.targets, hook.targets];
+  };
+  for (const targets of received()) {
+    assert.deepEqual(targets, defaults);
+    for (const path of [...targets.skillFolders, ...targets.instructionFiles]) assert.ok(path.startsWith(home + "/"), path);
+    assert.ok(Object.keys(targets.providerCommands).length > 0);
+  }
+
+  const override = join(state, "targets.json");
+  writeJson(override, {
+    skillFolders: ["~/.agentrc/skills"], instructionFiles: ["${AGENT_HOME:-~/.agentrc}/INSTRUCTIONS.md"],
+    providerCommands: { fakedriver: "fakecli" },
+  });
+  for (const targets of received()) {
+    assert.deepEqual(targets, {
+      skillFolders: [join(home, ".agentrc", "skills")], instructionFiles: [join(home, ".agentrc", "INSTRUCTIONS.md")],
+      providerCommands: { fakedriver: "fakecli" },
+    });
+  }
+  // An override replaces only the keys it sets.
+  writeJson(override, { providerCommands: { fakedriver: "fakecli" } });
+  for (const targets of received()) {
+    assert.deepEqual(targets.skillFolders, defaults.skillFolders);
+    assert.deepEqual(targets.providerCommands, { fakedriver: "fakecli" });
+  }
+  for (const invalid of [["fakecli"], { fakedriver: "" }, { fakedriver: 3 }, "fakecli", null]) {
+    writeJson(override, { providerCommands: invalid });
+    assert.match(call(["call", "probe.request"], { code: 1 }).stderr, /Invalid target configuration: providerCommands/, JSON.stringify(invalid));
+    assert.match(call(["emit", "probe.event", "{}"]).stderr, /Invalid target configuration: providerCommands/, JSON.stringify(invalid));
+  }
 });
 
 test("call rejects invalid stdout and commands that exceed the timeout", t => {
@@ -761,7 +817,7 @@ Date.now = () => existsSync(${JSON.stringify(advance)}) ? ${due} : ${due - 1000}
   await eventually(() => records(ctx.state).length === 1, "serve did not call the scheduled executable");
   assert.deepEqual(records(ctx.state), [{
     apiVersion: 1, type: "hook", name: "schedule", plugin: { id: "tick", dir: join(ctx.state, "plugins", "tick"), config: {} },
-    event: { cron, occurredAt: new Date(due).toISOString() },
+    targets: defaultTargets(ctx), event: { cron, occurredAt: new Date(due).toISOString() },
   }]);
   assert.match(ctx.call(["uninstall"], { code: 1 }).stderr, /Cannot lock/);
   runner.child.kill("SIGKILL");

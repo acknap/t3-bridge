@@ -129,7 +129,17 @@ function targets() {
     }
     return [...new Set(value.map(targetPath))];
   };
-  return { skills: paths("skillFolders"), instructions: paths("instructionFiles") };
+  const commands = merged.providerCommands === undefined ? {} : merged.providerCommands;
+  if (!record(commands) || Object.values(commands).some(command => typeof command !== "string" || command === "")) {
+    throw new Error("Invalid target configuration: providerCommands");
+  }
+  return { skills: paths("skillFolders"), instructions: paths("instructionFiles"), commands: { ...commands } as Record<string, string> };
+}
+
+/** The targets every command and hook request carries: expanded paths and the command each T3 driver runs. */
+export function requestTargets() {
+  const { skills, instructions, commands } = targets();
+  return { skillFolders: skills, instructionFiles: instructions, providerCommands: commands };
 }
 
 function inspectParents(path: string) {

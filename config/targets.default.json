@@ -1,4 +1,13 @@
 {
   "skillFolders": ["~/.agents/skills", "~/.claude/skills"],
-  "instructionFiles": ["~/.claude/CLAUDE.md", "${CODEX_HOME:-~/.codex}/AGENTS.md"]
+  "instructionFiles": ["~/.claude/CLAUDE.md", "${CODEX_HOME:-~/.codex}/AGENTS.md"],
+  "providerCommands": {
+    "claudeAgent": "claude",
+    "codex": "codex",
+    "opencode": "opencode",
+    "pi": "pi",
+    "fx": "fx",
+    "kiro": "kiro-cli",
+    "muse": "muse"
+  }
 }

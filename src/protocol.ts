@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { record } from "./files.js";
 import type { Manifest, Setting } from "./manifest.js";
+import { requestTargets } from "./state.js";
 
 export interface Invocation {
   plugin: Manifest;
@@ -27,7 +28,7 @@ export async function execute(
   const env = { ...process.env, T3_BRIDGE_HOME: bridgeHome };
   delete (env as NodeJS.ProcessEnv).T3_BRIDGE_MCP_TOKEN;
   const request = JSON.stringify({
-    apiVersion: 1, type, name, plugin: { id: plugin.id, dir: plugin.dir, config },
+    apiVersion: 1, type, name, plugin: { id: plugin.id, dir: plugin.dir, config }, targets: requestTargets(),
     [type === "hook" ? "event" : "input"]: payload,
   }) + "\n";
   const prefix = plugin.id + " " + name + " (" + path + "): ";
