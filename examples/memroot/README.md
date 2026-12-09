@@ -20,7 +20,7 @@ You need t3-bridge installed and on the `PATH` of the shells your agents use (se
 
 From a clone of this repository, enable it by path instead: `t3-bridge enable ./examples/memroot`.
 
-The plugin is enabled as `always`: `enable` copies its skill into the agents' skill folders and adds a block to the agents' instruction files (both listed in `config/targets.default.json`) that tells every new chat to load the skill. The skill tells the agent to run `memroot.search` before it starts a task, `memroot.save` after a durable decision, fix or failed approach, and to end every task with a `Memory:` line ([The Memory line](#the-memory-line)). `disable` removes the skill, the block and the plugin's copy; it keeps the login in `~/.t3-bridge/data/memroot/`. With `--activation auto` the agent decides by itself when memory is useful.
+The plugin is enabled as `always`: `enable` copies its skill into the agents' skill folders and adds a block to the agents' instruction files (both listed in `config/targets.default.json`) that tells every new chat to load the skill. The skill tells the agent when to run `memroot.search` (at the start of a task, when the work moves to another component, after a failure and before an action that cannot be undone), how to judge what it finds, when to run `memroot.save` and with which values ([Search and save](#search-and-save)), and to end every task with a `Memory:` line ([The Memory line](#the-memory-line)). `disable` removes the skill, the block and the plugin's copy; it keeps the login in `~/.t3-bridge/data/memroot/`. With `--activation auto` the agent decides by itself when memory is useful.
 
 The plugin needs neither `t3-bridge auth` nor `t3-bridge serve`: it has no hooks.
 
@@ -59,8 +59,8 @@ Every command is `t3-bridge call memroot.<name> '<json>'` and prints its answer 
 | `memroot.projects` | `projects_list` | `t3-bridge call memroot.projects` |
 | `memroot.project-create` | `projects_create` | `t3-bridge call memroot.project-create '{"name": "my-service", "idempotency_key": "my-service-project-0001"}'` |
 | `memroot.project-use` | `projects_list` and `projects_create` for a name; none for an id | `t3-bridge call memroot.project-use '{"name": "<project name>"}'` |
-| `memroot.search` | `memory_retrieve` | `t3-bridge call memroot.search '{"query": "login test fails after session refresh"}'` |
-| `memroot.save` | `memory_create` | `t3-bridge call memroot.save '{"title": "Refresh the session before retrying login", "lesson": "The retry reused the expired session; refresh it first.", "kind": "fix"}'` |
+| `memroot.search` | `memory_retrieve` | `t3-bridge call memroot.search '{"query": "login test fails after session refresh", "task": "Fix the failing login retry test"}'` |
+| `memroot.save` | `memory_create` | `t3-bridge call memroot.save '{"title": "Refresh the session before retrying login", "lesson": "The retry reused the expired session; refresh it first.", "kind": "fix", "importance": 2, "confidence": 0.7}'` |
 | `memroot.schema` | `memory_request_schema` | `t3-bridge call memroot.schema` (memroot's full memory format, which `memroot.save` builds for you) |
 | `memroot.archive` | `memory_archive` | `t3-bridge call memroot.archive '{"memory_id": "<memory_id>", "reason": "outdated", "authority": "user_request"}'` |
 | `memroot.restore` | `memory_restore` | `t3-bridge call memroot.restore '{"memory_id": "<memory_id>", "archive_id": "<archive_id from memroot.archive>"}'` |
@@ -73,26 +73,68 @@ memroot has no delete: an outdated or wrong memory is archived (`reason` is `wro
 
 `memroot.search` takes only:
 
-    {"query": "<one sentence>", "paths": ["<repository-relative path>"], "project": "<project_id>"}
+    {"query": "<one sentence>", "task": "<one sentence>", "paths": ["<repository-relative path>"], "project": "<project_id>"}
 
-`query` is required: one sentence of your own naming the symptom, the component and the code identifiers. `paths` (optional) are the files you know the task concerns. The plugin sends memroot a `retrieval_request` with `schema_version` 1, the query, the paths as `context.paths`, and the [git context](#git-context). The answer is memroot's: its `pack` lists the memories found, and is empty when none is relevant.
+`query` is required: one sentence of your own, under 20 words, naming the symptom, the component and the code identifiers. `task` (optional) is one sentence on the work the agent is doing. `paths` (optional) are the files you know the task concerns. `project` (optional) overrides the [selected project](#project). The plugin sends memroot a `retrieval_request` with `schema_version` 1, the query, `task` as `context.task`, the paths as `context.paths`, and the [git context](#git-context). Without `task` the request has no `context.task`. The answer is memroot's: its `pack` lists the memories found, and is empty when none is relevant.
 
 `memroot.save` takes only:
 
-    {"title": "<short title>", "lesson": "<one or two sentences>", "kind": "convention", "why": "<what it rests on>", "paths": ["<repository-relative path>"], "project": "<project_id>"}
+    {"title": "<short title>", "lesson": "<one or two sentences>", "kind": "<kind>", "importance": 2, "confidence": 0.5,
+     "why": "<what it rests on>", "paths": ["<repository-relative path>"], "project": "<project_id>",
+     "supersedes": "<memory_id>", "user_asked": true}
 
-`title` and `lesson` are required. `kind` is one of four, mapped to memroot's kinds:
-
-| `kind` | memroot `memory.kind` | For |
+| Field | Required | Values |
 | --- | --- | --- |
-| `decision` | `architecture_decision` | a choice and its reason |
-| `fix` | `fix` | the cause and fix of a bug |
-| `failed_approach` | `failed_approach` | an approach that did not work, and why |
-| `convention` (default) | `convention` | a rule of the project |
+| `title` | yes | a short title |
+| `lesson` | yes | the lesson in one or two sentences |
+| `kind` | yes | one of memroot's eleven kinds (below); `decision` is accepted and sent as `architecture_decision` |
+| `importance` | yes | an integer from 1 to 4; 1 to 5 with `"user_asked": true` |
+| `confidence` | yes | a number from 0.1 to 0.8; 0.1 to 1.0 with `"user_asked": true` |
+| `why` | no | what the lesson rests on: what the agent saw, ran or read |
+| `paths` | no | the repository-relative files the lesson concerns |
+| `project` | no | overrides the [selected project](#project) |
+| `supersedes` | no | the `memory_id` (1 to 256 characters) of an older memory this one replaces |
+| `user_asked` | no | `true` or `false`; `true` only when the user, in this chat, explicitly asked to save that lesson |
 
-The plugin builds memroot's `memory_request` (`schema_version` 2) in the form memroot documents as valid for every kind: the memory's `title`, the lesson as its `summary`, one `has_property` assertion stating the lesson, and `agent_initiated` evidence whose summary is `why` and the `paths`. Inside a git repository it adds entities for the repository, the branch, the `HEAD` commit, the `paths` and the changed files. The `idempotency_key` is derived from the project and the `memory_request`, so repeating the same save after a network error stores no second memory.
+`kind`, `importance` and `confidence` have no default: the agent chooses them for each lesson. The kinds, under memroot's own names:
 
-In both commands `project` (optional) overrides the [selected project](#project). Any other key, including the nested `retrieval_request`, `memory_request` or `idempotency_key` that earlier versions took, is refused with a message that shows the short form. The other commands keep their memroot input.
+| `kind` | For |
+| --- | --- |
+| `architecture_decision` | a design choice and the reason for it |
+| `invariant` | something that must always hold in the code or the data |
+| `convention` | a rule the project follows by agreement |
+| `bug` | a defect and how it shows itself, while its cause is still open |
+| `root_cause` | why a defect happens |
+| `fix` | what removed a defect |
+| `failed_approach` | something that was tried and did not work, and why |
+| `preference` | how the user or the team wants things done |
+| `code_landmark` | where something important lives in the code |
+| `ownership_boundary` | which module, service or team is responsible for what |
+| `procedure` | steps that work for a recurring task |
+
+The skill gives agents two scales to choose from. Any value in the range is allowed; the lines are anchors.
+
+Importance:
+
+- `1`: a detail that helps only next to this code.
+- `2`: helps anyone who works on this component.
+- `3`: shapes how a feature or module is built, or a mistake that is likely to be repeated.
+- `4`: a rule or decision for the whole project, or a mistake that costs data, money or security.
+- `5`: only with `user_asked`: the user called it critical.
+
+Confidence:
+
+- `0.3`: inferred from reading code or documents; nothing was run.
+- `0.5`: checked partly, or seen once.
+- `0.7`: checked by running it (a test or a command) in this task.
+- `0.8`: checked by running it, and the cause is understood from the code.
+- `0.9` to `1.0`: only with `user_asked`: the user stated it.
+
+When `kind`, `importance` or `confidence` is missing, of the wrong type or out of range (including an importance of 5 or a confidence above 0.8 without `"user_asked": true`), `memroot.save` fails before any network call. Its message names the field and the allowed values, and prints that field's scale, or the list of kinds for `kind`. The plugin cannot check whether the user really asked for a save; the skill tells agents to set `user_asked` only then.
+
+The plugin builds memroot's `memory_request` (`schema_version` 2) in the form memroot documents as valid for every kind: the memory's `kind` and `title`, the lesson as its `summary`, one `has_property` assertion stating the lesson with the chosen `importance` and `confidence`, and one evidence item `e1` whose summary is `why` and the `paths`. The evidence kind is `agent_initiated`, or `user_attestation` with `"user_asked": true`; memroot lowers a value above 0.8 or 4 that comes without `user_attestation` evidence, which the plugin's own check never sends. With `supersedes`, `memory_relations` is `[{"type": "supersedes", "target_memory_id": "<memory_id>", "evidence_refs": ["e1"]}]`, and memroot treats the older memory as replaced; without it, `memory_relations` is empty. Inside a git repository the plugin adds entities for the repository, the branch, the `HEAD` commit, the `paths` and the changed files. The `idempotency_key` is derived from the project and the `memory_request`, so repeating the same save after a network error stores no second memory. memroot's answer includes the new memory's `memory_id`.
+
+In both commands any other key, including the nested `retrieval_request`, `memory_request` or `idempotency_key` that earlier versions took, is refused with a message that shows the short form. The other commands keep their memroot input.
 
 ### Git context
 
@@ -102,11 +144,11 @@ When the folder a command runs from is inside a git repository, `memroot.search`
 - the `HEAD` commit (none before the first commit);
 - the paths of changed files: staged, unstaged and untracked, relative to the repository root, at most 100.
 
-Search sends the commit and the changed paths as memroot's `git_state`, with the repository key ([Project](#project)) as `repository_entity_id`. memroot's search input has no branch field, so the branch goes into `context.task` as `Work on git branch <branch> of this repository`. Save sends all three as entities of the memory, as described above. File contents are never read or sent. Outside a repository nothing is added.
+Search sends the commit and the changed paths as memroot's `git_state`, with the repository key ([Project](#project)) as `repository_entity_id`; it does not send the branch, since memroot's search input has no field for it (`context.task` holds only the `task` you give). Save sends all three as entities of the memory, as described above. File contents are never read or sent. Outside a repository nothing is added.
 
 ### The Memory line
 
-The skill tells every agent, including one working on a task another agent gave it, to end every task with one line: `Memory: saved <title>` or `Memory: nothing to save — <reason>`. An agent writing in another language may translate it. The line makes it visible in each chat whether the agent considered saving.
+The skill tells every agent, including one working on a task another agent gave it, to end every task with one line as the last line of its final answer: `Memory: saved <title>` or `Memory: nothing to save — <reason>`, written in the language of the conversation with the user, in the same form as this English pattern. The line makes it visible in each chat whether the agent considered saving.
 
 An agent may write `Memory: saved <title>` only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `Memory: nothing to save — <reason>`.
 
@@ -115,8 +157,9 @@ An agent may write `Memory: saved <title>` only for a memory it stored with `mem
 Every `memroot.*` call appends one JSON line to `$T3_BRIDGE_HOME/data/memroot/usage.jsonl`:
 
     {"time":"2026-12-08T10:15:02.114Z","command":"memroot.search","ok":true,"hits":2,"thread":"<T3 thread id>"}
+    {"time":"2026-12-08T10:21:40.503Z","command":"memroot.save","ok":true,"kind":"root_cause","importance":3,"confidence":0.7,"supersedes":true,"thread":"<T3 thread id>"}
 
-It holds the time (UTC), the command, `ok`, the `error` code of a failed call when there is one (memroot's own code, or `invalid_input`, `login_required`, `no_project`, `network`), `hits` (the number of memories a successful search returned) and `thread` (`T3CODE_THREAD_ID`, which T3 sets for its agents' commands). It never holds the query, the memory text or any other input. The file keeps the newest 10 000 lines and has mode 0600.
+It holds the time (UTC), the command, `ok`, the `error` code of a failed call when there is one (memroot's own code, or `invalid_input`, `login_required`, `no_project`, `network`), `hits` (the number of memories a successful search returned), for a successful save the `kind` (memroot's name), `importance` and `confidence` it chose, plus `user_asked: true` and `supersedes: true` only when they apply, and `thread` (`T3CODE_THREAD_ID`, which T3 sets for its agents' commands). It never holds the query, the title, the lesson, `why`, paths, memory ids or any other input. The file keeps the newest 10 000 lines and has mode 0600.
 
 `t3-bridge call memroot.stats` summarizes the log:
 
@@ -129,6 +172,13 @@ It holds the time (UTC), the command, `ok`, the `error` code of a failed call wh
 | `searches` | `calls`, `succeeded`, `with_hits` (searches that returned at least one memory) and `hit_share` (`with_hits` / `succeeded`, rounded to 3 digits) |
 | `saves`, `saves_failed` | Successful and failed saves |
 | `threads` | Distinct thread ids |
+| `save_values` | The values successful saves chose (below) |
+
+`save_values` counts the successful saves whose log line records the chosen values; lines written by earlier versions, which have none, are not counted:
+
+    {"by_kind": {"fix": 2}, "by_importance": {"2": 1, "3": 1}, "by_confidence": {"0.5": 1, "0.7": 1}, "user_asked": 0, "supersedes": 0}
+
+`by_kind` counts memroot's kind names, `by_importance` each importance, and `by_confidence` each confidence rounded to one decimal; `user_asked` and `supersedes` count the saves that set them.
 
 Delete the file to start counting afresh.
 

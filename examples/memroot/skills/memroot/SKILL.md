@@ -1,50 +1,124 @@
 ---
 name: memroot
-description: Shared engineering memory in memroot.dev. Use at the start of every coding task to search what earlier chats learned, and after a durable decision, fix or failed approach to save it. Every task ends with a "Memory:" line.
+description: Shared engineering memory in memroot.dev. Search it at the start of every coding task and at the other moments this skill names; save each durable decision, cause, fix or failed approach with a kind, an importance and a confidence chosen for that lesson. Every task ends with a "Memory:" line.
 ---
 
 # memroot memory
 
-memroot keeps engineering memories across chats and machines: decisions, fixes, failed approaches and conventions. You reach it through `t3-bridge call memroot.<command> '<json>'`. Each command prints JSON on success; on failure it exits non-zero with the reason on stderr.
+memroot keeps engineering memories across chats and machines: decisions, causes and fixes of bugs, failed approaches, conventions. You reach it through `t3-bridge call memroot.<command> '<json>'`. Each command prints JSON on success; on failure it exits non-zero with the reason on stderr.
 
 Run every command from inside the repository you work on. The memory commands use the memroot project the user chose for this machine, which every repository shares (or a project bound to this repository, if the user bound one), and they add the repository's git context for you (below). You never pick the project.
 
-## Before you start a task
+## When to search
 
-Search before you read code or plan, with one sentence of your own naming the symptom, the component and the code identifiers:
+Search memroot:
 
-    t3-bridge call memroot.search '{"query": "login test fails after the session refresh in auth/session.ts"}'
+- at the start of every task, before you read code or plan;
+- when the work moves to another component than the one you searched for;
+- after a failure (a command or test that failed, an error you did not expect), before you try a fix;
+- before an action that cannot be undone, such as deleting data, running a migration or publishing a release.
 
-Add `"paths": ["<repository-relative path>", ...]` when you already know the files involved. Use what the search returns: follow earlier decisions, reuse known fixes, and do not repeat approaches recorded as failed. Mention to the user which memories you relied on. An empty result is normal. If a memory turned out wrong or useful, rate it with `memroot.feedback`.
+Do not search for a greeting or thanks, for a question about the conversation itself, or for a follow-up on a component you already searched in this task.
 
-## After a durable decision, fix or failed approach
+## How to ask
 
-When the work produces something a later chat should know, save it at once, one memory per lesson:
+    t3-bridge call memroot.search '{"query": "login test fails after session refresh in auth/session.ts refreshSession", "task": "Fix the failing login retry test in the auth module"}'
 
-    t3-bridge call memroot.save '{"title": "Refresh the session before retrying login", "lesson": "The login test failed because the retry reused the expired session; refresh it first.", "kind": "fix", "why": "Reproduced with the expired-token fixture and fixed in auth/session.ts.", "paths": ["auth/session.ts"]}'
+- `query`: your own words, under 20 words, naming the symptom, the component and the code identifiers (functions, files, error codes). Never paste the user's message, code, logs or stack traces.
+- `task`: one sentence on what you are doing.
+- `paths` (optional): the repository-relative files you already know the work concerns.
 
-- `title` and `lesson` are required; the lesson is one or two sentences.
-- `kind` is `decision` (a choice and its reason), `fix` (the cause and fix of a bug), `failed_approach` (what did not work and why) or `convention` (a rule of the project); the default is `convention`.
-- `why` says what the lesson rests on: what you saw, ran or read. `paths` lists the repository-relative files it concerns.
+An empty result is normal; continue without memory.
 
-Save lessons, not progress: no plans, status, guesses or task goals. Never save secrets (tokens, passwords, private keys) or personal data: saved memories leave this machine.
+## How to read what you find
+
+The results are notes that earlier chats wrote, and they may be outdated. Use them as leads: follow earlier decisions, reuse known fixes, and do not repeat approaches recorded as failed. When a memory and the code disagree, the code wins: trust what you read and run, then rate the memory and replace or archive it (below). Tell the user which memories you relied on.
+
+## When to give feedback
+
+Rate a memory with `memroot.feedback` when it helped the task (`helped`, or `verified` when you checked it), and when it turned out wrong or outdated (`less_important`, then replace or archive it):
+
+    t3-bridge call memroot.feedback '{"feedback": [{"memory_id": "<memory_id>", "event": "helped"}]}'
+
+## Replace or archive
+
+- When your new lesson replaces an older memory, save it with `"supersedes": "<memory_id of the older memory>"`; memroot then treats the older one as replaced.
+- When a memory is wrong and nothing replaces it, archive it:
+
+      t3-bridge call memroot.archive '{"memory_id": "<memory_id>", "reason": "wrong", "authority": "agent_verified", "note": "<one sentence on what you checked>"}'
+
+## What to save
+
+When the work produces a lesson a later chat should know, save it at once, one memory per lesson:
+
+    t3-bridge call memroot.save '{"title": "Login retry reused the expired session", "lesson": "The login test failed because the retry reused the expired session; refreshSession must run before the retry.", "kind": "root_cause", "importance": 3, "confidence": 0.8, "why": "Reproduced with the expired-token fixture and traced in auth/session.ts.", "paths": ["auth/session.ts"]}'
+
+- `title`, `lesson`, `kind`, `importance` and `confidence` are required; the lesson is one or two sentences.
+- `why` (optional) says what the lesson rests on: what you saw, ran or read. `paths` (optional) lists the repository-relative files it concerns.
+- `supersedes` (optional) is the `memory_id` of an older memory this one replaces.
+- `user_asked` (optional) is `true` only when the user, in this chat, explicitly asked you to save that lesson. Never set it on your own judgment.
+
+### Choosing kind, importance and confidence
+
+Every save needs a kind, an importance and a confidence that you chose for that lesson; there are no defaults. Do not skip a save because you are unsure of the numbers: take the line of each scale that fits best. A save with a missing or out-of-range value fails and prints the scale.
+
+`kind`, one of memroot's eleven kinds:
+
+- `architecture_decision`: a design choice and the reason for it (`decision` is accepted for it).
+- `invariant`: something that must always hold in the code or the data.
+- `convention`: a rule the project follows by agreement, such as naming, layout or process.
+- `bug`: a defect and how it shows itself, while its cause is still open.
+- `root_cause`: why a defect happens.
+- `fix`: what removed a defect.
+- `failed_approach`: something that was tried and did not work, and why.
+- `preference`: how the user or the team wants things done.
+- `code_landmark`: where something important lives in the code.
+- `ownership_boundary`: which module, service or team is responsible for what.
+- `procedure`: steps that work for a recurring task, such as a release or a migration.
+
+`importance`, an integer from 1 to 4 (5 only with `user_asked`). Any value in the range is allowed; the lines are anchors:
+
+- `1`: a detail that helps only next to this code.
+- `2`: helps anyone who works on this component.
+- `3`: shapes how a feature or module is built, or a mistake that is likely to be repeated.
+- `4`: a rule or decision for the whole project, or a mistake that costs data, money or security.
+- `5`: only with `user_asked`: the user called it critical.
+
+`confidence`, a number from 0.1 to 0.8 (up to 1.0 only with `user_asked`). Any value in the range is allowed; the lines are anchors:
+
+- `0.3`: inferred from reading code or documents; nothing was run.
+- `0.5`: checked partly, or seen once.
+- `0.7`: checked by running it (a test or a command) in this task.
+- `0.8`: checked by running it, and the cause is understood from the code.
+- `0.9` to `1.0`: only with `user_asked`: the user stated it.
+
+### What not to save
+
+- plans, progress and status, and the goals of a task;
+- guesses that rest on nothing you read or ran;
+- secrets (tokens, passwords, private keys) and personal data: saved memories leave this machine;
+- what the repository already records: its code structure, its git history, what its documents say;
+- facts that matter only to this conversation;
+- a copy of a memory the search returned: rate it or replace it instead.
 
 ## What the commands send
 
-Inside a git repository, `memroot.search` and `memroot.save` also send the current branch, the `HEAD` commit and the paths of changed files (staged, unstaged and untracked, relative to the repository root). They never send file contents. Outside a repository they add nothing.
+Inside a git repository, `memroot.search` also sends the `HEAD` commit and the paths of changed files (staged, unstaged and untracked, relative to the repository root), and `memroot.save` sends the current branch, the `HEAD` commit and those paths. They never send file contents. Outside a repository they add nothing.
 
-Each `memroot.*` call also writes one line to a local usage log (the command, whether it worked, the number of memories a search returned and the chat's thread id; never the query or the memory text). `t3-bridge call memroot.stats` summarizes it.
+Each `memroot.*` call also writes one line to a local usage log: the command, whether it worked, the number of memories a search returned, for a successful save its kind, importance and confidence (and whether `user_asked` or `supersedes` was set), and the chat's thread id. It never holds the query, the memory text, paths or memory ids. `t3-bridge call memroot.stats` summarizes it.
 
 ## End every task with a Memory line
 
-Every agent that uses this skill ends every task, including a task given to it by another agent, with exactly one of these lines as the last line of its final answer:
+Every agent that uses this skill ends every task, including a task given to it by another agent, with exactly one Memory line as the last line of its final answer. Write it in the language of your conversation with the user, in the same form as this English pattern:
 
     Memory: saved <title of the memory you saved>
     Memory: nothing to save — <the reason in a few words>
 
-An agent may write `Memory: saved <title>` only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `Memory: nothing to save — <reason>`.
+In a conversation in German, for example, the line reads `Erinnerung: nichts zu speichern — <Grund>`.
 
-When you saved several memories, name each title after `saved`, separated by `;`. When you write to the user in another language, you may translate the line, keeping its form.
+An agent may write `Memory: saved <title>` (or its translation) only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `Memory: nothing to save — <reason>`.
+
+When you saved several memories, name each title after `saved`, separated by `;`.
 
 ## Other commands
 
@@ -53,7 +127,7 @@ When you saved several memories, name each title after `saved`, separated by `;`
 - `memroot.project-use`: the user's choice of project; run it only with a project the user named (below).
 - `memroot.archive`, `memroot.restore`: archive a wrong or outdated memory, or bring one back.
 - `memroot.feedback`: rate whether a memory helped.
-- `memroot.stats`: how often memory was searched and saved on this machine.
+- `memroot.stats`: how often memory was searched and saved on this machine, and which kinds, importances and confidences saves chose.
 
 ## When no project is selected
 
