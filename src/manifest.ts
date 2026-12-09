@@ -14,7 +14,7 @@ export interface Manifest {
   activation: Activation;
   skills: { name: string; path: string }[];
   entrySkill?: string;
-  commands: Record<string, { run: string; description: string }>;
+  commands: Record<string, { run: string; description: string; timeoutMs?: number }>;
   hooks: Record<string, string>;
   schedule: { cron: string; run: string }[];
   config: Record<string, { type: "string" | "number" | "boolean"; description: string; default?: Setting }>;
@@ -22,6 +22,7 @@ export interface Manifest {
 
 export const identifier = /^[a-z0-9][a-z0-9-]*$/;
 export const eventName = /^[a-z0-9][a-z0-9_.-]*$/;
+export const maxCommandTimeoutMs = 3_600_000;
 export const builtinMoments = new Set(["plugin.enabled", "plugin.disabled", "run.finished", "input.needed", "schedule"]);
 
 export function activation(value: unknown, fail: () => never): Activation {
@@ -89,6 +90,13 @@ export function loadManifest(directory: string): Manifest {
     if (!eventName.test(name)) fail(field, "invalid command name");
     const command = object(raw, field);
     commands[name] = { run: path(command.run, field + ".run", false, true), description: string(command.description, field + ".description") };
+    if (command.timeoutMs !== undefined) {
+      const timeoutMs = command.timeoutMs;
+      if (typeof timeoutMs !== "number" || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxCommandTimeoutMs) {
+        fail(field + ".timeoutMs", "must be an integer from 1 to " + maxCommandTimeoutMs);
+      }
+      commands[name].timeoutMs = timeoutMs as number;
+    }
   }
 
   const hooks: Manifest["hooks"] = Object.create(null);

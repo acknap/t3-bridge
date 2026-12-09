@@ -670,6 +670,29 @@ test("call rejects invalid stdout and commands that exceed the timeout", t => {
   assert.match(call(["call", "slow"], { code: 1, env: { T3_BRIDGE_TIMEOUT_MS: "100" } }).stderr, /timed out after 100 ms/);
 });
 
+test("the manifest accepts a command timeoutMs from 1 to 3600000 and rejects other values", t => {
+  const { root, call } = setup(t);
+  const plugin = (id, timeoutMs) => fixture(root, id, { commands: { test: { run: "handler", description: "test", timeoutMs } } }, echo);
+  call(["plugin", "check", plugin("timeout-1000", 1000)]);
+  call(["plugin", "check", plugin("timeout-max", 3_600_000)]);
+  for (const [id, value] of [["zero", 0], ["fraction", 1.5], ["too-long", 3_600_001], ["text", "1000"]]) {
+    assert.match(call(["plugin", "check", plugin(id, value)], { code: 1 }).stderr,
+      /commands\.test\.timeoutMs must be an integer from 1 to 3600000/, id);
+  }
+});
+
+test("a command timeoutMs replaces T3_BRIDGE_TIMEOUT_MS and the default; commands without it keep the default", t => {
+  const { root, call } = setup(t);
+  const sleeper = `#!/bin/sh\nsleep 3\nprintf '{"ok":true}'\n`;
+  const own = fixture(root, "own-timeout", { commands: { "own.slow": { run: "handler", description: "test", timeoutMs: 1000 } } }, sleeper);
+  call(["install"]);
+  call(["enable", fixture(root, "default-timeout", { commands: { "default.slow": { run: "handler", description: "test" } } }, sleeper)]);
+  call(["enable", own]);
+  assert.match(call(["call", "own.slow"], { code: 1, env: { T3_BRIDGE_TIMEOUT_MS: "10000" } }).stderr, /timed out after 1000 ms/);
+  assert.match(call(["call", "default.slow"], { code: 1, env: { T3_BRIDGE_TIMEOUT_MS: "1500" } }).stderr, /timed out after 1500 ms/);
+  assert.match(call(["plugin", "check", own], { code: 1, env: { T3_BRIDGE_TIMEOUT_MS: "10000" } }).stderr, /timed out after 1000 ms/);
+});
+
 test("manual run sends the skill body and task on stdin to the public starting command", t => {
   const { root, home, call } = setup(t);
   const plugin = call(["plugin", "new", "demo", "--dir", root]).stdout.trim();

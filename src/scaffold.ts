@@ -48,15 +48,15 @@ export async function checkPlugin(dir: string) {
     "run.finished": { ...thread, outcome: "completed" },
     "input.needed": { ...thread, requestId: "sample-request", kind: "question" },
   };
-  const cases: { path: string; type: "command" | "hook"; name: string; payload: unknown }[] = [
-    ...Object.entries(plugin.commands).map(([name, value]) => ({ path: value.run, type: "command" as const, name, payload: {} })),
+  const cases: { path: string; type: "command" | "hook"; name: string; payload: unknown; timeoutMs?: number }[] = [
+    ...Object.entries(plugin.commands).map(([name, value]) => ({ path: value.run, type: "command" as const, name, payload: {}, timeoutMs: value.timeoutMs })),
     ...Object.entries(plugin.hooks).map(([name, path]) => ({ path, type: "hook" as const, name, payload: Object.hasOwn(sample, name) ? sample[name] : {} })),
     ...plugin.schedule.map(({ cron, run }) => ({ path: run, type: "hook" as const, name: "schedule", payload: { cron, occurredAt: at } })),
   ];
   try {
     const failures: string[] = [];
-    for (const { path, type, name, payload } of cases) {
-      try { await execute(invocation, path, type, name, payload, sandbox); }
+    for (const { path, type, name, payload, timeoutMs } of cases) {
+      try { await execute(invocation, path, type, name, payload, sandbox, timeoutMs); }
       catch (error) { failures.push((error as Error).message); }
     }
     if (failures.length) throw new Error(failures.join("\n"));
