@@ -29,6 +29,8 @@ Place `plugin.json` at the root of a plugin folder.
 
 The first four fields are required. IDs and skill directory names contain lowercase letters, digits and hyphens, and start with a letter or digit. `version` is semver. Command and moment names can also contain dots and underscores. Declared paths must resolve inside the plugin folder. Executables run with the plugin directory as their working directory.
 
+Each command requires `run` and `description`. `timeoutMs` is optional: an integer from 1 to 3600000 (one hour), for example `"greeter.hello": { "run": "bin/hello.mjs", "description": "Return a greeting", "timeoutMs": 600000 }`. When a command sets it, `t3-bridge call` and `plugin check` use it as that command's timeout, and it takes precedence over `T3_BRIDGE_TIMEOUT_MS` and the 30-second default. Other values make the manifest invalid.
+
 Config accepts `string`, `number` and `boolean` values. Set overrides per plugin ID in `$T3_BRIDGE_HOME/config.json`, for example `{"plugins":{"greeter":{"greeting":"Hi"}}}`. Executables receive the merged values as `plugin.config`. Keep long-lived plugin data under `$T3_BRIDGE_HOME/data/<plugin-id>` and choose what data the plugin should retain.
 
 ## Skills and activation
@@ -70,7 +72,7 @@ Every executable receives one JSON request on stdin.
 
 `plugin.dir` is the directory the plugin runs from, which is also the executable's working directory: its copy in `$T3_BRIDGE_HOME/plugins/<id>`, or, for a plugin enabled by path before t3-bridge copied plugins, the directory it was enabled from. Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
 
-Write exactly one JSON response to stdout, then exit 0. Success is `{"ok":true,"output":"Hi Sam"}`. `output` is optional. Application errors are `{"ok":false,"error":{"message":"Reason"}}`. Send diagnostics to stderr. A nonzero exit, invalid response, more than 1 MiB of stdout or a timeout is a failed invocation. The default timeout is 30 seconds. Set `T3_BRIDGE_TIMEOUT_MS` to change it.
+Write exactly one JSON response to stdout, then exit 0. Success is `{"ok":true,"output":"Hi Sam"}`. `output` is optional. Application errors are `{"ok":false,"error":{"message":"Reason"}}`. Send diagnostics to stderr. A nonzero exit, invalid response, more than 1 MiB of stdout or a timeout is a failed invocation. The default timeout is 30 seconds. Set `T3_BRIDGE_TIMEOUT_MS` to change it. A command's `timeoutMs` in the [manifest](#manifest) replaces both for that command. Hooks and scheduled runs keep `T3_BRIDGE_TIMEOUT_MS` or the default.
 
 | Hook name | When it runs | Event payload |
 | --- | --- | --- |
