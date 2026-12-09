@@ -42,6 +42,8 @@ Every agent that uses this skill ends every task, including a task given to it b
     Memory: saved <title of the memory you saved>
     Memory: nothing to save — <the reason in a few words>
 
+An agent may write `Memory: saved <title>` only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `Memory: nothing to save — <reason>`.
+
 When you saved several memories, name each title after `saved`, separated by `;`. When you write to the user in another language, you may translate the line, keeping its form.
 
 ## Other commands
