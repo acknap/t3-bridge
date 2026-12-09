@@ -26,8 +26,11 @@ function setup(t) {
   const env = { ...process.env, HOME: home, CODEX_HOME: join(home, "alt"), T3_BRIDGE_HOME: state };
   delete env.T3_BRIDGE_TIMEOUT_MS;
   delete env.T3_BRIDGE_MCP_TOKEN;
-  // Variables the default targets expand: unset, so every default path lies under the test's home folder.
-  for (const name of ["XDG_CONFIG_HOME", "FX_HOME", "KIRO_HOME", "PI_CODING_AGENT_DIR"]) delete env[name];
+  // The other variables the default targets expand, as this machine sets them: unset, so every default path lies under
+  // the test's home folder.
+  for (const [, name] of readFileSync(resolve("config/targets.default.json"), "utf8").matchAll(/\$\{([A-Z_][A-Z0-9_]*):-/g)) {
+    if (env[name] === process.env[name]) delete env[name];
+  }
   const call = (args, options = {}) => {
     const result = spawnSync(process.execPath, [cli, ...args], {
       encoding: "utf8", env: { ...env, ...options.env }, cwd: options.cwd, input: options.input, timeout: 15_000,
