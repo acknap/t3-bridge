@@ -214,7 +214,8 @@ async function main([command, ...args]: string[]) {
       if (!candidates.length) throw new Error("Command not found: " + args[0]);
       if (candidates.length > 1) throw new Error("Ambiguous command " + args[0] + " in " + candidates.map(candidate => candidate.id).join(", "));
       const invocation = candidates[0];
-      const result = await execute(invocation, invocation.plugin.commands[args[0]].run, "command", args[0], input, home);
+      const command = invocation.plugin.commands[args[0]];
+      const result = await execute(invocation, command.run, "command", args[0], input, home, command.timeoutMs);
       if (result !== undefined) console.log(typeof result === "string" ? result : JSON.stringify(result));
       break;
     }

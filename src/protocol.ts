@@ -20,8 +20,10 @@ export async function execute(
   name: string,
   payload: unknown,
   bridgeHome: string,
+  /** A command's own timeoutMs from its manifest; it takes precedence over T3_BRIDGE_TIMEOUT_MS and the default. */
+  commandTimeoutMs?: number,
 ): Promise<unknown> {
-  const timeout = timeoutMs();
+  const timeout = commandTimeoutMs ?? timeoutMs();
   const env = { ...process.env, T3_BRIDGE_HOME: bridgeHome };
   delete (env as NodeJS.ProcessEnv).T3_BRIDGE_MCP_TOKEN;
   const request = JSON.stringify({
