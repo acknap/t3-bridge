@@ -55,11 +55,12 @@ export function findByName(name) {
 }
 
 /**
- * Creates a VM: returns {vm, failure}. The ID comes from Boat's events even when `boat new` exits non-zero after it
+ * Creates a VM: returns {vm, failure}. `boat new` gets at most 360 s, so a start with its later waits (tunnel 45 s,
+ * readiness 120 s) and its rollback stays within the command's 600 s timeout. The ID comes from Boat's events even when `boat new` exits non-zero after it
  * created the VM, else from a lookup by name; `failure` is the error to raise once that VM has been dealt with.
  */
 export function createVm(name, environment) {
-  const result = boat(["new", "--json", "--type", "small", "--ttl", "3600", "--no-snapshots", "--name", name, "--environment", environment], { timeout: 480_000 });
+  const result = boat(["new", "--json", "--type", "small", "--ttl", "3600", "--no-snapshots", "--name", name, "--environment", environment], { timeout: 360_000 });
   let vm = null;
   for (const event of lines(result.stdout)) {
     if (isObject(event) && (event.event === "created" || event.event === "ready") && typeof event.id === "string" && VM_ID.test(event.id)) vm = event.id;
