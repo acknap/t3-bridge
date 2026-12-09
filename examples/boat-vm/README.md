@@ -24,6 +24,13 @@ While a T3 thread bound to the run is running, the relay renews the VM with `boa
 
 - **Linux, T3 0.1.14 and Node.js 24.** The plugin is written and tested for T3 Code 0.1.14 on Linux.
 - **The `boat` and `t3` commands on the T3 service's `PATH`.** The plugin runs `boat` for every VM step and `t3` for session tokens and thread status. When T3 runs as a background service, they must be on the `PATH` its agents get (see [T3 as a background service](../../docs/background-service.md)). Sign in to Boat once with `boat login`.
+
+  Get `boat` from the `boat-cli` releases of [ariana-dot-dev/agent-server](https://github.com/ariana-dot-dev/agent-server/releases), the source t3-boat's Dockerfile downloads it from. The plugin is tested with boat 1.0.105:
+
+      https://github.com/ariana-dot-dev/agent-server/releases/download/boat-cli-v1.0.105/boat-linux-x64
+      https://github.com/ariana-dot-dev/agent-server/releases/download/boat-cli-v1.0.105/boat-linux-arm64
+
+  Save the file for your architecture as `boat` in a folder on the T3 service's `PATH` and make it executable (`chmod 755`). t3-boat's Dockerfile checks these SHA-256 sums: `9f2fb5529ad7ca58e4d724bb6bfcd6ff94cb3077a7c12a0941e501aa0e9335ec` for `boat-linux-x64`, `38c250ea83237c4836367684fdfaf5f8e7de2cec15d50b4a6feae6adb863efa7` for `boat-linux-arm64`. Then sign in with `boat login`.
 - **A Boat environment that supplies the logins.** Each VM is created in the Boat environment you name in the config below. It must give the VM the provider CLI you use, logged in, and `gh` signed in, so the worker can clone and push. Create and edit environments with `boat env`.
 - **`providers.json`**, which tells the plugin how to run each provider on a VM (below).
 - **T3's port.** The plugin talks to T3 on `127.0.0.1:3773` by default. If your T3 listens on another port, set `t3Port`.
@@ -44,6 +51,8 @@ While a T3 thread bound to the run is running, the relay renews the VM with `boa
 }
 ~~~
 
+A ready entry for one driver, with values verified in a live run, and how to derive the entry for another driver are in [docs/boat-vm-providers.md](../../docs/boat-vm-providers.md).
+
 | Field | Meaning |
 | --- | --- |
 | `cli` | The command name of the provider CLI on the VM, as T3 runs it for that driver |
@@ -58,7 +67,7 @@ A path is absolute, or starts with `~/`, which means this machine's home here an
 
     t3-bridge enable boat-vm
 
-Then set the Boat environment, and T3's port if it is not 3773, in `$T3_BRIDGE_HOME/config.json`:
+Then set the Boat environment, and T3's port if it is not 3773, in t3-bridge's config file, `$T3_BRIDGE_HOME/config.json`, by default `~/.t3-bridge/config.json`:
 
 ~~~json
 { "plugins": { "boat-vm": { "environment": "<boat environment>", "t3Port": 3773 } } }
@@ -84,7 +93,7 @@ The plugin chooses no model. The worker on the VM uses the provider instance's d
 
 ## How a chat behaves
 
-- Every delegation runs on a VM. The lead starts the VM, delegates to the returned target with isolation `shared`, and stops the VM after copying the result. A `start` takes a few minutes.
+- Every delegation runs on a VM. The lead starts the VM, delegates to the returned target with isolation `shared`, and stops the VM after copying the result. A `start` takes about 30 seconds: 25 to 29 seconds were observed in live and manual runs.
 - If `start` fails, the lead tells you its message and does not fall back to a worker on this machine.
 - The worker starts in an empty folder on the VM and clones the repository the brief names.
 
@@ -109,3 +118,4 @@ This removes the skill and the instruction block. Its `plugin.disabled` hook ret
 - t3-boat's linked mode, a second T3 on the VM linked as a T3 environment, is not ported.
 - `request_secret` accepts only the arguments `label`, `reason`, `url`, `placeholder`, `delivery`, `value`, `timeoutMs` and `clientRequestId`; others, such as `fields`, are refused.
 - No VM snapshots and no VM reuse: every delegation gets a new VM.
+- A worker on a VM reaches only the T3 tools `request_secret` and `send_to_user`. Other T3 tools are unavailable there, for example `t3_background_wait` and the thread tools. So workers must run their commands in the foreground and must not wait on background tasks through T3 tools. The `boat-vm` skill tells the lead to say this in every worker's brief.
