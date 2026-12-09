@@ -108,6 +108,8 @@ Search sends the commit and the changed paths as memroot's `git_state`, with the
 
 The skill tells every agent, including one working on a task another agent gave it, to end every task with one line: `Memory: saved <title>` or `Memory: nothing to save — <reason>`. An agent writing in another language may translate it. The line makes it visible in each chat whether the agent considered saving.
 
+An agent may write `Memory: saved <title>` only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `Memory: nothing to save — <reason>`.
+
 ### Usage log and stats
 
 Every `memroot.*` call appends one JSON line to `$T3_BRIDGE_HOME/data/memroot/usage.jsonl`:
