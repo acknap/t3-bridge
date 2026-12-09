@@ -1,0 +1,21 @@
+{
+  "apiVersion": 1,
+  "id": "boat-vm",
+  "version": "0.1.0",
+  "description": "Runs the provider process of each subagent the lead delegates on its own fresh Boat VM; the child thread stays in this T3",
+  "skills": "skills",
+  "activation": "always",
+  "entrySkill": "boat-vm",
+  "commands": {
+    "boat-vm.start": { "run": "bin/boat-vm.mjs", "description": "Create a Boat VM for one delegation, given as {\"target\": {\"providerInstanceId\", \"model\", \"options\"}}; returns {vm, target} with the target to delegate to", "timeoutMs": 600000 },
+    "boat-vm.stop": { "run": "bin/boat-vm.mjs", "description": "Retire a run and delete its Boat VM, given as {\"vm\": \"<vm id>\"}; safe to run again until it reports the deletion completed", "timeoutMs": 600000 },
+    "boat-vm.list": { "run": "bin/boat-vm.mjs", "description": "List every boat-vm run with its VM, state, provider instance, model, creation time, retirement and deletion" }
+  },
+  "hooks": {
+    "plugin.disabled": "bin/boat-vm-disabled.mjs"
+  },
+  "config": {
+    "environment": { "type": "string", "description": "Name of the Boat environment new VMs are created in; it supplies the provider logins and gh", "default": "" },
+    "t3Port": { "type": "number", "description": "Loopback port of this machine's T3 server", "default": 3773 }
+  }
+}

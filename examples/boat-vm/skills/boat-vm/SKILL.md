@@ -1,0 +1,34 @@
+---
+name: boat-vm
+description: Use for every subagent you delegate with delegate_task. Each delegated worker runs its provider process on its own fresh Boat VM; this skill says how to start that VM before the delegation and release it after the result.
+---
+
+# Delegating to a Boat VM
+
+With this plugin enabled, every worker you delegate runs on its own fresh Boat VM. The child thread stays in this T3; only its provider process runs on the VM. Do these three steps for **every** delegation, in this order.
+
+## 1. Start a VM
+
+Take the target you would otherwise pass to `delegate_task`: its `providerInstanceId`, `model` and `options`. Run:
+
+    t3-bridge call boat-vm.start '{"target": {"providerInstanceId": "<instance>", "model": "<model>", "options": <options>}}'
+
+It takes a few minutes. It prints `{"vm": "<vm>", "target": {...}}`. Keep both values: the returned `target` names the VM's own provider instance, `boat-<vm>`, with the same model and options.
+
+If `start` fails, tell the user its message and stop there. Do not fall back to a worker on this machine, and do not retry silently: ask the user what to do.
+
+## 2. Delegate to the VM
+
+Call `delegate_task` with:
+
+- the returned `target`, exactly as `start` printed it;
+- isolation `shared`, not `worktree`: the worker's files are on the VM, not in a worktree here;
+- a brief that tells the worker it runs on a fresh VM that has no checkout: it clones the repository on the VM (give the repository URL and the branch or commit) and does all its work there.
+
+## 3. Copy the result, then stop the VM
+
+When the worker's result arrives, copy what you need from it into your own notes or reply first: the VM and everything on it are deleted next. Then run:
+
+    t3-bridge call boat-vm.stop '{"vm": "<vm>"}'
+
+Run `stop` also when the delegation failed or you abandon it. If `stop` reports an error, run it again: it resumes where it stopped and is done when it reports the deletion completed. `t3-bridge call boat-vm.list` shows every run and whether its VM is deleted.
