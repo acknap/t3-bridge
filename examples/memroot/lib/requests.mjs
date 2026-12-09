@@ -3,14 +3,42 @@
 // in the shapes memroot's tools/list and memory_request_schema give (schema_version 2).
 import { createHash } from "node:crypto";
 
+/** memroot's eleven memory kinds, under memroot's own names. */
+export const MEMROOT_KINDS = ["architecture_decision", "invariant", "convention", "bug", "root_cause", "fix", "failed_approach", "preference", "code_landmark", "ownership_boundary", "procedure"];
+/** The memroot kind of each accepted short-form kind: memroot's own names, and the alias decision. */
+export const KINDS = { ...Object.fromEntries(MEMROOT_KINDS.map(kind => [kind, kind])), decision: "architecture_decision" };
+
+/**
+ * The two scales an agent chooses importance and confidence from. The skill and the README quote
+ * these lines verbatim; the error messages of memroot.save print them.
+ */
+export const IMPORTANCE_SCALE = [
+  "`1`: a detail that helps only next to this code.",
+  "`2`: helps anyone who works on this component.",
+  "`3`: shapes how a feature or module is built, or a mistake that is likely to be repeated.",
+  "`4`: a rule or decision for the whole project, or a mistake that costs data, money or security.",
+  "`5`: only with `user_asked`: the user called it critical.",
+];
+export const CONFIDENCE_SCALE = [
+  "`0.3`: inferred from reading code or documents; nothing was run.",
+  "`0.5`: checked partly, or seen once.",
+  "`0.7`: checked by running it (a test or a command) in this task.",
+  "`0.8`: checked by running it, and the cause is understood from the code.",
+  "`0.9` to `1.0`: only with `user_asked`: the user stated it.",
+];
+/** The ranges of importance and confidence, without and with "user_asked": true. */
+export const RANGES = {
+  importance: { min: 1, max: 4, userMax: 5 },
+  confidence: { min: 0.1, max: 0.8, userMax: 1.0 },
+};
+
 export const SEARCH_FORM = '{"query": "<one sentence naming the symptom, component and code identifiers>", ' +
   '"paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional)}';
 export const SAVE_FORM = '{"title": "<short title>", "lesson": "<the lesson in one or two sentences>", ' +
-  '"kind": "decision" | "fix" | "failed_approach" | "convention" (optional, default "convention"), ' +
-  '"why": "<what the lesson rests on>" (optional), "paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional)}';
-
-/** The memroot kind of each short-form kind. memroot also accepts "decision" as an alias of architecture_decision. */
-export const KINDS = { decision: "architecture_decision", fix: "fix", failed_approach: "failed_approach", convention: "convention" };
+  '"kind": one of ' + MEMROOT_KINDS.map(kind => '"' + kind + '"').join(" | ") + ' (or "decision" for architecture_decision), ' +
+  '"importance": <integer 1 to 4>, "confidence": <number 0.1 to 0.8>, ' +
+  '"why": "<what the lesson rests on>" (optional), "paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional), ' +
+  '"user_asked": true (optional, only when the user explicitly asked to save this lesson; allows importance 5 and confidence up to 1.0)}';
 
 const LIMITS = { changedPaths: 100, entities: 128, repositoryId: 256 };
 
@@ -19,8 +47,9 @@ class InputError extends Error {
 }
 
 function checker(command, form, input) {
-  const fail = problem => {
-    throw new InputError(problem + ". " + command + " takes only this form: " + form);
+  // `detail` (a scale or the list of kinds) follows the form on lines of its own.
+  const fail = (problem, detail) => {
+    throw new InputError(problem + ". " + command + " takes only this form: " + form + (detail ? "\n" + detail : ""));
   };
   const text = (key, required) => {
     if (!(key in input)) return required ? fail('"' + key + '" is required') : undefined;
@@ -47,13 +76,43 @@ export function searchInput(input) {
   return { query: text("query", true), paths: paths(), project: text("project", false) };
 }
 
-/** The validated short form of memroot.save: { title, lesson, kind, why?, paths?, project? }. */
+const kindList = () => "The kinds: " + MEMROOT_KINDS.join(", ") + ' (and "decision" for architecture_decision).';
+const scaleText = (name, lines) => (name === "importance" ? "Importance" : "Confidence") + " scale:\n" + lines.map(line => "- " + line).join("\n");
+
+/** The validated "importance" or "confidence" of a save; values above the cap need user_asked. */
+function scaleValue(fail, input, name, userAsked) {
+  const { min, max, userMax } = RANGES[name];
+  const scale = scaleText(name, name === "importance" ? IMPORTANCE_SCALE : CONFIDENCE_SCALE);
+  const allowed = (name === "importance" ? "an integer" : "a number") + " from " + min + " to " + max + " (" + min + " to " + userMax.toFixed(name === "importance" ? 0 : 1) + ' with "user_asked": true)';
+  if (!(name in input)) fail('"' + name + '" is required: ' + allowed, scale);
+  const value = input[name];
+  const typed = name === "importance" ? Number.isInteger(value) : typeof value === "number" && Number.isFinite(value);
+  if (!typed || value < min || value > userMax) fail('"' + name + '" must be ' + allowed + ", not " + JSON.stringify(value), scale);
+  if (value > max && !userAsked) fail('"' + name + '" above ' + max + ' needs "user_asked": true, which is only for a lesson the user explicitly asked to save; without it ' + name + " is " + allowed.replace(/ \(.*\)$/, ""), scale);
+  return value;
+}
+
+/** The validated short form of memroot.save: { title, lesson, kind (memroot's name), importance, confidence, why?, paths?, project?, user_asked }. */
 export function saveInput(input) {
   const { fail, text, paths } = checker("memroot.save", SAVE_FORM, input);
-  rejectUnknown(fail, input, ["title", "lesson", "kind", "why", "paths", "project"], "memory_request");
-  const kind = input.kind ?? "convention";
-  if (!Object.hasOwn(KINDS, kind)) fail('"kind" must be one of ' + Object.keys(KINDS).join(", ") + ", not " + JSON.stringify(kind));
-  return { title: text("title", true), lesson: text("lesson", true), kind, why: text("why", false), paths: paths(), project: text("project", false) };
+  rejectUnknown(fail, input, ["title", "lesson", "kind", "importance", "confidence", "why", "paths", "project", "user_asked"], "memory_request");
+  const title = text("title", true);
+  const lesson = text("lesson", true);
+  if (!("kind" in input)) fail('"kind" is required', kindList());
+  if (typeof input.kind !== "string" || !Object.hasOwn(KINDS, input.kind)) fail('"kind" must be one of memroot\'s kinds, not ' + JSON.stringify(input.kind), kindList());
+  if ("user_asked" in input && typeof input.user_asked !== "boolean") fail('"user_asked" must be true or false, not ' + JSON.stringify(input.user_asked));
+  const userAsked = input.user_asked === true;
+  return {
+    title,
+    lesson,
+    kind: KINDS[input.kind],
+    importance: scaleValue(fail, input, "importance", userAsked),
+    confidence: scaleValue(fail, input, "confidence", userAsked),
+    why: text("why", false),
+    paths: paths(),
+    project: text("project", false),
+    userAsked,
+  };
 }
 
 /** memory_retrieve's retrieval_request; `git` is gitContext() and `key` the repository key. */
@@ -86,12 +145,15 @@ function gitEntities(git, key, files) {
   return entities;
 }
 
-/** memory_create's memory_request: one memory with one assertion and agent_initiated evidence. */
+/**
+ * memory_create's memory_request: one memory with one assertion of the chosen importance and
+ * confidence, and agent_initiated evidence, or user_attestation evidence when the user asked for the save.
+ */
 export function memoryRequest(save, git, key) {
   const evidence = (save.why ?? "Recorded by an agent during a task.") + (save.paths ? " Files: " + save.paths.join(", ") + "." : "");
   const request = {
     schema_version: 2,
-    memory: { kind: KINDS[save.kind], title: save.title, summary: save.lesson },
+    memory: { kind: save.kind, title: save.title, summary: save.lesson },
     // The form memroot documents as valid for every kind: has_property with a literal object.
     assertions: [{
       ref: "a1",
@@ -100,13 +162,13 @@ export function memoryRequest(save, git, key) {
       statement: save.lesson,
       subject: { context_entity: "project" },
       object: { literal: { type: "string", value: save.title }, qualifier: save.kind },
-      confidence: 0.8,
-      importance: 4,
+      confidence: save.confidence,
+      importance: save.importance,
       git_applicability: { rule: "all_commits" },
       evidence_refs: ["e1"],
     }],
     memory_relations: [],
-    evidence: [{ ref: "e1", kind: "agent_initiated", locator_version: 1, locator: {}, summary: evidence }],
+    evidence: [{ ref: "e1", kind: save.userAsked ? "user_attestation" : "agent_initiated", locator_version: 1, locator: {}, summary: evidence }],
   };
   if (git && key) {
     const files = [...new Set([...(save.paths ?? []), ...git.changed.slice(0, LIMITS.changedPaths)])];
