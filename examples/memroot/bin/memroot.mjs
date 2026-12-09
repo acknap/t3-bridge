@@ -141,6 +141,12 @@ async function run(request) {
   return callTool(ep, store, TOOLS[name], input);
 }
 
+/** The values an agent chose for a successful memroot.save, for its usage line; never its text or ids. */
+function chosenValues(input) {
+  const save = saveInput(input);
+  return { kind: save.kind, importance: save.importance, confidence: save.confidence, userAsked: save.userAsked, supersedes: save.supersedes !== undefined };
+}
+
 /** One line in the usage log for every memroot.* call; a failure to write it never fails the call. */
 function logUsage(request, ok, output, error) {
   const home = process.env.T3_BRIDGE_HOME;
@@ -152,6 +158,7 @@ function logUsage(request, ok, output, error) {
       ok,
       error: ok ? undefined : errorCode(error),
       hits: ok && command === "memroot.search" && Array.isArray(output?.pack) ? output.pack.length : undefined,
+      save: ok && command === "memroot.save" ? chosenValues(request.input ?? {}) : undefined,
       thread: process.env.T3CODE_THREAD_ID,
     }));
   } catch (failure) {

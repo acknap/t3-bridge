@@ -729,7 +729,7 @@ test("memroot: every call writes one private usage line without the query or mem
   assert.deepEqual(lines.map(strip), [
     { command: "memroot.search", ok: true, hits: 2, thread: "thread-1" },
     { command: "memroot.search", ok: true, hits: 0 },
-    { command: "memroot.save", ok: true, thread: "thread-1" },
+    { command: "memroot.save", ok: true, kind: "fix", importance: 2, confidence: 0.5, thread: "thread-1" },
     { command: "memroot.save", ok: false, error: "invalid_input", thread: "thread-1" },
     { command: "memroot.archive", ok: false },
     { command: "memroot.schema", ok: true },
@@ -797,6 +797,8 @@ test("memroot: memroot.stats counts calls, hits, saves and threads in the usage 
     saves: 2,
     saves_failed: 1,
     threads: 3,
+    // These older save lines carry no chosen values, so none is counted.
+    save_values: { by_kind: {}, by_importance: {}, by_confidence: {}, user_asked: 0, supersedes: 0 },
   });
 });
 
@@ -1015,4 +1017,54 @@ test("memroot: search sends task as context.task, and no context.task without it
   assert.equal(request.context?.task, undefined);
   assert.ok(!JSON.stringify(request.context ?? {}).includes("feature/task-context"));
   assert.ok(request.git_state, "the git state is still sent");
+});
+
+test("memroot: the usage line of a save records the chosen values, and memroot.stats counts them in save_values", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const secrets = { title: "SECRET-TITLE-41aa", lesson: "SECRET-LESSON-52bb", why: "SECRET-WHY-63cc", paths: ["secret/PATH-74dd.ts"] };
+  const target = "SECRET-TARGET-85ee";
+  const saves = [
+    { kind: "fix", importance: 2, confidence: 0.5 },
+    { kind: "decision", importance: 4, confidence: 0.75 },
+    { kind: "root_cause", importance: 5, confidence: 1.0, user_asked: true },
+    { kind: "fix", importance: 3, confidence: 0.7, supersedes: target },
+    { kind: "convention", importance: 2, confidence: 0.65, user_asked: false },
+  ];
+  // An older save line without the fields, as earlier versions wrote it, is not counted.
+  mkdirSync(ctx.data, { recursive: true });
+  writeFileSync(join(ctx.data, "usage.jsonl"), JSON.stringify({ time: "2026-12-01T00:00:00.000Z", command: "memroot.save", ok: true }) + "\n", { mode: 0o600 });
+  const ids = [];
+  for (const values of saves) {
+    const result = await ctx.call("memroot.save", { ...secrets, ...values, project: PROJECT });
+    assert.equal(result.ok, true, result.message);
+    ids.push(result.output.memory_id);
+  }
+  assert.equal((await ctx.call("memroot.save", { ...secrets, kind: "bug", importance: 5, confidence: 0.5, project: PROJECT })).ok, false);
+
+  const lines = usageLines(ctx);
+  const strip = ({ time, ...rest }) => rest;
+  assert.deepEqual(lines.slice(1).map(strip), [
+    { command: "memroot.save", ok: true, kind: "fix", importance: 2, confidence: 0.5 },
+    { command: "memroot.save", ok: true, kind: "architecture_decision", importance: 4, confidence: 0.75 },
+    { command: "memroot.save", ok: true, kind: "root_cause", importance: 5, confidence: 1, user_asked: true },
+    { command: "memroot.save", ok: true, kind: "fix", importance: 3, confidence: 0.7, supersedes: true },
+    { command: "memroot.save", ok: true, kind: "convention", importance: 2, confidence: 0.65 },
+    { command: "memroot.save", ok: false, error: "invalid_input" },
+  ]);
+  const text = readFileSync(join(ctx.data, "usage.jsonl"), "utf8");
+  for (const secret of [secrets.title, secrets.lesson, secrets.why, secrets.paths[0], "PATH-74dd", target, ...ids]) assert.ok(!text.includes(secret), secret);
+
+  const stats = await ctx.call("memroot.stats");
+  assert.equal(stats.ok, true, stats.message);
+  assert.deepEqual(stats.output.save_values, {
+    by_kind: { fix: 2, architecture_decision: 1, root_cause: 1, convention: 1 },
+    by_importance: { 2: 2, 3: 1, 4: 1, 5: 1 },
+    by_confidence: { "0.5": 1, "0.8": 1, "1.0": 1, "0.7": 2 },
+    user_asked: 1,
+    supersedes: 1,
+  });
+  // The existing fields keep their meaning: five saves of this test and the older line succeeded, one failed.
+  assert.equal(stats.output.saves, 6);
+  assert.equal(stats.output.saves_failed, 1);
+  assert.equal(stats.output.by_command["memroot.save"], 7);
 });

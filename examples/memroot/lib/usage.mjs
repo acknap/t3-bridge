@@ -1,6 +1,7 @@
 // The usage log $T3_BRIDGE_HOME/data/memroot/usage.jsonl: one JSON line per memroot.* call with
-// the time, the command, ok, the error code, the number of memories a search returned and the T3
-// thread id. Query text and memory content are never written. The file keeps the newest 10 000
+// the time, the command, ok, the error code, the number of memories a search returned, the kind,
+// importance and confidence a successful save chose (with user_asked and supersedes when they
+// apply) and the T3 thread id. Query text, memory content, paths and memory ids are never written. The file keeps the newest 10 000
 // lines and is private to the user (0600). memroot.stats summarizes it.
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,11 +18,16 @@ function readLog(file) {
   }
 }
 
-/** The usage line of one call. */
-export function usageEntry({ command, ok, error, hits, thread }) {
+/** The usage line of one call; `save` holds the values a successful memroot.save chose. */
+export function usageEntry({ command, ok, error, hits, save, thread }) {
   const entry = { time: new Date().toISOString(), command, ok };
   if (!ok && error) entry.error = error;
   if (ok && Number.isInteger(hits)) entry.hits = hits;
+  if (ok && save) {
+    Object.assign(entry, { kind: save.kind, importance: save.importance, confidence: save.confidence });
+    if (save.userAsked) entry.user_asked = true;
+    if (save.supersedes) entry.supersedes = true;
+  }
   if (thread) entry.thread = thread;
   return entry;
 }
@@ -57,7 +63,14 @@ export function errorCode(error) {
   return undefined;
 }
 
-/** memroot.stats: calls per command and per day (UTC), the search hit share, saves and distinct threads. */
+/** A successful save line that records the chosen values; lines written before they were recorded have none. */
+const hasSaveValues = entry => entry.command === "memroot.save" && entry.ok === true && typeof entry.kind === "string" &&
+  Number.isInteger(entry.importance) && typeof entry.confidence === "number" && Number.isFinite(entry.confidence);
+
+/**
+ * memroot.stats: calls per command and per day (UTC), the search hit share, saves, distinct threads,
+ * and in save_values the kinds, importances and confidences (rounded to one decimal) saves chose.
+ */
 export function usageStats(bridgeHome) {
   const file = usageFile(bridgeHome);
   const entries = [];
@@ -73,6 +86,7 @@ export function usageStats(bridgeHome) {
   const byDay = {};
   const threads = new Set();
   const searches = { calls: 0, succeeded: 0, with_hits: 0 };
+  const saveValues = { by_kind: {}, by_importance: {}, by_confidence: {}, user_asked: 0, supersedes: 0 };
   let saves = 0;
   let savesFailed = 0;
   let failed = 0;
@@ -89,6 +103,13 @@ export function usageStats(bridgeHome) {
       }
     }
     if (entry.command === "memroot.save") entry.ok === true ? saves++ : savesFailed++;
+    if (hasSaveValues(entry)) {
+      count(saveValues.by_kind, entry.kind);
+      count(saveValues.by_importance, String(entry.importance));
+      count(saveValues.by_confidence, (Math.round(entry.confidence * 10) / 10).toFixed(1));
+      if (entry.user_asked === true) saveValues.user_asked++;
+      if (entry.supersedes === true) saveValues.supersedes++;
+    }
   }
   const times = entries.map(entry => entry.time).sort();
   return {
@@ -104,5 +125,6 @@ export function usageStats(bridgeHome) {
     saves,
     saves_failed: savesFailed,
     threads: threads.size,
+    save_values: saveValues,
   };
 }
