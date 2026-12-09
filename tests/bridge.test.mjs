@@ -742,6 +742,36 @@ test("commands and hooks receive the targets, expanded, with providerCommands; t
   }
 });
 
+test("commands and hooks receive T3_BRIDGE_CLI, the absolute path of the bridge's CLI, which runs the bridge with Node", t => {
+  const { root, state, env, call } = setup(t);
+  const recorder = '#!/usr/bin/env node\n' +
+    'import { readFileSync, appendFileSync } from "node:fs";\n' +
+    'const req = JSON.parse(readFileSync(0, "utf8"));\n' +
+    'const seen = { type: req.type, cli: process.env.T3_BRIDGE_CLI ?? null };\n' +
+    'if (req.type === "hook") appendFileSync(process.env.T3_BRIDGE_HOME + "/test-cli", JSON.stringify(seen) + "\\n");\n' +
+    'console.log(JSON.stringify({ ok: true, output: seen }));\n';
+  const plugin = fixture(root, "cli-probe", {
+    hooks: { "cli-probe.event": "handler" }, commands: { "cli-probe.where": { run: "handler", description: "probe" } },
+  }, recorder);
+  call(["install"]);
+  call(["enable", plugin]);
+  // Without the variable in the caller's environment, and with another value there, the bridge sets its own.
+  for (const extra of [{}, { T3_BRIDGE_CLI: "/elsewhere/cli.js" }]) {
+    const command = JSON.parse(call(["call", "cli-probe.where"], { env: extra }).stdout);
+    call(["emit", "cli-probe.event", "{}"], { env: extra });
+    const hook = readFileSync(join(state, "test-cli"), "utf8").trim().split("\n").map(line => JSON.parse(line)).at(-1);
+    for (const seen of [command, hook]) {
+      assert.equal(typeof seen.cli, "string", seen.type);
+      assert.ok(seen.cli.startsWith("/"), seen.type + ": " + seen.cli);
+      assert.ok(existsSync(seen.cli), seen.type + ": " + seen.cli);
+      assert.equal(seen.cli, cli, seen.type);
+      const listed = spawnSync(process.execPath, [seen.cli, "list"], { encoding: "utf8", env });
+      assert.equal(listed.status, 0, listed.stderr);
+      assert.match(listed.stdout, /^cli-probe\t/m);
+    }
+  }
+});
+
 test("call rejects invalid stdout and commands that exceed the timeout", t => {
   const { root, call } = setup(t);
   call(["install"]);
