@@ -1,8 +1,17 @@
 // boat-vm.start: one fresh Boat VM for one delegation, and the T3 provider instance that runs on it.
-import { isObject, isText } from "./common.mjs";
+import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { checkLogin, copySetup } from "./bootstrap.mjs";
+import { createVm } from "./boat.mjs";
+import { instanceId, isObject, isText, now } from "./common.mjs";
+import { saveRun } from "./runs.mjs";
 import { providerEntry } from "./providers.mjs";
 import { readSettings, settingsPath } from "./settings.mjs";
 import { providerRows } from "./t3.mjs";
+
+/** How long a VM lives (seconds): renewed by `extendBy` when at most `renewBeforeExpiry` is left, never past `maxLifetime`. */
+export const LIFETIME = { renewBeforeExpiry: 15 * 60, extendBy: 60 * 60, maxLifetime: 12 * 60 * 60 };
 
 /** The delegation target `start` was given: {providerInstanceId, model, options?}; options keep their form. */
 export function parseTarget(input) {
@@ -50,5 +59,24 @@ export async function start(input, config, pluginDir) {
   const path = settingsPath();
   const driver = await sourceDriver(target.providerInstanceId, path, t3Port);
   const provider = providerEntry(driver);
-  throw new Error("VM creation is not implemented yet");
+  const name = "t3-boat-vm-" + randomBytes(6).toString("hex");
+  const { vm, failure } = createVm(name, environment);
+  const created = now();
+  const record = {
+    version: 1, vm, name, instance: instanceId(vm), source: target.providerInstanceId, driver, model: target.model,
+    ...(target.options === undefined ? {} : { options: target.options }),
+    environment, t3Port, settingsPath: path, secretsDir: join(dirname(path), "secrets", "files"),
+    binaryPath: join(realpathSync(pluginDir), "bin", "boat-provider.mjs"),
+    cli: provider.cli, passEnv: provider.passEnv,
+    // The VM port its provider processes reach the run's relay on; one VM serves one run, so a fixed port is free.
+    remotePort: 47000 + randomBytes(2).readUInt16BE() % 10000,
+    lifetime: LIFETIME, archiveAfter: Date.parse(created) / 1000 + 3600,
+    state: "starting", created,
+  };
+  // Recorded before anything else happens to the VM, even when its creation failed, so a stop can always finish it.
+  saveRun(record);
+  if (failure) throw failure;
+  checkLogin(record, provider);
+  copySetup(record, provider);
+  throw new Error("The relay is not implemented yet");
 }

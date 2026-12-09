@@ -103,3 +103,49 @@ test("boat-vm.start refuses a missing environment, providers.json or entry, or a
   await refused({ target: SOURCE }, {}, /providers\.json.*(not found|does not exist|missing)/i);
   assert.deepEqual(boatCalls(h.boatRoot), []);
 });
+
+// Step 3: VM creation and run record ----------------------------------------------------------------------------------
+
+const mode = path => statSync(path).mode & 0o777;
+
+test("boat-vm.start creates the VM with the decided boat new call and records the run before any VM-side step", async t => {
+  const h = await harness(t);
+  writeFileSync(join(h.boatRoot, "next-id"), "bx_create1");
+  failBoat(h.boatRoot, [{ cmd: "ssh", status: 7, times: 100 }]);
+  const response = await h.command("boat-vm.start", { target: SOURCE });
+  assert.equal(response.ok, false);
+  const calls = boatCalls(h.boatRoot);
+  const created = calls.filter(call => call.args[0] === "new");
+  assert.equal(created.length, 1);
+  const name = created[0].args[created[0].args.indexOf("--name") + 1];
+  assert.match(name, /^t3-boat-vm-[0-9a-f]{12}$/);
+  assert.deepEqual(created[0].args, ["new", "--json", "--type", "small", "--ttl", "3600", "--no-snapshots", "--name", name, "--environment", "test-env"]);
+  assert.ok(calls.length > 1 && calls.every(call => call.noUpdate), JSON.stringify(calls));
+  assert.equal(calls[1].args[0], "ssh", "the first call after creation is the first VM-side step");
+  const runs = join(h.bridge, "data", "boat-vm", "runs");
+  const record = readJson(join(runs, "bx_create1.json"));
+  assert.equal(record.vm, "bx_create1");
+  assert.equal(record.name, name);
+  assert.equal(record.instance, "boat-bx_create1");
+  assert.equal(record.environment, "test-env");
+  assert.equal(record.model, "model-a");
+  assert.equal(record.driver, "fakedriver");
+  assert.match(record.created, /^\d{4}-\d\d-\d\dT/);
+  assert.equal(mode(join(runs, "bx_create1.json")), 0o600);
+  for (const dir of [join(h.bridge, "data", "boat-vm"), runs, join(runs, "bx_create1")]) assert.equal(mode(dir), 0o700, dir);
+});
+
+test("boat-vm.start finds a VM by its name when boat new prints no ID, and fails when Boat has none", async t => {
+  const h = await harness(t);
+  writeFileSync(join(h.boatRoot, "next-id"), "bx_byname");
+  writeFileSync(join(h.boatRoot, "new-noid"), "");
+  failBoat(h.boatRoot, [{ cmd: "ssh", status: 7, times: 100 }]);
+  await h.command("boat-vm.start", { target: SOURCE });
+  assert.ok(boatCalls(h.boatRoot).some(call => call.args[0] === "list" && call.args.includes("--json")));
+  assert.equal(readJson(join(h.bridge, "data", "boat-vm", "runs", "bx_byname.json")).vm, "bx_byname");
+
+  failBoat(h.boatRoot, [{ cmd: "new", status: 1 }]);
+  const response = await h.command("boat-vm.start", { target: SOURCE }, {}, { BOAT_VM_LOOKUP_WAIT_MS: "0" });
+  assert.equal(response.ok, false);
+  assert.match(response.error.message, /t3-boat-vm-[0-9a-f]{12}/);
+});
