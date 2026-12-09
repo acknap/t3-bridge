@@ -19,6 +19,27 @@ async function run(request) {
   return stopRun(request.input);
 }
 
+/** `boat-vm.mjs release-all` (started by the plugin.disabled hook): boat-vm.stop for every run not yet released. */
+async function releaseAll() {
+  const { allRuns, RELEASED } = await import("../lib/runs.mjs");
+  const line = message => process.stdout.write(new Date().toISOString() + " " + message + "\n");
+  const pending = allRuns().filter(record => !RELEASED.has(record.state));
+  line("release-all: " + (pending.length ? pending.map(record => record.vm).join(", ") : "no run to release"));
+  for (const { vm } of pending) {
+    try {
+      const result = await stopRun({ vm });
+      line(vm + " " + result.state + " (retirement " + result.retirement + ", deletion " + result.deletion + ")");
+    } catch (error) {
+      line(vm + " not released: " + error.message);
+    }
+  }
+}
+
+if (process.argv[2] === "release-all") {
+  await releaseAll();
+  process.exit(0);
+}
+
 const respond = response => process.stdout.write(JSON.stringify(response) + "\n", () => process.exit(0));
 try {
   respond({ ok: true, output: await run(JSON.parse(readFileSync(0, "utf8"))) });

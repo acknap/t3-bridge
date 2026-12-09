@@ -590,3 +590,53 @@ test("boat-vm.stop counts a VM Boat reports absent (404) as deleted, and boat-vm
     { vm: "bx_live", state: "active", providerInstanceId: "boat-bx_live", model: "model-a", created: readJson(runFile(h, "bx_live")).created, retirement: null, deletion: null },
   ]);
 });
+
+// Step 9: disable hook ---------------------------------------------------------------------------------------------
+
+/** Runs the bridge CLI with the harness's machine. */
+function bridgeCli(h, args) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [resolve("dist/cli.js"), ...args], { env: h.env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", data => { stdout += data; });
+    child.stderr.on("data", data => { stderr += data; });
+    child.on("error", reject);
+    child.on("close", code => resolvePromise({ code, stdout, stderr }));
+  });
+}
+
+test("disable boat-vm returns at once and a detached release then stops every run that is not released", async t => {
+  const h = await harness(t);
+  assert.equal((await bridgeCli(h, ["install"])).code, 0);
+  writeJson(join(h.bridge, "config.json"), { plugins: { "boat-vm": { environment: "test-env", t3Port: h.t3.port } } });
+  assert.equal((await bridgeCli(h, ["enable", "boat-vm"])).code, 0);
+  for (const vm of ["bx_dis1", "bx_dis2", "bx_dis3"]) {
+    writeFileSync(join(h.boatRoot, "next-id"), vm);
+    const started = await bridgeCli(h, ["call", "boat-vm.start", JSON.stringify({ target: SOURCE })]);
+    assert.equal(started.code, 0, started.stderr);
+    assert.equal(JSON.parse(started.stdout).vm, vm);
+  }
+  assert.equal(instances(h)["boat-bx_dis1"].config.binaryPath, join(h.bridge, "plugins", "boat-vm", "bin", "boat-provider.mjs"));
+  assert.equal((await bridgeCli(h, ["call", "boat-vm.stop", '{"vm":"bx_dis3"}'])).code, 0);
+  const deletesBefore = boatCalls(h.boatRoot).filter(call => call.args[0] === "delete").length;
+  const began = Date.now();
+  const disabled = await bridgeCli(h, ["disable", "boat-vm"]);
+  assert.equal(disabled.code, 0, disabled.stderr);
+  assert.ok(Date.now() - began < 10_000, "disable took " + (Date.now() - began) + " ms");
+  assert.equal(existsSync(join(h.bridge, "plugins", "boat-vm")), false);
+  const release = join(h.bridge, "data", "boat-vm", "release");
+  assert.ok(existsSync(join(release, "bin", "boat-vm.mjs")) && existsSync(join(release, "lib", "release.mjs")));
+  for (let i = 0; i < 300 && !["bx_dis1", "bx_dis2"].every(vm => readJson(runFile(h, vm)).state === "deleted"); i++) {
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 100));
+  }
+  for (const vm of ["bx_dis1", "bx_dis2"]) {
+    assert.equal(readJson(runFile(h, vm)).state, "deleted", vm);
+    assert.ok(existsSync(join(h.boatRoot, vm, "gone")), vm);
+    assert.equal(instances(h)["boat-" + vm].enabled, false, vm);
+  }
+  assert.equal(boatCalls(h.boatRoot).filter(call => call.args[0] === "delete").length, deletesBefore + 2, "the released run was not stopped again");
+  const log = readFileSync(join(h.bridge, "data", "boat-vm", "release.log"), "utf8");
+  assert.match(log, /bx_dis1.*deleted/);
+  assert.match(log, /bx_dis2.*deleted/);
+  assert.doesNotMatch(log, /bx_dis3/);
+});
