@@ -376,3 +376,128 @@ test("the wrapper refuses an unknown or ended run before anything reaches a VM",
   assert.match(ended.stderr, /has ended/);
   assert.equal(boatCalls(h.boatRoot).length, before);
 });
+
+// Step 7: relay ----------------------------------------------------------------------------------------------------
+
+/** A live provider process of run `vm` with T3 session `thread`: returns the opaque credential the VM received. */
+async function liveProvider(t, h, vm, thread) {
+  const token = h.t3.issue(thread);
+  const frame = { id: 1, method: "start", params: { mcp: { url: "http://127.0.0.1:" + h.t3.port + "/mcp", headers: { authorization: "Bearer " + token } } } };
+  const { child, done } = wrapper(h, vm, ["--serve"], { lines: [JSON.stringify(frame)], open: true });
+  t.after(() => { child.stdin.end(); return done; });
+  for (let i = 0; i < 100; i++) {
+    const line = cliLog(h, vm).find(entry => entry.line);
+    if (line) return { token, credential: JSON.parse(line.line).params.mcp.headers.authorization.slice(7), child, done };
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  }
+  throw new Error("the provider did not start");
+}
+
+/** POSTs `message` to the relay as the VM reaches it. */
+async function mcp(record, credential, message, headers = {}) {
+  const response = await fetch("http://127.0.0.1:" + record.remotePort + "/mcp", {
+    method: "POST", body: JSON.stringify(message),
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(credential ? { authorization: "Bearer " + credential } : {}), ...headers },
+  });
+  const text = await response.text();
+  return { status: response.status, headers: response.headers, body: text ? JSON.parse(text) : null };
+}
+
+test("the relay passes only the allowed MCP methods and tools to T3, with T3's token added here", async t => {
+  const h = await harness(t);
+  const record = await startRun(h, "bx_relay1");
+  const { token, credential } = await liveProvider(t, h, "bx_relay1", "thread-1");
+  const call = (name, args, id = 9) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+  const allowed = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } },
+    { jsonrpc: "2.0", id: 2, method: "ping" },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    call("send_to_user", { message: "hello" }, 3),
+    call("request_secret", { label: "Key", reason: "deploy", delivery: "secretRef", clientRequestId: "c0" }, 4),
+  ];
+  for (const message of allowed) {
+    const before = h.t3.received.length;
+    const answer = await mcp(record, credential, message);
+    assert.ok(answer.status < 300, message.method + " " + answer.status);
+    assert.equal(h.t3.received.length, before + 1, message.method + " reached T3");
+    assert.equal(h.t3.received.at(-1).bearer, token);
+    if (answer.headers.get("mcp-session-id")) assert.match(answer.headers.get("mcp-session-id"), /^t3s_/);
+    assert.equal(answer.headers.get("set-cookie"), null);
+  }
+  const listed = await mcp(record, credential, { jsonrpc: "2.0", id: 5, method: "tools/list" });
+  assert.deepEqual(listed.body.result.tools.map(tool => tool.name).sort(), ["request_secret", "send_to_user"]);
+
+  const refused = [
+    { jsonrpc: "2.0", id: 6, method: "resources/list" },
+    call("t3_thread_list", {}),
+    call("delegate_task", { task: "x" }),
+    call("send_to_user", { message: "hi", threadId: "other" }),
+    call("request_secret", { label: "Key", fields: [{ name: "a" }] }),
+    [{ jsonrpc: "2.0", id: 7, method: "ping" }, call("t3_thread_send", {})],
+  ];
+  const before = h.t3.received.length;
+  for (const message of refused) {
+    const answer = await mcp(record, credential, message);
+    assert.equal(answer.status, 200, JSON.stringify(message));
+    const replies = [answer.body].flat();
+    assert.ok(replies.every(reply => reply.error || reply.result?.isError), JSON.stringify(answer.body));
+  }
+  for (const [credentialUsed, headers] of [[null, {}], ["t3b_" + "x".repeat(43), {}], [token, {}], [credential, { authorization: "Bearer " + credential + ", Bearer x" }]]) {
+    assert.equal((await mcp(record, credentialUsed, { jsonrpc: "2.0", id: 8, method: "ping" }, headers)).status, 403);
+  }
+  const other = await fetch("http://127.0.0.1:" + record.remotePort + "/api/auth/websocket-ticket/rpc", { method: "POST", headers: { authorization: "Bearer " + credential } });
+  assert.equal(other.status, 404);
+  assert.equal(h.t3.received.length, before, "a refused request reached T3");
+});
+
+test("the relay delivers a request_secret file to the same path on the VM before it answers", async t => {
+  const h = await harness(t);
+  const record = await startRun(h, "bx_relay2");
+  const { credential } = await liveProvider(t, h, "bx_relay2", "thread-2");
+  const answer = await mcp(record, credential, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "request_secret", arguments: { label: "Key", delivery: "file", clientRequestId: "c1" } } });
+  const file = answer.body.result.structuredContent.file;
+  assert.equal(file.startsWith(join(h.t3home, "userdata", "secrets", "files") + "/"), true);
+  assert.equal(readFileSync(vmPath(h.boatRoot, "bx_relay2", file), "utf8"), "value-for-thread-2");
+  assert.equal(mode(vmPath(h.boatRoot, "bx_relay2", file)), 0o600);
+});
+
+test("the relay runs detached, survives the start command, and renews the VM only while a bound thread is running", async t => {
+  const h = await harness(t);
+  const record = await startRun(h, "bx_renew");
+  const relay = readJson(join(h.bridge, "data", "boat-vm", "runs", "bx_renew", "relay.pid"));
+  const stat = readFileSync("/proc/" + relay.pid + "/stat", "utf8");
+  const [, , , session] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  assert.equal(Number(session), relay.pid, "the relay leads its own session");
+  const renew = (now) => new Promise((resolvePromise, reject) => {
+    const script = "import { checkRenewal } from " + JSON.stringify(join(plugin, "lib", "renewal.mjs")) + ";\n" +
+      "console.log(JSON.stringify(await checkRenewal(" + JSON.stringify("bx_renew") + ", { now: " + now + " })));";
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: h.env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    child.stdout.on("data", data => { out += data; });
+    child.stderr.on("data", data => { err += data; });
+    child.on("close", code => code === 0 ? resolvePromise(JSON.parse(out)) : reject(new Error(err)));
+  });
+  const extends_ = () => existsSync(join(h.boatRoot, "extends")) ? readFileSync(join(h.boatRoot, "extends"), "utf8").trim().split("\n").length : 0;
+  const created = Date.parse(record.created) / 1000;
+  const soon = record.archiveAfter - 600; // 10 minutes left: due for renewal.
+  assert.equal((await renew(created + 60)).renewed, false, "not due: far from expiry");
+  assert.equal((await renew(soon)).renewed, false, "no thread bound");
+  h.t3.bind("boat-bx_renew", "session-1", ["thread-a", "thread-b"]);
+  writeJson(join(h.t3Root, "threads.json"), { "thread-a": "idle", "thread-b": "ready" });
+  assert.equal((await renew(soon)).renewed, false, "bound threads not running");
+  assert.equal(extends_(), 0);
+  writeJson(join(h.t3Root, "threads.json"), { "thread-a": "idle", "thread-b": "running" });
+  const renewed = await renew(soon);
+  assert.equal(renewed.renewed, true);
+  assert.deepEqual(JSON.parse(readFileSync(join(h.boatRoot, "extends"), "utf8").trim()), ["extend", "bx_renew", "--ttl", "3600", "--json"]);
+  assert.ok(readJson(runFile(h, "bx_renew")).archiveAfter > record.archiveAfter);
+  assert.equal((await renew(created + 13 * 3600)).renewed, false, "past the maximum lifetime");
+  assert.ok(sameIdentity(relay), "the relay still runs after the start command ended");
+});
+
+function sameIdentity(process_) {
+  try {
+    const stat = readFileSync("/proc/" + process_.pid + "/stat", "utf8");
+    return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) === process_.start;
+  } catch { return false; }
+}
