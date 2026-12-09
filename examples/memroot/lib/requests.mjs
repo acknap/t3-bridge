@@ -38,9 +38,9 @@ export const SAVE_FORM = '{"title": "<short title>", "lesson": "<the lesson in o
   '"kind": one of ' + MEMROOT_KINDS.map(kind => '"' + kind + '"').join(" | ") + ' (or "decision" for architecture_decision), ' +
   '"importance": <integer 1 to 4>, "confidence": <number 0.1 to 0.8>, ' +
   '"why": "<what the lesson rests on>" (optional), "paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional), ' +
-  '"user_asked": true (optional, only when the user explicitly asked to save this lesson; allows importance 5 and confidence up to 1.0)}';
+  '"supersedes": "<memory_id of the memory this one replaces>" (optional), "user_asked": true (optional, only when the user explicitly asked to save this lesson; allows importance 5 and confidence up to 1.0)}';
 
-const LIMITS = { changedPaths: 100, entities: 128, repositoryId: 256 };
+const LIMITS = { changedPaths: 100, entities: 128, repositoryId: 256, memoryId: 256 };
 
 class InputError extends Error {
   code = "invalid_input";
@@ -92,16 +92,20 @@ function scaleValue(fail, input, name, userAsked) {
   return value;
 }
 
-/** The validated short form of memroot.save: { title, lesson, kind (memroot's name), importance, confidence, why?, paths?, project?, user_asked }. */
+/** The validated short form of memroot.save: { title, lesson, kind (memroot's name), importance, confidence, why?, paths?, project?, supersedes?, userAsked }. */
 export function saveInput(input) {
   const { fail, text, paths } = checker("memroot.save", SAVE_FORM, input);
-  rejectUnknown(fail, input, ["title", "lesson", "kind", "importance", "confidence", "why", "paths", "project", "user_asked"], "memory_request");
+  rejectUnknown(fail, input, ["title", "lesson", "kind", "importance", "confidence", "why", "paths", "project", "supersedes", "user_asked"], "memory_request");
   const title = text("title", true);
   const lesson = text("lesson", true);
   if (!("kind" in input)) fail('"kind" is required', kindList());
   if (typeof input.kind !== "string" || !Object.hasOwn(KINDS, input.kind)) fail('"kind" must be one of memroot\'s kinds, not ' + JSON.stringify(input.kind), kindList());
   if ("user_asked" in input && typeof input.user_asked !== "boolean") fail('"user_asked" must be true or false, not ' + JSON.stringify(input.user_asked));
   const userAsked = input.user_asked === true;
+  const supersedes = input.supersedes;
+  if ("supersedes" in input && (typeof supersedes !== "string" || supersedes.length < 1 || supersedes.length > LIMITS.memoryId)) {
+    fail('"supersedes" must be the memory_id of the memory this one replaces: a string of 1 to ' + LIMITS.memoryId + " characters");
+  }
   return {
     title,
     lesson,
@@ -111,6 +115,7 @@ export function saveInput(input) {
     why: text("why", false),
     paths: paths(),
     project: text("project", false),
+    supersedes,
     userAsked,
   };
 }
@@ -167,7 +172,8 @@ export function memoryRequest(save, git, key) {
       git_applicability: { rule: "all_commits" },
       evidence_refs: ["e1"],
     }],
-    memory_relations: [],
+    // memory_create replaces the memory `supersedes` names with this one.
+    memory_relations: save.supersedes === undefined ? [] : [{ type: "supersedes", target_memory_id: save.supersedes, evidence_refs: ["e1"] }],
     evidence: [{ ref: "e1", kind: save.userAsked ? "user_attestation" : "agent_initiated", locator_version: 1, locator: {}, summary: evidence }],
   };
   if (git && key) {

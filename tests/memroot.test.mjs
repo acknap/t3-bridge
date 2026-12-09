@@ -979,3 +979,19 @@ test("memroot: values of the wrong type or out of range fail before any call", {
   }
   assert.equal(memoryCreates(ctx).length, 0);
 });
+
+test("memroot: supersedes sends a supersedes relation to that memory, and without it memory_relations stays empty", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const target = "mem-older-" + "x".repeat(10);
+  const replaced = await ctx.call("memroot.save", { ...VALID_SAVE, supersedes: target });
+  assert.equal(replaced.ok, true, replaced.message);
+  assert.deepEqual(memoryCreates(ctx).at(-1).arguments.memory_request.memory_relations, [{ type: "supersedes", target_memory_id: target, evidence_refs: ["e1"] }]);
+  const longest = await ctx.call("memroot.save", { ...VALID_SAVE, supersedes: "m".repeat(256) });
+  assert.equal(longest.ok, true, longest.message);
+  const plain = await ctx.call("memroot.save", VALID_SAVE);
+  assert.equal(plain.ok, true, plain.message);
+  assert.deepEqual(memoryCreates(ctx).at(-1).arguments.memory_request.memory_relations, []);
+  for (const supersedes of ["", "m".repeat(257), 42, null]) {
+    assert.match(await refusedSave(ctx, { ...VALID_SAVE, supersedes }), /"supersedes"/, JSON.stringify(supersedes));
+  }
+});
