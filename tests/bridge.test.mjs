@@ -468,15 +468,16 @@ test("boat-vm passes plugin check, and enable boat-vm by name installs its skill
   const boatVm = resolve("examples/boat-vm");
   const elsewhere = join(root, "elsewhere");
   mkdirSync(elsewhere);
-  const instructions = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md")];
+  const instructions = [join(home, ".agentrc", "INSTRUCTIONS.md"), join(home, ".other", "RULES.md")];
   call(["plugin", "check", boatVm]);
   call(["install"]);
+  writeJson(join(state, "targets.json"), { skillFolders: ["~/.agentrc/skills", "~/.other/skills"], instructionFiles: ["~/.agentrc/INSTRUCTIONS.md", "~/.other/RULES.md"] });
   const before = snapshot(home).filter(([file]) => !file.startsWith("/bridge"));
   assert.equal(call(["enable", "boat-vm"], { cwd: elsewhere }).stdout, "Enabled boat-vm\n");
   const copy = join(state, "plugins", "boat-vm");
   assert.deepEqual(snapshot(copy), snapshot(boatVm));
   assert.equal(call(["list"]).stdout, "boat-vm\talways\tenabled\t" + copy + "\n");
-  for (const folder of [join(home, ".agents", "skills"), join(home, ".claude", "skills")]) {
+  for (const folder of [join(home, ".agentrc", "skills"), join(home, ".other", "skills")]) {
     assert.ok(existsSync(join(folder, "boat-vm", "SKILL.md")), folder);
   }
   for (const file of instructions) {
