@@ -4,6 +4,10 @@
 // The bridge starts commands detached from the terminal, with stdin carrying the request and stdout
 // captured for the response. stderr reaches the terminal as it is written, so the address and the
 // prompts go there; the pasted address is read from the terminal of the `t3-bridge call` process.
+//
+// After the sign-in it lists the account's projects in the same terminal and asks for the project
+// every repository uses: a number selects a listed project, a name selects or creates that project,
+// and empty input keeps the current global default when there is one.
 import { execFileSync } from "node:child_process";
 import { constants, openSync, readlinkSync } from "node:fs";
 import { createServer } from "node:http";
@@ -11,7 +15,9 @@ import { createInterface } from "node:readline";
 import { randomBytes } from "node:crypto";
 import { isatty, ReadStream } from "node:tty";
 import { bridgeTimeoutMs, LOGIN_COMMAND } from "./http.mjs";
-import { authorizationUrl, client, exchangeCode, pkce } from "./oauth.mjs";
+import { withConnection } from "./mcp.mjs";
+import { authorizationUrl, client, exchangeCode, pkce, Session } from "./oauth.mjs";
+import { checkName, listProjects, nameOf, projectByName, setGlobalProject } from "./project.mjs";
 
 const say = text => process.stderr.write(text + "\n");
 
@@ -60,6 +66,59 @@ function listen(port) {
   });
 }
 
+const USE_LATER = "t3-bridge call memroot.project-use '{\"name\": \"<project name>\"}'";
+
+/**
+ * Asks in the terminal for the project of every repository and makes it the global default:
+ * { id, name, created }. `ask()` resolves with the next line typed.
+ */
+async function chooseProject(ep, store, until, ask) {
+  // Separate connections for listing and creating: the user may take a while to answer.
+  const connect = work => withConnection(ep, new Session(ep, store, until), work);
+  const listed = await connect(listProjects);
+  const current = store.read("settings")?.defaultProject;
+  const currentName = typeof current === "string" ? nameOf(listed, current) ?? current : undefined;
+  say("");
+  if (listed.projects.length) {
+    say("Your memroot projects:");
+    listed.projects.forEach((project, index) => {
+      const label = typeof project.name === "string" && project.name ? project.name : "(no name) " + project.project_id;
+      say("  " + (index + 1) + ". " + label + (project.project_id === current ? " (current)" : ""));
+    });
+  } else {
+    say("Your memroot account has no projects yet.");
+  }
+  say("Every repository on this machine will use the project you choose here.");
+  for (;;) {
+    say("Enter the number of a project, or the name of a new project to create" + (currentName ? ", or press Enter to keep " + currentName : "") + ":");
+    const line = (await ask()).trim();
+    let chosen;
+    if (!line) {
+      if (currentName === undefined) {
+        say("No project is selected yet; enter a number or a name.");
+        continue;
+      }
+      chosen = { id: current, name: currentName, created: false };
+    } else if (/^\d+$/.test(line)) {
+      const project = listed.projects[Number(line) - 1];
+      if (!project) {
+        say("There is no project number " + line + ".");
+        continue;
+      }
+      chosen = { id: project.project_id, name: nameOf(listed, project.project_id), created: false };
+    } else {
+      const problem = checkName(line);
+      if (problem) {
+        say(problem + ".");
+        continue;
+      }
+      chosen = await connect(connection => projectByName(connection, line, listed));
+    }
+    setGlobalProject(store, chosen.id);
+    return chosen;
+  }
+}
+
 export async function login(ep, store, settings) {
   const terminal = openTerminal();
   if (!terminal) {
@@ -84,6 +143,10 @@ export async function login(ep, store, settings) {
     const state = randomBytes(16).toString("base64url");
     const url = authorizationUrl(ep, registered, challenge, state);
 
+    // Terminal lines go to the redirect handler until the sign-in is done, then to the project prompt.
+    let onLine;
+    lines = createInterface({ input: terminal });
+    lines.on("line", line => onLine?.(line));
     const answer = new Promise((resolve, reject) => {
       const settle = (params, origin) => {
         if (params.state !== state) return reject(new Error("The " + origin + " does not match this login (state differs); run memroot.login again"));
@@ -105,8 +168,7 @@ export async function login(ep, store, settings) {
           : "<p>memroot login failed. Return to the terminal for details.</p>");
         settle(params, "browser redirect");
       });
-      lines = createInterface({ input: terminal });
-      lines.on("line", line => {
+      onLine = line => {
         if (!line.trim()) return;
         const params = parseRedirect(line);
         if (!params) {
@@ -114,7 +176,7 @@ export async function login(ep, store, settings) {
           return;
         }
         settle(params, "pasted address");
-      });
+      };
       const left = until - Date.now();
       setTimeout(() => reject(new Error("No approval arrived within " + Math.round(left / 1000) + " s. Run it again with more time: " + LOGIN_COMMAND)), left).unref();
     });
@@ -135,7 +197,27 @@ export async function login(ep, store, settings) {
     const code = await answer;
     const tokens = await exchangeCode(ep, store, registered, code, verifier, until);
     say("memroot is connected.");
-    return { loggedIn: true, scope: tokens.scope, expiresAt: tokens.expires_at ? new Date(tokens.expires_at).toISOString() : null };
+    onLine = undefined;
+    const ask = () => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        onLine = undefined;
+        reject(new Error("memroot is connected, but no project was chosen in time. Choose it with " + USE_LATER + ", or run again with more time: " + LOGIN_COMMAND));
+      }, Math.max(until - Date.now(), 0));
+      timer.unref();
+      onLine = line => {
+        onLine = undefined;
+        clearTimeout(timer);
+        resolve(line);
+      };
+    });
+    const project = await chooseProject(ep, store, until, ask);
+    say("memroot uses the project " + (project.name ?? project.id) + " for every repository on this machine.");
+    return {
+      loggedIn: true,
+      scope: tokens.scope,
+      expiresAt: tokens.expires_at ? new Date(tokens.expires_at).toISOString() : null,
+      project,
+    };
   } finally {
     clearInterval(watcher);
     lines?.close();

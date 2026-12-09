@@ -6,9 +6,15 @@
 // github.com/acknap/t3-bridge, or without origin the absolute path of the main worktree's root, so
 // that every worktree and chat of a repository shares one binding. Bindings are stored in
 // bindings.json and the global default in settings.json.
+//
+// Normally one project is shared by every repository: memroot.login and memroot.project-use set
+// the global default, and a repository binding is made only on request ("repository": true).
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LOGIN_COMMAND } from "./http.mjs";
+import { toolOutput } from "./mcp.mjs";
 
 const isObject = value => typeof value === "object" && value !== null && !Array.isArray(value);
 const trimPath = path => path.replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "");
@@ -70,27 +76,102 @@ export function resolveProject(store, input, key = repositoryKey()) {
   return { id: null, source: "none" };
 }
 
-/** The error of a memory command when no project resolves. */
+/** The error of a memory command when no project resolves; usage.mjs logs it as no_project. */
 export function noProjectError(key) {
-  const where = key ? "this repository (" + key + ")" : "this folder, which is in no git repository,";
-  const name = key ? basename(key) : "<name>";
-  return new Error(
-    "No memroot project is selected for " + where + " and no global default is set. " +
-    "Ask the user which memroot project to use; do not choose or create one yourself. " +
-    "`t3-bridge call memroot.projects` lists the projects; or, if the user wants a new one, create it named after the repository with " +
-    "`t3-bridge call memroot.project-create '{\"name\": \"" + name + "\", \"idempotency_key\": \"<new key of 16+ characters>\"}'`. " +
-    "Then run `t3-bridge call memroot.project-use '{\"project\": \"<project id>\"}'` inside the repository to bind it.",
-  );
+  const where = key ? "this repository (" + key + ")" : "this folder";
+  return Object.assign(new Error(
+    "No memroot project is selected for " + where + ". " +
+    "Tell the user once that memory is off until they choose a memroot project, either by running `" + LOGIN_COMMAND + "` in a terminal on this machine, " +
+    "or with `t3-bridge call memroot.project-use '{\"name\": \"<project name>\"}'`. " +
+    "Do not choose or create a project yourself; continue the task without memory.",
+  ), { code: "no_project" });
+}
+
+const MAX_NAME = 64;
+const USE_FORMS = '{"name": "<project name>"} or {"project": "<project id>"} selects the project for every repository; ' +
+  'add "repository": true to bind only the current repository; {"project": null} removes the selection; {} shows it';
+
+/** The idempotency key of the projects_create call for `name`: the same name always sends the same key. */
+export function projectKey(name) {
+  return "memroot-project-name-" + createHash("sha256").update(name).digest("hex").slice(0, 40);
+}
+
+/** The account's projects from projects_list: { projects: [{ project_id, name }], truncated }. */
+export async function listProjects(connection) {
+  const listed = toolOutput(await connection.request("tools/call", { name: "projects_list", arguments: {} }));
+  const projects = (Array.isArray(listed?.projects) ? listed.projects : []).filter(project => isObject(project) && typeof project.project_id === "string");
+  return { projects, truncated: listed?.truncated === true };
+}
+
+/** A project name as memroot accepts it, or an error message. */
+export function checkName(name) {
+  if (typeof name !== "string" || !name.trim()) return "Expected the project name as a non-empty string";
+  if (name.trim().length > MAX_NAME) return "A memroot project name has at most " + MAX_NAME + " characters";
+  return undefined;
 }
 
 /**
- * memroot.project-use. {"project": id} binds the caller's repository, or sets the global default
- * with "global": true or outside any repository; {"project": null} removes that binding or default;
- * without "project" it shows the resolution.
+ * The project named exactly `name` (after trimming), created with projects_create when the account
+ * has none: { id, name, created }. `listed` is a listProjects result, or undefined to list now.
  */
-export function useProject(store, input, key = repositoryKey()) {
-  if (Object.hasOwn(input, "global") && typeof input.global !== "boolean") throw new Error('Expected "global" to be true or false');
-  if (!Object.hasOwn(input, "project")) {
+export async function projectByName(connection, name, listed) {
+  const wanted = name.trim();
+  const { projects, truncated } = listed ?? await listProjects(connection);
+  const matches = projects.filter(project => project.name === wanted);
+  if (matches.length === 1) return { id: matches[0].project_id, name: wanted, created: false };
+  if (matches.length > 1) {
+    throw new Error("Several memroot projects are named " + JSON.stringify(wanted) + " (" + matches.map(project => project.project_id).join(", ") + "); select one with {\"project\": \"<project id>\"}");
+  }
+  if (truncated) {
+    throw new Error("memroot listed only part of the projects and none is named " + JSON.stringify(wanted) + "; select the project with {\"project\": \"<project id>\"}");
+  }
+  const created = toolOutput(await connection.request("tools/call", { name: "projects_create", arguments: { name: wanted, idempotency_key: projectKey(wanted) } }));
+  if (typeof created?.project_id !== "string") throw new Error("memroot created the project but returned no project_id");
+  return { id: created.project_id, name: typeof created.name === "string" ? created.name : wanted, created: true };
+}
+
+/** The name of project `id` in a listProjects result, or null. */
+export function nameOf(listed, id) {
+  const name = listed.projects.find(project => project.project_id === id)?.name;
+  return typeof name === "string" ? name : null;
+}
+
+/** Sets the global default project, or removes it with null. */
+export function setGlobalProject(store, id) {
+  const settings = store.read("settings") ?? {};
+  if (!isObject(settings)) throw new Error("settings.json must hold a JSON object");
+  if (id === null) delete settings.defaultProject;
+  else settings.defaultProject = id;
+  store.write("settings", settings);
+}
+
+function bindRepository(store, key, id) {
+  const bindings = store.read("bindings") ?? {};
+  if (!isObject(bindings)) throw new Error("bindings.json must hold a JSON object");
+  if (id === null) delete bindings[key];
+  else bindings[key] = id;
+  store.write("bindings", bindings);
+}
+
+/**
+ * memroot.project-use. {"name": name} selects the project with that name, creating it when the
+ * account has none; {"project": id} selects a project by id and {"project": null} removes the
+ * selection. The selection is the global default, or with "repository": true the binding of the
+ * caller's repository. {} shows the resolution. `connect(work)` runs work(connection) on memroot;
+ * only a selection by name calls memroot.
+ */
+export async function useProject(store, input, key, connect) {
+  const unknown = Object.keys(input).filter(name => !["name", "project", "repository", "global"].includes(name));
+  if (unknown.length) throw new Error("memroot.project-use does not take " + unknown.map(name => JSON.stringify(name)).join(", ") + ". " + USE_FORMS);
+  for (const flag of ["repository", "global"]) {
+    if (Object.hasOwn(input, flag) && typeof input[flag] !== "boolean") throw new Error("Expected \"" + flag + "\" to be true or false. " + USE_FORMS);
+  }
+  // "global" was the way to set the default before the default became the global project; it is still accepted.
+  if (input.repository === true && input.global === true) throw new Error("Give either \"repository\": true or \"global\": true, not both. " + USE_FORMS);
+  const byName = Object.hasOwn(input, "name");
+  const byId = Object.hasOwn(input, "project");
+  if (byName && byId) throw new Error("Give either \"name\" or \"project\", not both. " + USE_FORMS);
+  if (!byName && !byId) {
     const bindings = store.read("bindings") ?? {};
     return {
       resolved_project: resolveProject(store, {}, key),
@@ -98,22 +179,23 @@ export function useProject(store, input, key = repositoryKey()) {
       global: store.read("settings")?.defaultProject ?? null,
     };
   }
-  const project = input.project;
-  if (project !== null && (typeof project !== "string" || !project.trim())) {
-    throw new Error('Expected {"project": "<project id>"} to bind the project, or {"project": null} to remove the binding; add "global": true for the global default');
+  const repository = input.repository === true;
+  if (repository && !key) throw new Error("\"repository\": true binds the current git repository, but this folder is in no git repository. " + USE_FORMS);
+  let selected;
+  if (byName) {
+    const problem = checkName(input.name);
+    if (problem) throw new Error(problem + ". " + USE_FORMS);
+    selected = await connect(connection => projectByName(connection, input.name));
+  } else {
+    const project = input.project;
+    if (project !== null && (typeof project !== "string" || !project.trim())) throw new Error("Expected \"project\" to be a project id or null. " + USE_FORMS);
+    selected = { id: project === null ? null : project.trim() };
   }
-  const value = project === null ? null : project.trim();
-  if (key && input.global !== true) {
-    const bindings = store.read("bindings") ?? {};
-    if (!isObject(bindings)) throw new Error("bindings.json must hold a JSON object");
-    if (value === null) delete bindings[key];
-    else bindings[key] = value;
-    store.write("bindings", bindings);
-    return { scope: "repository", key, project: value };
+  const named = byName ? { name: selected.name, created: selected.created } : {};
+  if (repository) {
+    bindRepository(store, key, selected.id);
+    return { scope: "repository", key, project: selected.id, ...named };
   }
-  const settings = store.read("settings") ?? {};
-  if (value === null) delete settings.defaultProject;
-  else settings.defaultProject = value;
-  store.write("settings", settings);
-  return { scope: "global", project: value };
+  setGlobalProject(store, selected.id);
+  return { scope: "global", project: selected.id, ...named };
 }

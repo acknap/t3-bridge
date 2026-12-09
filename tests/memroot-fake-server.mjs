@@ -14,7 +14,7 @@ const text = value => JSON.stringify(value);
 const tools = [
   { name: "connection_status", inputSchema: { type: "object", properties: {} } },
   { name: "projects_list", inputSchema: { type: "object", properties: {} } },
-  { name: "projects_create", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
+  { name: "projects_create", inputSchema: { type: "object", properties: { name: { type: "string" }, idempotency_key: { type: "string" } }, required: ["name"] } },
   // Different project property names on purpose: the plugin must find them from the schema.
   { name: "memory_retrieve", inputSchema: schemas.memory_retrieve },
   { name: "memory_create", inputSchema: schemas.memory_create },
@@ -114,6 +114,19 @@ export async function startFakeMemroot(options = {}) {
     registrations: 0,
     // What memory_retrieve returns in its pack; tests set it to control the number of hits.
     pack: [],
+    // The account's projects, as projects_list returns them; projects_create adds to them and,
+    // like memroot, answers a repeated idempotency_key with the project it created for it.
+    projects: [],
+    truncated: false,
+    created: new Map(),
+  };
+  const createProject = args => {
+    const known = args.idempotency_key && state.created.get(args.idempotency_key);
+    if (known) return known;
+    const project = { project_id: "project-" + (state.projects.length + 1) + "-" + randomBytes(3).toString("hex"), name: args.name };
+    state.projects.push(project);
+    if (args.idempotency_key) state.created.set(args.idempotency_key, project);
+    return project;
   };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, base);
@@ -203,6 +216,10 @@ export async function startFakeMemroot(options = {}) {
           ? refusal(issues.map(rule => ({ rule })))
           : name === "memory_retrieve"
           ? { content: [{ type: "text", text: text({ status: state.pack.length ? "ok" : "no_relevant_memories", pack: state.pack, arguments: args }) }] }
+          : name === "projects_list"
+          ? { content: [{ type: "text", text: text({ schema_version: 2, projects: state.projects, truncated: state.truncated }) }] }
+          : name === "projects_create"
+          ? { content: [{ type: "text", text: text(createProject(args)) }] }
           : name === "connection_status"
           ? { content: [{ type: "text", text: text({ connected: true, account: "test@example.com" }) }] }
           : name === "memory_archive" && args.memory_id === "missing"
