@@ -18,6 +18,8 @@ For each delegation the lead:
 
 How the VM reaches T3. T3 hands each provider process its MCP endpoint and a bearer token. That token never leaves this machine: the VM gets an opaque credential of its own process, and a relay process per run forwards the VM's MCP requests through `boat forward --reverse` to a loopback proxy here. The proxy passes only `initialize`, `ping`, `tools/list`, and `tools/call` for `request_secret` and `send_to_user`; it adds T3's token on this side. A secret that `request_secret` delivers as a file is copied to the same path on the VM before the worker gets its answer.
 
+A worker on the VM can also run `t3-bridge call <command> [json]` for the commands of the plugins enabled on this machine: the command runs here, and only its answer goes back to the VM (see [Calling plugin commands from the VM](#calling-plugin-commands-from-the-vm)).
+
 While a T3 thread bound to the run is running, the relay renews the VM with `boat extend`: once at most 15 minutes are left, it extends it to one hour, for at most 12 hours after creation. A VM whose thread is idle ends with its one-hour lifetime if no one stops it.
 
 ## Before the first chat
@@ -71,6 +73,7 @@ Each `start` then changes, outside the plugin:
 
 - T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: it adds the provider instance `boat-<vm>`, whose binary is the plugin's `bin/boat-provider.mjs`. T3 applies the change live, without a restart. Every write replaces the file atomically and keeps all its other keys. `stop` sets the instance to `enabled: false`; it stays in the file so the child thread keeps its provider's name;
 - `~/.t3-bridge/data/boat-vm/runs/`: one record per run (`<vm>.json`) and a folder with its relay's log, files 0600 in folders 0700;
+- the VM: `~/.local/bin/t3-bridge`, the script that forwards `t3-bridge call` to this machine, written by every `start` with mode 0755, replacing a file that is there;
 - your Boat account: one VM per delegation, of type `small`, named `t3-boat-vm-<random>`, without snapshots.
 
 A `start` that fails at any step deletes its VM and removes its instance before it reports the error.
@@ -84,6 +87,31 @@ The plugin chooses no model. The worker on the VM uses the provider instance's d
 - Every delegation runs on a VM. The lead starts the VM, delegates to the returned target with isolation `shared`, and stops the VM after copying the result. A `start` takes about 30 seconds: 25 to 29 seconds were observed in live and manual runs.
 - If `start` fails, the lead tells you its message and does not fall back to a worker on this machine.
 - The worker starts in an empty folder on the VM and clones the repository the brief names.
+
+### Calling plugin commands from the VM
+
+On the VM, `t3-bridge` is a small script that supports only `t3-bridge call <command> [json]`, with the same interface as here: the command's output on stdout, its stderr and `t3-bridge: <message>` errors on stderr, and the same exit code. Any other subcommand fails with `t3-bridge: only "call" works on a worker VM`. It needs only `sh`, `curl` and the core utilities on the VM.
+
+The call runs on this machine, with this machine's logins and plugin data; nothing of them is copied to the VM. It goes through the run's relay, next to the MCP traffic: each provider process gets its own call credential, and the wrapper hands the CLI on the VM the relay's endpoint and that credential in `T3_BRIDGE_CALL_URL` and `T3_BRIDGE_CALL_TOKEN`. The relay accepts a call only with the credential of a provider process that still runs. A call credential is not accepted for MCP requests, and an MCP credential is not accepted for calls.
+
+Here the relay runs `t3-bridge call <command> <json>`:
+
+- every command of every plugin enabled on this machine can be called, except boat-vm's own commands;
+- the input must be JSON, at most 128 KiB; nothing else of the request is used, and no environment variable of the VM is passed on;
+- the command runs without a terminal, with the time limit `t3-bridge call` applies here: the command's `timeoutMs`, else the bridge's default;
+- its folder and `PWD` are the folder T3 gave the worker's provider process here (for a delegation with isolation `shared`, the parent thread's project folder), and `T3CODE_THREAD_ID` is the worker's thread;
+- the folder the call was made from on the VM and the VM's ID reach the command as information, in `BOAT_VM_CALLER_DIR` and `BOAT_VM_CALLER_VM`.
+
+The relay log, `~/.t3-bridge/data/boat-vm/runs/<vm>/relay.log`, gets one line per call: the command name, the thread, the exit code and the duration, never the input or the output. After `stop`, calls are refused; a call in flight at `stop` ends here by its own time limit, and its answer is dropped.
+
+Limitations of calls from the VM:
+
+- a command sees this machine's folder, not the worker's clone on the VM: it gets neither the clone's files nor its git state;
+- a command that needs a terminal or a browser fails;
+- boat-vm's own commands are refused: `boat-vm.start`, `boat-vm.stop` and `boat-vm.list` cannot be called from a worker VM;
+- the VM needs `curl`; without it, `t3-bridge call` fails with `t3-bridge: curl is needed on the VM to forward calls`.
+
+Hooks do not run on the VM. T3's events for a worker's thread happen in this machine's T3, where `t3-bridge serve` handles them as for any thread.
 
 ### Working with mini-coding-team
 
@@ -109,3 +137,4 @@ This removes the skill and the instruction block. Its `plugin.disabled` hook ret
 - A driver that T3 does not run through its `binaryPath` setting cannot run on a VM: T3 would not start the plugin's wrapper for it.
 - A driver whose logged-out state T3 reports as authenticated passes `start`: the missing login shows only at the worker's first turn, which then fails.
 - A worker on a VM reaches only the T3 tools `request_secret` and `send_to_user`. Other T3 tools are unavailable there, for example `t3_background_wait` and the thread tools. So workers must run their commands in the foreground and must not wait on background tasks through T3 tools. The `boat-vm` skill tells the lead to say this in every worker's brief.
+- `t3-bridge call` on the VM runs the command on this machine: the command sees this machine's folder, not the worker's clone; a command that needs a terminal or a browser fails; boat-vm's own commands are refused; the VM needs `curl`. No other `t3-bridge` subcommand works on the VM.

@@ -25,7 +25,7 @@ Call `delegate_task` with:
 - isolation `shared`, not `worktree`: the worker's files are on the VM, not in a worktree here;
 - a brief that tells the worker it runs on a fresh VM that has no checkout: it clones the repository on the VM (give the repository URL and the branch or commit) and does all its work there.
 
-Add this line to every brief of a worker on a VM: "On this VM you can use only the T3 tools `request_secret` and `send_to_user`. Run every command in the foreground, and do not wait on background tasks through T3 tools." Other T3 tools, such as `t3_background_wait`, do not reach the VM, so a worker that waits through them hangs.
+Add this line to every brief of a worker on a VM: "On this VM you can use only the T3 tools `request_secret` and `send_to_user`. Run every command in the foreground, and do not wait on background tasks through T3 tools. `t3-bridge call` works on this VM for the other plugins' commands: they run on the host, in the host's folder, not in your clone." Other T3 tools, such as `t3_background_wait`, do not reach the VM, so a worker that waits through them hangs.
 
 ## 3. Copy the result, then stop the VM
 
