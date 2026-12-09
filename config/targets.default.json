@@ -1,6 +1,17 @@
 {
-  "skillFolders": ["~/.agents/skills", "~/.claude/skills"],
-  "instructionFiles": ["~/.claude/CLAUDE.md", "${CODEX_HOME:-~/.codex}/AGENTS.md"],
+  "skillFolders": [
+    "~/.agents/skills", "~/.claude/skills",
+    { "path": "~/.gemini/config/skills", "ifExists": "~/.gemini" }
+  ],
+  "instructionFiles": [
+    "~/.claude/CLAUDE.md", "${CODEX_HOME:-~/.codex}/AGENTS.md",
+    { "path": "~/.gemini/AGENTS.md", "ifExists": "~/.gemini" },
+    { "path": "${FX_HOME:-~/.fx}/AGENTS.md", "ifExists": "${FX_HOME:-~/.fx}" },
+    { "path": "${KIRO_HOME:-~/.kiro}/steering/AGENTS.md", "ifExists": "${KIRO_HOME:-~/.kiro}" },
+    { "path": "${PI_CODING_AGENT_DIR:-~/.pi/agent}/AGENTS.md", "ifExists": "${PI_CODING_AGENT_DIR:-~/.pi/agent}" },
+    { "path": "${XDG_CONFIG_HOME:-~/.config}/opencode/AGENTS.md", "ifExists": "${XDG_CONFIG_HOME:-~/.config}/opencode/AGENTS.md" },
+    { "path": "${XDG_CONFIG_HOME:-~/.config}/muse/AGENTS.md", "ifExists": "${XDG_CONFIG_HOME:-~/.config}/muse/AGENTS.md" }
+  ],
   "providerCommands": {
     "claudeAgent": "claude",
     "codex": "codex",

@@ -35,7 +35,7 @@ The first command checks the requirements above and names what to install if one
 
 An agent in a T3 chat can run both commands for you. `setup` then sees that it runs inside T3 and does not restart the service, because the restart would stop that chat too: it prints the restart command, and you run it in a terminal outside T3 when no chat is working (`systemctl --user restart t3code.service` on Linux).
 
-The second command enables the [mini-coding-team](examples/mini-coding-team) plugin, which ships with t3-bridge. `enable` copies the plugin into `~/.t3-bridge/plugins`, copies its skills into the agents' skill folders and adds a short block to the agents' instruction files, `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`; it creates those files if they do not exist. The plugin's [README](examples/mini-coding-team/README.md#before-the-first-chat) lists what the machine and each project need before the first chat.
+The second command enables the [mini-coding-team](examples/mini-coding-team) plugin, which ships with t3-bridge. `enable` copies the plugin into `~/.t3-bridge/plugins`, copies its skills into the agents' skill folders and adds a short block to the agents' instruction files, the folders and files that [config/targets.default.json](config/targets.default.json) lists; it creates a listed file if it does not exist, and writes a conditional entry only when its agent's folder or file is there. The plugin's [README](examples/mini-coding-team/README.md#before-the-first-chat) lists what the machine and each project need before the first chat.
 
 Then start a new chat and ask it to run `t3-bridge list`: it prints the enabled plugins.
 

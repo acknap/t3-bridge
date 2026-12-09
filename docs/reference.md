@@ -53,6 +53,10 @@ Choose a provider instance ID and model slug available on your T3 server, then s
 
 Both target arrays come from [targets.default.json](../config/targets.default.json). Override either array in `$T3_BRIDGE_HOME/targets.json`. Paths are absolute, with support for `~` and environment variable expansion. Empty arrays disable writes to that kind of target.
 
+An entry of either array is a path string, written always, or a conditional entry `{"path": "<path>", "ifExists": "<path>"}`, written only when the `ifExists` path exists at the time a plugin is enabled. `ifExists` is expanded like `path`, and it may name the agent's folder or the file itself. Nothing is created for a conditional entry whose `ifExists` path is missing. Any other entry makes `enable`, commands and hooks fail with `Invalid target configuration: <array> entry <index> must be a path or an object {"path", "ifExists"}`. `disable` removes what `enable` wrote, whatever the condition says by then.
+
+The defaults cover the agents T3 0.1.14 drives: the skill folders and instruction files of the agents most installations have are written always, and those of the other agents only when that agent's folder or file exists. One T3 driver has no user-level instruction file, so its agent gets the skills only. An agent installed after a plugin was enabled gets the skills and the block when the plugin is enabled again: disable it, then enable it. The default paths come from each agent's documentation or source; not all of them were run live.
+
 The same file holds `providerCommands`, an object that maps a T3 driver to the command T3 runs for it by default, for example `{"<driver>": "<command>"}`. The defaults cover the drivers that T3 0.1.14 runs through their `binaryPath` setting. Each value is a non-empty string; any other `providerCommands` makes every command and hook fail with `Invalid target configuration: providerCommands`. A key you set in `$T3_BRIDGE_HOME/targets.json` replaces the whole default key, so to add one driver to `providerCommands`, copy the default entries you still need into your file. A collision with an existing skill directory fails activation. The bridge removes its own copied files and instruction blocks and preserves edits it finds in them. If removal fails because of filesystem permissions, fix the permissions and retry `disable` or `uninstall`.
 
 ## Commands and hook protocol
@@ -77,7 +81,7 @@ Every executable receives one JSON request on stdin.
 }
 ~~~
 
-`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, and `providerCommands` (an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
+`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, each as a string, conditional or not, and `providerCommands` (an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
 
 `plugin.dir` is the directory the plugin runs from, which is also the executable's working directory: its copy in `$T3_BRIDGE_HOME/plugins/<id>`, or, for a plugin enabled by path before t3-bridge copied plugins, the directory it was enabled from. Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
 

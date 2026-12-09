@@ -1,4 +1,4 @@
-import { accessSync, constants, cpSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
+import { accessSync, constants, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -117,29 +117,55 @@ function targetPath(value: string) {
   return target;
 }
 
+/**
+ * One target path with the `ifExists` paths of its entries: an empty list writes it always; otherwise it is written when
+ * one of those paths exists at the time of `enable`.
+ */
+type Target = { path: string; ifExists: string[] };
+
 function targets() {
   const defaults = json(fileURLToPath(new URL("../config/targets.default.json", import.meta.url)));
   const override = inspect(join(home, "targets.json")) ? json(join(home, "targets.json")) : {};
   if (!record(defaults) || !record(override)) throw new Error("Invalid target configuration");
   const merged = { ...defaults, ...override };
-  const paths = (key: string) => {
+  const text = (value: unknown): value is string => typeof value === "string" && value !== "";
+  const entries = (key: string): Target[] => {
     const value = merged[key];
-    if (!Array.isArray(value) || value.some(entry => typeof entry !== "string")) {
-      throw new Error("Invalid target configuration: " + key);
+    if (!Array.isArray(value)) throw new Error("Invalid target configuration: " + key);
+    const found = new Map<string, Target>();
+    for (const [index, entry] of value.entries()) {
+      let path: string, condition: string | undefined;
+      if (text(entry)) path = targetPath(entry);
+      else if (record(entry) && Object.keys(entry).sort().join() === "ifExists,path" && text(entry.path) && text(entry.ifExists)) {
+        path = targetPath(entry.path);
+        condition = targetPath(entry.ifExists);
+      } else {
+        throw new Error("Invalid target configuration: " + key + " entry " + index + ' must be a path or an object {"path", "ifExists"}');
+      }
+      // A path listed more than once is written when any of its entries applies.
+      const previous = found.get(path);
+      if (!previous) found.set(path, { path, ifExists: condition === undefined ? [] : [condition] });
+      else if (condition === undefined) previous.ifExists = [];
+      else if (previous.ifExists.length) previous.ifExists.push(condition);
     }
-    return [...new Set(value.map(targetPath))];
+    return [...found.values()];
   };
   const commands = merged.providerCommands === undefined ? {} : merged.providerCommands;
   if (!record(commands) || Object.values(commands).some(command => typeof command !== "string" || command === "")) {
     throw new Error("Invalid target configuration: providerCommands");
   }
-  return { skills: paths("skillFolders"), instructions: paths("instructionFiles"), commands: { ...commands } as Record<string, string> };
+  return { skills: entries("skillFolders"), instructions: entries("instructionFiles"), commands: { ...commands } as Record<string, string> };
 }
 
-/** The targets every command and hook request carries: expanded paths and the command each T3 driver runs. */
+/** The target paths `enable` writes now: the unconditional ones, and the conditional ones whose ifExists path exists. */
+function applicable(list: Target[]) {
+  return list.filter(target => !target.ifExists.length || target.ifExists.some(path => existsSync(path))).map(target => target.path);
+}
+
+/** The targets every command and hook request carries: every path expanded, conditional or not, and the command each T3 driver runs. */
 export function requestTargets() {
   const { skills, instructions, commands } = targets();
-  return { skillFolders: skills, instructionFiles: instructions, providerCommands: commands };
+  return { skillFolders: skills.map(target => target.path), instructionFiles: instructions.map(target => target.path), providerCommands: commands };
 }
 
 function inspectParents(path: string) {
@@ -170,7 +196,7 @@ function activationPlan(plugin: Manifest, mode: Activation) {
   const blocks: { path: string; text: string }[] = [];
   if (mode === "manual" || !plugin.skills.length) return { folders: [], writes, blocks };
   const paths = targets();
-  for (const root of paths.skills) {
+  for (const root of applicable(paths.skills)) {
     for (const skill of plugin.skills) {
       const destination = join(root, skill.name);
       inspectParents(destination);
@@ -182,7 +208,7 @@ function activationPlan(plugin: Manifest, mode: Activation) {
     const text = "\n\n<!-- BEGIN t3-bridge:" + plugin.id + " -->\n" +
       "At the start of every conversation, load and follow the " + plugin.entrySkill + " skill.\n" +
       "<!-- END t3-bridge:" + plugin.id + " -->\n";
-    for (const path of paths.instructions) {
+    for (const path of applicable(paths.instructions)) {
       inspectParents(path);
       const current = inspect(path);
       if (current && !current.isFile()) throw new Error(path + ": expected a regular instruction file");
