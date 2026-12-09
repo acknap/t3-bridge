@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -192,4 +192,79 @@ test("boat-vm.start fails with a clear message when the CLI on the VM is not log
   assert.equal(response.ok, false);
   assert.match(response.error.message, /fakecli CLI on bx_nologin is not logged in.*loginCheck.*exit status 4/);
   assert.equal(boatCalls(h.boatRoot).some(call => call.args[0] === "ssh" && call.args[2].includes("boat-vm-setup")), false);
+});
+
+// Step 5: provider registration, readiness and rollback ------------------------------------------------------------
+
+const runFile = (h, vm) => join(h.bridge, "data", "boat-vm", "runs", vm + ".json");
+const instances = h => readJson(h.settingsPath).providerInstances;
+
+test("boat-vm.start registers the run's provider instance atomically, waits for T3 to list it, and returns the target", async t => {
+  const h = await harness(t);
+  const original = readJson(h.settingsPath);
+  let reads = 0, broken = 0, polling = true;
+  const poll = (async () => {
+    while (polling) {
+      try { JSON.parse(readFileSync(h.settingsPath, "utf8")); reads++; } catch { broken++; }
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  })();
+  const forms = [["bx_obj", { effort: "high", fast: true }], ["bx_arr", [{ id: "effort", value: "low" }]], ["bx_none", undefined]];
+  try {
+  for (const [vm, options] of forms) {
+    writeFileSync(join(h.boatRoot, "next-id"), vm);
+    const target = { ...SOURCE, ...(options === undefined ? {} : { options }) };
+    if (options === undefined) delete target.options;
+    const response = await h.command("boat-vm.start", { target });
+    assert.equal(response.ok, true, JSON.stringify(response));
+    assert.deepEqual(response.output, { vm, target: { ...target, providerInstanceId: "boat-" + vm } });
+    assert.deepEqual(instances(h)["boat-" + vm], {
+      driver: "fakedriver", displayName: "Boat " + vm, enabled: true,
+      environment: [{ name: "BOAT_VM_RUN", value: vm, sensitive: false }],
+      config: { binaryPath: join(plugin, "bin", "boat-provider.mjs") },
+    });
+    assert.equal(readJson(runFile(h, vm)).state, "active");
+    assert.ok(h.t3.rpcs.some(call => call.tag === "server.getConfig"));
+  }
+  } finally {
+    polling = false;
+    await poll;
+  }
+  assert.ok(reads > 10 && broken === 0, reads + " reads, " + broken + " unparsable");
+  const after = readJson(h.settingsPath);
+  for (const key of Object.keys(original)) if (key !== "providerInstances") assert.deepEqual(after[key], original[key], key);
+  assert.deepEqual(after.providerInstances.src, original.providerInstances.src);
+  assert.deepEqual(Object.keys(after).sort(), Object.keys(original).sort());
+  assert.deepEqual(readdirSync(join(h.settingsPath, "..")).filter(name => name.endsWith(".tmp")), []);
+});
+
+test("a failure at each step of boat-vm.start deletes the VM, removes the instance and records the rollback", { skip: process.getuid() === 0 }, async t => {
+  const h = await harness(t);
+  const userdata = join(h.settingsPath, "..");
+  const steps = {
+    new: { prepare: () => writeFileSync(join(h.boatRoot, "new-status"), "1"), undo: () => rmSync(join(h.boatRoot, "new-status")), error: /boat new failed/ },
+    login: { prepare: () => writeJson(h.providersFile, { fakedriver: { cli: "fakecli", loginCheck: "false", instructionFile: "~/i.md", skillFolder: "~/s" } }), error: /not logged in/ },
+    copy: { prepare: () => failBoat(h.boatRoot, [{ cmd: "ssh", contains: "boat-vm-setup", status: 5 }]), error: /Copying the skills.*exit status 5/ },
+    relay: { prepare: vm => mkdirSync(join(h.bridge, "data", "boat-vm", "runs", vm, "relay.sock", "blocker"), { recursive: true }), error: /relay of boat-vm run bx_failrelay exited before it answered/ },
+    tunnel: { prepare: () => writeFileSync(join(h.boatRoot, "forward-fail"), ""), undo: () => rmSync(join(h.boatRoot, "forward-fail")), env: { BOAT_VM_TUNNEL_WAIT_MS: "1500" }, error: /cannot reach the run's relay/ },
+    registration: { prepare: () => chmodSync(userdata, 0o500), undo: () => chmodSync(userdata, 0o700), error: /EACCES|permission/i },
+    readiness: { prepare: vm => h.t3.hidden.add("boat-" + vm), env: { BOAT_VM_READY_WAIT_MS: "1500" }, error: /T3 did not list provider instance boat-bx_\w+ .*model-a/ },
+  };
+  for (const [step, { prepare, undo, env = {}, error }] of Object.entries(steps)) {
+    const vm = "bx_fail" + step;
+    writeJson(h.providersFile, { fakedriver: { cli: "fakecli", loginCheck: "true", instructionFile: "~/i.md", skillFolder: "~/s" } });
+    writeFileSync(join(h.boatRoot, "next-id"), vm);
+    prepare(vm);
+    const response = await h.command("boat-vm.start", { target: SOURCE }, {}, env);
+    undo?.();
+    assert.equal(response.ok, false, step);
+    assert.match(response.error.message, error, step);
+    assert.ok(existsSync(join(h.boatRoot, vm, "gone")), step + ": VM deleted");
+    assert.equal(Object.hasOwn(instances(h), "boat-" + vm), false, step + ": no instance");
+    const record = readJson(runFile(h, vm));
+    assert.equal(record.state, "rolled-back", step + ": " + JSON.stringify(record));
+    assert.match(record.rollback.error, error, step);
+    assert.equal(record.deletion.status, "confirmed", step);
+    assert.equal(record.retirement.status, "done", step + ": " + JSON.stringify(record.retirement));
+  }
 });

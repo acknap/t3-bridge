@@ -3,12 +3,14 @@ import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkLogin, copySetup } from "./bootstrap.mjs";
-import { createVm } from "./boat.mjs";
-import { instanceId, isObject, isText, now } from "./common.mjs";
-import { saveRun } from "./runs.mjs";
+import { createVm, remote } from "./boat.mjs";
+import { delay, instanceId, isObject, isText, now, setting } from "./common.mjs";
+import { ensureRelay } from "./relay.mjs";
+import { rollBack } from "./release.mjs";
+import { ACTIVE, saveRun, updateRun } from "./runs.mjs";
 import { providerEntry } from "./providers.mjs";
-import { readSettings, settingsPath } from "./settings.mjs";
-import { providerRows } from "./t3.mjs";
+import { readSettings, setInstance, settingsPath } from "./settings.mjs";
+import { providerRows, rowModels } from "./t3.mjs";
 
 /** How long a VM lives (seconds): renewed by `extendBy` when at most `renewBeforeExpiry` is left, never past `maxLifetime`. */
 export const LIFETIME = { renewBeforeExpiry: 15 * 60, extendBy: 60 * 60, maxLifetime: 12 * 60 * 60 };
@@ -75,8 +77,59 @@ export async function start(input, config, pluginDir) {
   };
   // Recorded before anything else happens to the VM, even when its creation failed, so a stop can always finish it.
   saveRun(record);
-  if (failure) throw failure;
-  checkLogin(record, provider);
-  copySetup(record, provider);
-  throw new Error("The relay is not implemented yet");
+  try {
+    if (failure) throw failure;
+    checkLogin(record, provider);
+    copySetup(record, provider);
+    await ensureRelay(vm);
+    await waitForTunnel(record);
+    saveWhileStarting(vm, "activation", { state: "active" });
+    setInstance(record, true);
+    await waitReady(record);
+  } catch (error) {
+    await rollBack(vm, error);
+    throw error;
+  }
+  return { vm, target: { ...target, providerInstanceId: record.instance } };
+}
+
+/** Saves `changes` to the starting run's record, unless a stop has ended the run meanwhile. */
+function saveWhileStarting(vm, step, changes) {
+  updateRun(vm, step + " of run " + vm, current => {
+    if (!ACTIVE.has(current.state)) throw new Error("The run " + vm + " was ended while it started; nothing more is started for it");
+    return changes;
+  });
+}
+
+/** The VM reaches the run's relay: an unauthenticated /mcp request on the VM is refused by the relay (403). */
+async function waitForTunnel(record) {
+  const check = "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:" + record.remotePort + "/mcp";
+  const deadline = Date.now() + setting("TUNNEL_WAIT", 45_000);
+  do {
+    try {
+      if (remote(record.vm, check, { timeout: 30_000, what: "The tunnel check" }).stdout.toString().trim() === "403") return;
+    } catch {}
+    await delay(Math.min(1000, setting("POLL", 1000)));
+  } while (Date.now() < deadline);
+  throw new Error("The VM " + record.vm + " cannot reach the run's relay");
+}
+
+/** T3 lists the run's instance as installed and enabled, with the requested model among its models. */
+async function waitReady(record) {
+  const deadline = Date.now() + setting("READY_WAIT", 120_000);
+  let seen = "it is not listed";
+  do {
+    try {
+      const row = (await providerRows(record.t3Port, 20_000)).find(row => row.instanceId === record.instance);
+      if (row) {
+        const models = rowModels(row);
+        if (row.enabled === true && row.installed === true && models.includes(record.model)) return;
+        seen = "it is listed with enabled " + row.enabled + ", installed " + row.installed + ", status " + JSON.stringify(row.status ?? null) + " and " + models.length + " models";
+      }
+    } catch (error) {
+      seen = error.message;
+    }
+    await delay(setting("POLL", 2000));
+  } while (Date.now() < deadline);
+  throw new Error("T3 did not list provider instance " + record.instance + " as installed and enabled with model " + record.model + " in time (" + seen + "); check the provider CLI on the VM");
 }

@@ -118,6 +118,7 @@ export function signalProcess(record, signal) {
 /**
  * Runs `fn` while holding the lock file `path`, created exclusively with the holder's identity. A lock whose holder no
  * longer runs is taken over. Waits at most `timeoutMs`, then throws naming `purpose` and the holder; nothing was done.
+ * When `fn` returns a promise, the lock is held until it settles.
  */
 export function withLock(path, purpose, timeoutMs, fn) {
   ensureDir(dirname(path));
@@ -148,14 +149,22 @@ export function withLock(path, purpose, timeoutMs, fn) {
   } finally {
     try { unlinkSync(staging); } catch {}
   }
-  try {
-    return fn();
-  } finally {
+  const unlock = () => {
     try {
       const holder = JSON.parse(readFileSync(path, "utf8"));
-      if (holder.pid === process.pid) unlinkSync(path);
+      if (holder.pid === process.pid && holder.purpose === purpose) unlinkSync(path);
     } catch {}
+  };
+  let result;
+  try {
+    result = fn();
+  } catch (error) {
+    unlock();
+    throw error;
   }
+  if (result && typeof result.then === "function") return Promise.resolve(result).finally(unlock);
+  unlock();
+  return result;
 }
 
 export function exists(path) {
