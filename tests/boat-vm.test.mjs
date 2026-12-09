@@ -363,6 +363,85 @@ test("the wrapper hands the VM the relay URL and an opaque credential, never T3'
   assert.equal(everythingSent(h).includes(token), false);
 });
 
+/** Runs a live provider of run `vm` with `frame`; resolves once its first line reached the VM, with that line decoded. */
+async function liveFrame(t, h, vm, frame) {
+  const before = cliLog(h, vm).filter(entry => entry.line).length;
+  const { child, done } = wrapper(h, vm, ["--serve"], { lines: [JSON.stringify(frame)], open: true });
+  t.after(() => { child.stdin.end(); return done; });
+  for (let i = 0; i < 100; i++) {
+    const line = cliLog(h, vm).filter(entry => entry.line)[before];
+    if (line) return { sent: JSON.parse(line.line), child, done };
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  }
+  throw new Error("the provider did not start");
+}
+
+test("the wrapper rewrites list-form MCP headers and env entries of T3's endpoint to the relay URL and an opaque credential the relay accepts", async t => {
+  const h = await harness(t);
+  const record = await startRun(h, "bx_wrap4");
+  const t3Url = "http://127.0.0.1:" + h.t3.port + "/mcp";
+  const relayUrl = "http://127.0.0.1:" + record.remotePort + "/mcp";
+  const own = { type: "http", name: "own", url: "https://mcp.example.test/mcp", headers: [{ name: "Authorization", value: "Bearer users-own-token" }] };
+  const shapes = {
+    "list-form headers": token => ({
+      frame: { jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: "/work", mcpServers: [{ type: "http", name: "t3-code", url: t3Url, headers: [{ name: "Authorization", value: "Bearer " + token }, { name: "X-Other", value: "kept" }] }, own] } },
+      check: sent => {
+        const [server, other] = sent.params.mcpServers;
+        assert.equal(server.url, relayUrl);
+        assert.deepEqual(server.headers[1], { name: "X-Other", value: "kept" });
+        assert.deepEqual(other, own, "another MCP server's own header was changed");
+        return server.headers[0].value;
+      },
+    }),
+    "list-form env": token => ({
+      frame: { jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: "/work", mcpServers: [{ name: "t3-code", command: "/opt/t3/t3", args: ["acp-mcp-bridge"], env: [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }, { name: "T3_ACP_MCP_ENDPOINT", value: t3Url }, { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer " + token }] }] } },
+      check: sent => {
+        const { env } = sent.params.mcpServers[0];
+        assert.deepEqual(env.slice(0, 2), [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }, { name: "T3_ACP_MCP_ENDPOINT", value: relayUrl }]);
+        assert.equal(env[2].name, "T3_ACP_MCP_AUTHORIZATION");
+        return env[2].value;
+      },
+    }),
+  };
+  for (const [shape, make] of Object.entries(shapes)) {
+    const token = h.t3.issue("thread-" + shape);
+    const { frame, check } = make(token);
+    const { sent, child, done } = await liveFrame(t, h, "bx_wrap4", frame);
+    const header = check(sent);
+    assert.match(header, /^Bearer t3b_[A-Za-z0-9_-]{43}$/, shape);
+    const before = h.t3.received.length;
+    const answer = await mcp(record, header.slice(7), { jsonrpc: "2.0", id: 1, method: "ping" });
+    assert.ok(answer.status < 300, shape + ": the relay refused the opaque credential (" + answer.status + ")");
+    assert.equal(h.t3.received.length, before + 1, shape + ": the ping did not reach T3");
+    assert.equal(h.t3.received.at(-1).bearer, token, shape);
+    child.stdin.end();
+    const run = await done;
+    assert.equal(run.code, 0, shape + ": " + run.stderr);
+    assert.equal(everythingSent(h).includes(token), false, shape + ": T3's token reached the fake Boat");
+  }
+});
+
+test("the wrapper fails closed on a bearer value next to T3's endpoint in a shape it does not rewrite", async t => {
+  const h = await harness(t);
+  await startRun(h, "bx_wrap5");
+  const t3Url = "http://127.0.0.1:" + h.t3.port + "/mcp";
+  const shapes = {
+    "a differently named list": token => ({ name: "t3-code", url: t3Url, auth: [{ key: "Authorization", val: "Bearer " + token }] }),
+    "a nested object": token => ({ name: "t3-code", url: t3Url, transport: { credentials: { token: "Bearer " + token } } }),
+    "a differently named env list": token => ({ name: "t3-code", command: "/opt/t3/t3", environment: [{ name: "T3_ACP_MCP_ENDPOINT", value: t3Url }, { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer " + token }] }),
+  };
+  for (const [shape, server] of Object.entries(shapes)) {
+    const token = h.t3.issue("thread-" + shape);
+    const sentBefore = cliLog(h, "bx_wrap5").filter(entry => entry.line).length;
+    const frame = { jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: "/work", mcpServers: [server(token)] } };
+    const run = await wrapper(h, "bx_wrap5", ["--serve"], { lines: [JSON.stringify(frame), '{"after":1}'] }).done;
+    assert.notEqual(run.code, 0, shape + ": the wrapper did not fail");
+    assert.match(run.stderr, /T3 credential.*not passed to the VM/, shape);
+    assert.equal(cliLog(h, "bx_wrap5").filter(entry => entry.line).length, sentBefore, shape + ": a frame reached the VM");
+    assert.equal(everythingSent(h).includes(token), false, shape + ": T3's token reached the fake Boat");
+  }
+});
+
 test("the wrapper refuses an unknown or ended run before anything reaches a VM", async t => {
   const h = await harness(t);
   await startRun(h, "bx_wrap3");

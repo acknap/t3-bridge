@@ -1,12 +1,19 @@
 // What the wrapper hands the VM in place of T3's MCP endpoint. T3 gives each provider process its MCP endpoint
 // http://127.0.0.1:<t3Port>/mcp and an `Authorization: Bearer <token>` header inside its stdin frames (JSON lines). Any
-// JSON object whose `url` is that endpoint gets the run's relay URL on the VM, and its bearer token is replaced by an
-// opaque credential of this process, which the relay maps back to T3's token. Every frame then passes a final check:
-// one that still holds a known T3 token anywhere (in its bytes or, once decoded, in any string) is never sent.
+// JSON object whose `url` is that endpoint gets the run's relay URL on the VM, and its bearer token, in a `headers` or
+// `http_headers` map or list of {name, value} entries, is replaced by an opaque credential of this process, which the
+// relay maps back to T3's token; so is a `Bearer` value in an `env` list of {name, value} entries that holds the
+// endpoint. Every `Bearer` value inside an object that references T3's endpoint (or a URL under it) counts as T3's
+// token, in whatever shape it sits. Every frame then passes a final check: one that still holds a known T3 token
+// anywhere (in its bytes or, once decoded, in any string) is never sent.
 import { randomBytes } from "node:crypto";
 
 export const OPAQUE = /^t3b_[A-Za-z0-9_-]{43}$/;
 const BEARER = /^Bearer ([\x21-\x7e]{1,4096})$/;
+const BEARERS = /\bbearer\s+([^\s,;"]+)/gi;
+const isObject = node => node !== null && typeof node === "object" && !Array.isArray(node);
+/** A list-form entry such as {name, value}: it belongs to the object that holds its list. */
+const isEntry = node => isObject(node) && typeof node.value === "string" && Object.values(node).every(item => item === null || typeof item !== "object");
 
 export const newCredential = () => "t3b_" + randomBytes(32).toString("base64url");
 export const mcpUrls = port => new Set(["127.0.0.1", "localhost", "[::1]"].map(host => "http://" + host + ":" + port + "/mcp"));
@@ -22,7 +29,36 @@ export class Rewriter {
     this.sources = mcpUrls(record.t3Port);
     this.relay = "http://127.0.0.1:" + record.remotePort + "/mcp";
     this.credentials = new Map();
+    this.suspects = new Set();
     this.registered = new Set();
+  }
+
+  /** Whether `text` is T3's MCP endpoint or a URL under it. */
+  isT3(text) {
+    return [...this.sources].some(source => text === source || text.startsWith(source + "/") || text.startsWith(source + "?"));
+  }
+
+  /**
+   * Learns, as T3 tokens for the final check, the `Bearer` values inside every object that references T3's endpoint:
+   * the nearest object holding the endpoint, or, when that is a list-form entry, the object holding its list.
+   */
+  learn(value) {
+    const scopes = new Set();
+    const walk = (node, objects) => {
+      if (typeof node === "string") {
+        if (!this.isT3(node) || !objects.length) return;
+        const [nearest, owner] = objects.slice(-2).reverse();
+        scopes.add(isEntry(nearest) && owner ? owner : nearest);
+      } else if (Array.isArray(node)) node.forEach(item => walk(item, objects));
+      else if (isObject(node)) for (const item of Object.values(node)) walk(item, [...objects, node]);
+    };
+    walk(value, []);
+    const collect = node => {
+      if (typeof node === "string") {
+        for (const [, token] of node.matchAll(BEARERS)) if (!OPAQUE.test(token)) this.suspects.add(token);
+      } else if (node !== null && typeof node === "object") for (const [key, item] of Object.entries(node)) { collect(key); collect(item); }
+    };
+    scopes.forEach(collect);
   }
 
   fresh() {
@@ -31,24 +67,46 @@ export class Rewriter {
 
   /** Rewrites every MCP server object of T3 in a decoded JSON value; returns whether anything changed. */
   rewrite(value) {
+    this.learn(value);
     let changed = false;
+    // The opaque credential header for an `Authorization` value of T3, or null when the value is not a bearer token.
+    const swap = text => {
+      const match = typeof text === "string" ? BEARER.exec(text) : null;
+      if (!match) return null;
+      let opaque = match[1];
+      if (!OPAQUE.test(opaque)) {
+        if (!this.credentials.has(opaque)) this.credentials.set(opaque, newCredential());
+        opaque = this.credentials.get(opaque);
+      }
+      return "Bearer " + opaque;
+    };
     const swapHeaders = server => {
       for (const key of ["headers", "http_headers"]) {
         const headers = server[key];
-        if (headers === null || typeof headers !== "object" || Array.isArray(headers)) continue;
-        for (const name of Object.keys(headers).filter(name => name.toLowerCase() === "authorization")) {
-          const match = typeof headers[name] === "string" ? BEARER.exec(headers[name]) : null;
-          if (!match) delete headers[name];
-          else {
-            let opaque = match[1];
-            if (!OPAQUE.test(opaque)) {
-              if (!this.credentials.has(opaque)) this.credentials.set(opaque, newCredential());
-              opaque = this.credentials.get(opaque);
-            }
-            headers[name] = "Bearer " + opaque;
+        if (Array.isArray(headers)) {
+          for (let index = headers.length - 1; index >= 0; index--) {
+            const entry = headers[index];
+            if (!isObject(entry) || typeof entry.name !== "string" || entry.name.toLowerCase() !== "authorization") continue;
+            const header = swap(entry.value);
+            if (header === null) headers.splice(index, 1);
+            else entry.value = header;
+            changed = true;
           }
-          changed = true;
+        } else if (isObject(headers)) {
+          for (const name of Object.keys(headers).filter(name => name.toLowerCase() === "authorization")) {
+            const header = swap(headers[name]);
+            if (header === null) delete headers[name];
+            else headers[name] = header;
+            changed = true;
+          }
         }
+      }
+    };
+    const swapEnv = server => {
+      if (!Array.isArray(server.env) || !server.env.some(entry => isObject(entry) && this.sources.has(entry.value))) return;
+      for (const entry of server.env) {
+        const header = isObject(entry) ? swap(entry.value) : null;
+        if (header !== null) { entry.value = header; changed = true; }
       }
     };
     const walk = node => {
@@ -57,8 +115,9 @@ export class Rewriter {
           if (typeof item === "string" && this.sources.has(item)) { node[index] = this.relay; changed = true; }
           else walk(item);
         });
-      } else if (node !== null && typeof node === "object") {
+      } else if (isObject(node)) {
         if (typeof node.url === "string" && this.sources.has(node.url)) swapHeaders(node);
+        swapEnv(node);
         for (const [key, item] of Object.entries(node)) {
           if (typeof item === "string" && this.sources.has(item)) { node[key] = this.relay; changed = true; }
           else walk(item);
@@ -71,7 +130,7 @@ export class Rewriter {
 
   /** Whether `bytes` hold a known T3 token: as bytes, or in any string (key or value) once decoded as JSON. */
   leaks(bytes) {
-    const tokens = [...this.credentials.keys()];
+    const tokens = [...new Set([...this.credentials.keys(), ...this.suspects])];
     if (!tokens.length) return false;
     if (tokens.some(token => bytes.includes(Buffer.from(token)))) return true;
     let value;
