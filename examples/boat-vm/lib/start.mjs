@@ -70,8 +70,9 @@ export async function start(input, config, pluginDir) {
     environment, t3Port, settingsPath: path, secretsDir: join(dirname(path), "secrets", "files"),
     binaryPath: join(realpathSync(pluginDir), "bin", "boat-provider.mjs"),
     cli: provider.cli, passEnv: provider.passEnv,
-    // The VM port its provider processes reach the run's relay on; one VM serves one run, so a fixed port is free.
-    remotePort: 47000 + randomBytes(2).readUInt16BE() % 10000,
+    // The VM port its provider processes reach the run's relay on. One VM serves one run, so a fixed port is free;
+    // it lies below Linux's default ephemeral range (32768-60999), so no outgoing connection on the VM holds it.
+    remotePort: 21000 + randomBytes(2).readUInt16BE() % 8000,
     lifetime: LIFETIME, archiveAfter: Date.parse(created) / 1000 + 3600,
     state: "starting", created,
   };

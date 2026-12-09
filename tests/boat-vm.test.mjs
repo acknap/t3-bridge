@@ -224,6 +224,9 @@ test("boat-vm.start registers the run's provider instance atomically, waits for 
       config: { binaryPath: join(plugin, "bin", "boat-provider.mjs") },
     });
     assert.equal(readJson(runFile(h, vm)).state, "active");
+    // The VM-side relay port lies below Linux's default ephemeral range (32768-60999), so no outgoing connection holds it.
+    const { remotePort } = readJson(runFile(h, vm));
+    assert.ok(Number.isInteger(remotePort) && remotePort >= 1024 && remotePort < 32768, String(remotePort));
     assert.ok(h.t3.rpcs.some(call => call.tag === "server.getConfig"));
   }
   } finally {
