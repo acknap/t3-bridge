@@ -793,3 +793,70 @@ test("memroot: memroot.stats counts calls, hits, saves and threads in the usage 
     threads: 3,
   });
 });
+
+// Memory model and skill rules (spec "memroot plugin — memory model and skill rules", v1).
+
+/** Sends one tools/call of `name` to the fake server directly, as memroot's MCP endpoint receives it. */
+async function callFake(fake, name, args) {
+  const token = "at-direct-" + Math.random().toString(16).slice(2);
+  fake.state.access.set(token, Date.now() + 60_000);
+  const post = (body, session) => fetch(fake.base + "/mcp", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream", ...(session ? { "mcp-session-id": session } : {}) },
+    body: JSON.stringify(body),
+  });
+  const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+  const session = init.headers.get("mcp-session-id");
+  const reply = await (await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }, session)).text();
+  const result = JSON.parse(/^data: (.*)$/m.exec(reply)[1]).result;
+  return { isError: Boolean(result.isError), output: JSON.parse(result.content[0].text) };
+}
+
+/** A memory_request the recorded schema accepts, with one assertion of the given values and evidence kind. */
+const directRequest = (confidence, importance, evidenceKind) => ({
+  schema_version: 2,
+  memory: { kind: "fix", title: "t", summary: "l" },
+  assertions: [{
+    ref: "a1", assertion_type: "descriptive", predicate: "has_property", statement: "l",
+    subject: { context_entity: "project" }, object: { literal: { type: "string", value: "t" }, qualifier: "fix" },
+    confidence, importance, git_applicability: { rule: "all_commits" }, evidence_refs: ["e1"],
+  }],
+  memory_relations: [],
+  evidence: [{ ref: "e1", kind: evidenceKind, locator_version: 1, locator: {}, summary: "s" }],
+});
+
+test("memroot fake: memory_create returns a memory_id and applies memroot's caps for the two evidence kinds", async t => {
+  const fake = await startFakeMemroot();
+  t.after(fake.close);
+  const create = request => callFake(fake, "memory_create", { project_id: PROJECT, idempotency_key: "k".repeat(20), memory_request: request });
+
+  const agent = await create(directRequest(0.95, 5, "agent_initiated"));
+  assert.equal(agent.isError, false, JSON.stringify(agent.output));
+  assert.match(agent.output.memory_id, /^\S+$/);
+  assert.deepEqual(agent.output.adjusted, [
+    { path: "memory_request.assertions[0].confidence", from: 0.95, to: 0.8 },
+    { path: "memory_request.assertions[0].importance", from: 5, to: 4 },
+  ]);
+  // The echo the other tests read stays.
+  assert.equal(agent.output.tool, "memory_create");
+  assert.equal(agent.output.arguments.memory_request.assertions[0].confidence, 0.95);
+
+  const user = await create(directRequest(1, 5, "user_attestation"));
+  assert.equal(user.isError, false, JSON.stringify(user.output));
+  assert.match(user.output.memory_id, /^\S+$/);
+  assert.notEqual(user.output.memory_id, agent.output.memory_id);
+  assert.equal(user.output.adjusted, undefined);
+
+  const within = await create(directRequest(0.8, 4, "agent_initiated"));
+  assert.equal(within.output.adjusted, undefined);
+  // Values outside memroot's ranges are still refused.
+  assert.equal((await create(directRequest(1.2, 4, "user_attestation"))).isError, true);
+  assert.equal((await create(directRequest(0.5, 6, "user_attestation"))).isError, true);
+});
+
+test("memroot: a save through the fake returns the memory_id", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const result = await ctx.call("memroot.save", { title: "t", lesson: "l", project: PROJECT });
+  assert.equal(result.ok, true, result.message);
+  assert.match(result.output.memory_id, /^\S+$/);
+});

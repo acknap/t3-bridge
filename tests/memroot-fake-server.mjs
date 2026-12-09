@@ -2,7 +2,8 @@
 // registration, an authorize endpoint that approves at once, a token endpoint with code + PKCE and
 // refresh grants, and a Streamable-HTTP MCP endpoint with the nine memroot tools.
 // memory_retrieve and memory_create declare the inputSchemas recorded from real memroot
-// (memroot-schemas.json) and refuse arguments that do not match them, as memroot does.
+// (memroot-schemas.json) and refuse arguments that do not match them, as memroot does;
+// memory_create returns a memory_id and lowers values above the agent_initiated caps, as memroot does.
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
@@ -75,7 +76,6 @@ function semanticIssues(request) {
   const issues = [];
   const entities = new Set((request.entities ?? []).map(entity => entity.ref));
   const evidence = new Map((request.evidence ?? []).map(item => [item.ref, item]));
-  const agentOnly = [...evidence.values()].every(item => item.kind !== "user_attestation");
   for (const entity of request.entities ?? []) {
     const repository = entity.identity?.repository_entity_id;
     if (repository !== undefined && !entities.has(repository)) issues.push("entity " + entity.ref + ": unknown repository_entity_id " + repository);
@@ -85,9 +85,24 @@ function semanticIssues(request) {
     if (schemas.assertion_type_by_predicate[assertion.predicate] !== assertion.assertion_type) issues.push(assertion.ref + ": assertion_type does not fit the predicate");
     if (assertion.object?.literal && assertion.predicate !== "has_property") issues.push(assertion.ref + ": only has_property takes a literal");
     for (const ref of assertion.evidence_refs ?? []) if (!evidence.has(ref)) issues.push(assertion.ref + ": unknown evidence " + ref);
-    if (agentOnly && (assertion.confidence > 0.8 || assertion.importance > 4)) issues.push(assertion.ref + ": agent_initiated caps confidence at 0.8 and importance at 4");
   }
   return issues;
+}
+
+/**
+ * memroot's caps on memory_create (memroot.schema tolerances.agent_initiated_limits): when no
+ * evidence is user_attestation, a confidence above 0.8 or an importance above 4 is lowered to the cap
+ * and the save succeeds; the result's adjusted lists each change as {path, from, to}.
+ */
+export function capAdjustments(request) {
+  if ((request.evidence ?? []).some(item => item.kind === "user_attestation")) return [];
+  const adjusted = [];
+  (request.assertions ?? []).forEach((assertion, index) => {
+    const at = "memory_request.assertions[" + index + "].";
+    if (assertion.confidence > 0.8) adjusted.push({ path: at + "confidence", from: assertion.confidence, to: 0.8 });
+    if (assertion.importance > 4) adjusted.push({ path: at + "importance", from: assertion.importance, to: 4 });
+  });
+  return adjusted;
 }
 
 /** The issues memroot would report for a call of `name` with `args`, for the two tools with recorded schemas. */
@@ -119,6 +134,14 @@ export async function startFakeMemroot(options = {}) {
     projects: [],
     truncated: false,
     created: new Map(),
+    // The memory_ids memory_create has returned, in order.
+    memories: [],
+  };
+  const createMemory = args => {
+    const memory_id = "mem-" + (state.memories.length + 1) + "-" + randomBytes(4).toString("hex");
+    state.memories.push(memory_id);
+    const adjusted = capAdjustments(args.memory_request);
+    return { memory_id, ...(adjusted.length ? { adjusted } : {}), tool: "memory_create", arguments: args };
   };
   const createProject = args => {
     const known = args.idempotency_key && state.created.get(args.idempotency_key);
@@ -222,6 +245,8 @@ export async function startFakeMemroot(options = {}) {
           ? { content: [{ type: "text", text: text(createProject(args)) }] }
           : name === "connection_status"
           ? { content: [{ type: "text", text: text({ connected: true, account: "test@example.com" }) }] }
+          : name === "memory_create"
+          ? { content: [{ type: "text", text: text(createMemory(args)) }] }
           : name === "memory_archive" && args.memory_id === "missing"
             ? { isError: true, content: [{ type: "text", text: "Memory not found" }] }
             : { content: [{ type: "text", text: text({ tool: name, arguments: args }) }] };
