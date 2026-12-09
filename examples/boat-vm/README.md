@@ -1,0 +1,111 @@
+# Boat VM
+
+## What it is
+
+With this plugin enabled, every subagent the lead in a T3 chat delegates runs its provider process on its own fresh Boat VM. The child thread stays in this machine's T3, with its transcript, its MCP tools and its history; only the provider CLI runs on the VM. After the result, the VM is deleted.
+
+For each delegation the lead:
+
+1. runs `t3-bridge call boat-vm.start` with the target it would otherwise use. The plugin creates a VM, checks that the provider CLI there is logged in, copies this machine's skills and instructions for that provider to the VM, and adds a T3 provider instance `boat-<vm>` that runs the CLI on the VM. It returns the target to delegate to;
+2. calls `delegate_task` with that target, isolation `shared`, and a brief that tells the worker to clone the repository on the VM;
+3. copies the result, then runs `t3-bridge call boat-vm.stop`, which retires the instance and deletes the VM.
+
+| Command | Does |
+| --- | --- |
+| `boat-vm.start` | Input `{"target": {"providerInstanceId", "model", "options"}}`. Creates a VM and returns `{"vm", "target"}`: the same target with `providerInstanceId` `boat-<vm>` |
+| `boat-vm.stop` | Input `{"vm"}`. Detaches the instance's T3 sessions, disables the instance, stops its processes, deletes the VM and waits until Boat confirms the deletion. Safe to run again until it reports the deletion completed |
+| `boat-vm.list` | Every run with its VM, state, provider instance, model, creation time, retirement and deletion |
+
+How the VM reaches T3. T3 hands each provider process its MCP endpoint and a bearer token. That token never leaves this machine: the VM gets an opaque credential of its own process, and a relay process per run forwards the VM's MCP requests through `boat forward --reverse` to a loopback proxy here. The proxy passes only `initialize`, `ping`, `tools/list`, and `tools/call` for `request_secret` and `send_to_user`; it adds T3's token on this side. A secret that `request_secret` delivers as a file is copied to the same path on the VM before the worker gets its answer.
+
+While a T3 thread bound to the run is running, the relay renews the VM with `boat extend`: once at most 15 minutes are left, it extends it to one hour, for at most 12 hours after creation. A VM whose thread is idle ends with its one-hour lifetime if no one stops it.
+
+## Before the first chat
+
+- **Linux, T3 0.1.14 and Node.js 24.** The plugin is written and tested for T3 Code 0.1.14 on Linux.
+- **The `boat` and `t3` commands on the T3 service's `PATH`.** The plugin runs `boat` for every VM step and `t3` for session tokens and thread status. When T3 runs as a background service, they must be on the `PATH` its agents get (see [T3 as a background service](../../docs/background-service.md)). Sign in to Boat once with `boat login`.
+- **A Boat environment that supplies the logins.** Each VM is created in the Boat environment you name in the config below. It must give the VM the provider CLI you use, logged in, and `gh` signed in, so the worker can clone and push. Create and edit environments with `boat env`.
+- **`providers.json`**, which tells the plugin how to run each provider on a VM (below).
+- **T3's port.** The plugin talks to T3 on `127.0.0.1:3773` by default. If your T3 listens on another port, set `t3Port`.
+
+### Write providers.json
+
+`$T3_BRIDGE_HOME/data/boat-vm/providers.json` (by default `~/.t3-bridge/data/boat-vm/providers.json`) has one entry per T3 driver kind: the `driver` that your source provider instance has in T3's settings. The plugin ships no provider data; you write it:
+
+~~~json
+{
+  "<driver>": {
+    "cli": "<cli>",
+    "loginCheck": "<cli> <command that exits 0 only when logged in>",
+    "instructionFile": "~/<folder of the cli>/<instruction file>",
+    "skillFolder": "~/<folder of the cli>/skills",
+    "passEnv": ["<VARIABLE>"]
+  }
+}
+~~~
+
+| Field | Meaning |
+| --- | --- |
+| `cli` | The command name of the provider CLI on the VM, as T3 runs it for that driver |
+| `loginCheck` | A shell command, run on the VM, that exits 0 when the CLI is logged in. `start` fails when it exits otherwise |
+| `instructionFile` | The CLI's global instruction file. Copied from this machine to the same path on the VM, without the boat-vm block |
+| `skillFolder` | The CLI's skill folder. Its contents are copied to the same path on the VM, without the `boat-vm` skill |
+| `passEnv` | Optional. Names of environment variables of T3's provider process that are passed to the CLI on the VM. `T3CODE_THREAD_ID` is always passed |
+
+A path is absolute, or starts with `~/`, which means this machine's home here and the VM user's home on the VM. Use the same instruction file and skill folder that t3-bridge writes to for that CLI ([targets.default.json](../../config/targets.default.json)). `start` fails with a message that names what is missing when the driver has no entry or the entry is invalid.
+
+## Enable it
+
+    t3-bridge enable boat-vm
+
+Then set the Boat environment, and T3's port if it is not 3773, in `$T3_BRIDGE_HOME/config.json`:
+
+~~~json
+{ "plugins": { "boat-vm": { "environment": "<boat environment>", "t3Port": 3773 } } }
+~~~
+
+`start` fails while `environment` is empty. The plugin is enabled as `always`: every chat loads its skill, so the lead uses it for every delegation.
+
+## What enabling changes
+
+Like every plugin, `enable` copies the plugin into `~/.t3-bridge/plugins/boat-vm`, its skill folder into every skill folder of `config/targets.default.json`, and adds one marked block to every instruction file listed there (see the [mini-coding-team README](../mini-coding-team/README.md#what-enabling-changes) for the details).
+
+Each `start` then changes, outside the plugin:
+
+- T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: it adds the provider instance `boat-<vm>`, whose binary is the plugin's `bin/boat-provider.mjs`. T3 applies the change live, without a restart. Every write replaces the file atomically and keeps all its other keys. `stop` sets the instance to `enabled: false`; it stays in the file so the child thread keeps its provider's name;
+- `~/.t3-bridge/data/boat-vm/runs/`: one record per run (`<vm>.json`) and a folder with its relay's log, files 0600 in folders 0700;
+- your Boat account: one VM per delegation, of type `small`, named `t3-boat-vm-<random>`, without snapshots.
+
+A `start` that fails at any step deletes its VM and removes its instance before it reports the error.
+
+## Set up the models
+
+The plugin chooses no model. The worker on the VM uses the provider instance's driver, the model and the options of the target the lead passes to `start`. `start` waits until T3 lists `boat-<vm>` with that model, so the provider CLI on the VM must offer it.
+
+## How a chat behaves
+
+- Every delegation runs on a VM. The lead starts the VM, delegates to the returned target with isolation `shared`, and stops the VM after copying the result. A `start` takes a few minutes.
+- If `start` fails, the lead tells you its message and does not fall back to a worker on this machine.
+- The worker starts in an empty folder on the VM and clones the repository the brief names.
+
+### Working with mini-coding-team
+
+With both plugins enabled, the [mini-coding-team](../mini-coding-team) lead runs its workers on VMs: for each worker it calls `boat-vm.start` with the role's saved target and delegates to the returned one. Workers then clone the repository on their VM instead of using a worktree on this machine, so each project must be on a host the VM's `gh` can reach.
+
+## Change the models
+
+The model is the target the lead passes to `start`. With mini-coding-team, change it as that plugin's README says.
+
+## Disable it
+
+    t3-bridge disable boat-vm
+
+This removes the skill and the instruction block. Its `plugin.disabled` hook returns at once and starts, in the background, `boat-vm.stop` for every run whose VM is not deleted yet; it logs to `~/.t3-bridge/data/boat-vm/release.log`. The run records, `providers.json` and the disabled `boat-<vm>` instances in T3's settings stay.
+
+## Known limitations
+
+- Linux and T3 0.1.14 only.
+- The worker's thread folder is created on the VM at the same path as on this machine (`mkdir -p`, or `sudo -n install -d` when that fails), and the CLI starts there. Provider-specific handling of other workspace folders that a CLI announces later in its session is not done.
+- t3-boat's linked mode, a second T3 on the VM linked as a T3 environment, is not ported.
+- `request_secret` accepts only the arguments `label`, `reason`, `url`, `placeholder`, `delivery`, `value`, `timeoutMs` and `clientRequestId`; others, such as `fields`, are refused.
+- No VM snapshots and no VM reuse: every delegation gets a new VM.

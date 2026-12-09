@@ -4,9 +4,10 @@
 
 Unofficial. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
-t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets them call the plugin's commands as `t3-bridge call <name>`, and runs the plugin's hooks when T3 events happen. Two plugins come with it, and [Write your first plugin](docs/write-a-plugin.md) shows how to make your own:
+t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets them call the plugin's commands as `t3-bridge call <name>`, and runs the plugin's hooks when T3 events happen. Three plugins come with it, and [Write your first plugin](docs/write-a-plugin.md) shows how to make your own:
 
 - [mini-coding-team](examples/mini-coding-team): every new chat gets a team lead that runs a small coding team of native T3 subagents.
+- [boat-vm](examples/boat-vm): each subagent the lead delegates runs its provider process on its own fresh Boat VM, which is deleted after the result; works with mini-coding-team. Linux and T3 0.1.14.
 - [memroot](examples/memroot): agents search and save engineering memories in [memroot.dev](https://memroot.dev), a hosted memory service; saved memories leave the machine. Also an example of a plugin that logs in to an external service with OAuth.
 
 ## Requirements
