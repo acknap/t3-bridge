@@ -281,7 +281,7 @@ test("memroot: the other tool commands pass their input through and fill the def
     return result.output;
   };
   await expect("memroot.projects", undefined, "projects_list");
-  await expect("memroot.project-create", { name: "t3-bridge-test" }, "projects_create");
+  await expect("memroot.project-create", { name: "my-project" }, "projects_create");
   await expect("memroot.schema", {}, "memory_request_schema");
   // memroot.search and memroot.save build memroot's input from their short forms (tests below).
   await expect("memroot.archive", { memory_id: "m1" }, "memory_archive");
@@ -573,7 +573,7 @@ test("memroot: with no project, memory commands fail with a message naming memro
 
 // Short forms, git context and the usage log (spec "memroot ergonomics and usage stats", v1).
 
-const PROJECT = "0c71f51b-5b93-4980-ba9d-ca2bd25cdeb8";
+const PROJECT = "00000000-0000-0000-0000-000000000001";
 const KINDS = { decision: "architecture_decision", fix: "fix", failed_approach: "failed_approach", convention: "convention" };
 const usageLines = ctx => {
   const file = join(ctx.data, "usage.jsonl");

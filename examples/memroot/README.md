@@ -38,10 +38,10 @@ Log in once per machine, in a terminal on the machine where t3-bridge runs, not 
 After the sign-in, the command lists your memroot projects in the terminal and asks for the project every repository on this machine uses:
 
     Your memroot projects:
-      1. t3-bridge-test (current)
-      2. Amber Pond
+      1. my-project (current)
+      2. another-project
     Every repository on this machine will use the project you choose here.
-    Enter the number of a project, or the name of a new project to create, or press Enter to keep t3-bridge-test:
+    Enter the number of a project, or the name of a new project to create, or press Enter to keep my-project:
 
 Enter a number to select that project, or a name to create a project with that name (a name that already exists selects that project). Empty input keeps the current project when one is selected, and otherwise asks again. The choice becomes the global default ([Project](#project)), and the command ends with `{"loggedIn":true,...,"project":{"id":"...","name":"...","created":false}}`. Check it with `t3-bridge call memroot.status`. From then on every agent, in every repository, reads and writes that project without asking you.
 
