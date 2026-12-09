@@ -67,7 +67,7 @@ Then set the Boat environment, and T3's port if it is not 3773, in t3-bridge's c
 
 ## What enabling changes
 
-Like every plugin, `enable` copies the plugin into `~/.t3-bridge/plugins/boat-vm`, its skill folder into every skill folder of `config/targets.default.json`, and adds one marked block to every instruction file listed there (see the [mini-coding-team README](../mini-coding-team/README.md#what-enabling-changes) for the details).
+Like every plugin, `enable` copies the plugin into `~/.t3-bridge/plugins/boat-vm`, its skill folder into every skill folder of `config/targets.default.json`, and adds one marked block to every instruction file listed there; a conditional entry is written only when its agent's folder or file exists (see the [mini-coding-team README](../mini-coding-team/README.md#what-enabling-changes) and the [reference](../../docs/reference.md#skills-and-activation) for the details).
 
 Each `start` then changes, outside the plugin:
 
