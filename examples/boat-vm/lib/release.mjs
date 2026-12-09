@@ -2,9 +2,10 @@
 // instance is disabled, its provider processes and relay end, each verified), and the deletion of its VM, confirmed by
 // Boat. Both are recorded in the run record, each step's outcome before the next, so a release can always be resumed.
 import { boat } from "./boat.mjs";
-import { bridgeHome, delay, isObject, now, setting, signalProcess } from "./common.mjs";
+import { bridgeHome, checkVm, delay, isObject, now, setting, signalProcess } from "./common.mjs";
 import { stopRelay } from "./relay.mjs";
 import { loadRun, providers, releaseLock, RELEASED, updateRun } from "./runs.mjs";
+import { detachSessions } from "./sessions.mjs";
 import { disableInstance, removeInstance } from "./settings.mjs";
 
 const OPERATION = /^bdop_[a-zA-Z0-9]+$/;
@@ -139,9 +140,8 @@ export async function confirmDeletion(vm, home = bridgeHome()) {
     put({ status: "requested", operation: null, error: "Boat did not answer the deletion request" });
     throw new Error("Boat did not answer the deletion request for " + vm + ". Run boat-vm.stop again");
   }
+  // A failed operation stays recorded as the deletion's operation; the next stop moves it to `previous` and asks again.
   if ((await follow(answer.id, answer.status)) === "completed") return confirmed(answer.id);
-  previous.push(answer.id);
-  put({ status: "failed", operation: answer.id });
   throw new Error("Boat reports that deletion " + answer.id + " of " + vm + " failed. Run boat-vm.stop again to request a new one");
 }
 
@@ -169,4 +169,39 @@ export async function rollBack(vm, error, home = bridgeHome()) {
   } catch (failure) {
     process.stderr.write("Warning: the start of " + vm + " failed and was not rolled back: " + failure.message + "\n");
   }
+}
+
+/** A run's state as boat-vm.stop reports it. */
+function summary(record) {
+  const deletion = record.deletion;
+  return {
+    vm: record.vm, state: record.state, retirement: record.retirement?.status ?? null,
+    deletion: !deletion ? null : deletion.status === "confirmed" ? "deleted:" + (deletion.operation ?? "vm-absent") : deletion.status + (deletion.operation ? ":" + deletion.operation : ""),
+  };
+}
+
+/**
+ * boat-vm.stop: releases run `vm`. Its retirement and its VM deletion are recorded separately and each is attempted even
+ * when the other fails; running stop again finishes only what is left. One release of a run happens at a time.
+ */
+export async function stopRun(input, home = bridgeHome()) {
+  const vm = isObject(input) && typeof input.vm === "string" ? checkVm(input.vm) : (() => { throw new Error('boat-vm.stop expects {"vm": "<vm id>"}'); })();
+  loadRun(vm, home); // A run this machine knows, before any lock is taken for it.
+  return releaseLock(vm, "release of run " + vm, async () => {
+    let record = loadRun(vm, home);
+    if (RELEASED.has(record.state)) return { ...summary(record), message: vm + " was already released" };
+    let problems = [];
+    if (record.retirement?.status !== "done" || record.state !== "ended") problems = await endRun(vm, { detach: detachSessions, home });
+    let deletionError = null;
+    try { await confirmDeletion(vm, home); }
+    catch (error) { deletionError = error; }
+    record = loadRun(vm, home);
+    if (record.retirement?.status === "done" && record.deletion?.status === "confirmed") {
+      record = save(vm, "release record of run " + vm, { state: "deleted" }, home);
+      return summary(record);
+    }
+    const left = [...(deletionError ? ["the deletion of the VM is not confirmed: " + deletionError.message] : []),
+      ...(record.retirement?.status !== "done" ? ["its retirement on this machine is incomplete: " + (problems.length ? problems : record.retirement?.problems ?? []).join("; ")] : [])];
+    throw new Error(vm + " is not fully released; " + left.join("; ") + ". Run boat-vm.stop again");
+  }, home);
 }

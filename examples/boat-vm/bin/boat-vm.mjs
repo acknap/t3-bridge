@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { isPluginCheck } from "../lib/common.mjs";
 import { listRuns } from "../lib/list.mjs";
+import { stopRun } from "../lib/release.mjs";
 import { start } from "../lib/start.mjs";
 
 process.umask(0o077);
@@ -15,7 +16,7 @@ async function run(request) {
   if (name === "boat-vm.list") return listRuns();
   if (isPluginCheck()) return { check: true, message: name + " created and deleted no VM under plugin check" };
   if (name === "boat-vm.start") return start(request.input, request.plugin?.config, request.plugin?.dir);
-  throw new Error(name + " is not implemented yet");
+  return stopRun(request.input);
 }
 
 const respond = response => process.stdout.write(JSON.stringify(response) + "\n", () => process.exit(0));
