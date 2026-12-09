@@ -149,3 +149,47 @@ test("boat-vm.start finds a VM by its name when boat new prints no ID, and fails
   assert.equal(response.ok, false);
   assert.match(response.error.message, /t3-boat-vm-[0-9a-f]{12}/);
 });
+
+// Step 4: VM bootstrap -------------------------------------------------------------------------------------------------
+
+function hostAgentFiles(home) {
+  const skills = join(home, ".agentrc", "skills");
+  for (const [path, text] of [["boat-vm/SKILL.md", "own skill"], ["other/SKILL.md", "other skill"], ["other/scripts/run.sh", "#!/bin/sh\necho hi\n"], ["top.md", "top"]]) {
+    mkdirSync(join(skills, path, ".."), { recursive: true });
+    writeFileSync(join(skills, path), text, { mode: path.endsWith(".sh") ? 0o755 : 0o644 });
+  }
+  // Each block as t3-bridge writes it: "\n\n<!-- BEGIN t3-bridge:<id> -->\n...\n<!-- END t3-bridge:<id> -->\n".
+  const block = (id, text) => "\n\n<!-- BEGIN t3-bridge:" + id + " -->\n" + text + "\n<!-- END t3-bridge:" + id + " -->\n";
+  const instructions = "my rules\n" + block("other", "other block") + block("boat-vm", "own block") + block("third", "third block");
+  writeFileSync(join(home, ".agentrc", "INSTRUCTIONS.md"), instructions);
+}
+
+test("boat-vm.start checks the CLI login on the VM and copies the skills and instructions without boat-vm's own", async t => {
+  const h = await harness(t);
+  hostAgentFiles(h.home);
+  writeFileSync(join(h.boatRoot, "next-id"), "bx_boot1");
+  failBoat(h.boatRoot, [{ cmd: "forward", status: 9, times: 1000 }]);
+  await h.command("boat-vm.start", { target: SOURCE }, {}, { BOAT_VM_TUNNEL_WAIT_MS: "500" });
+  const vmHome = join(h.boatRoot, "bx_boot1", "home");
+  const skills = join(vmHome, ".agentrc", "skills");
+  assert.equal(readFileSync(join(skills, "other", "SKILL.md"), "utf8"), "other skill");
+  assert.equal(readFileSync(join(skills, "top.md"), "utf8"), "top");
+  assert.equal(readFileSync(join(skills, "other", "scripts", "run.sh"), "utf8"), "#!/bin/sh\necho hi\n");
+  assert.ok(statSync(join(skills, "other", "scripts", "run.sh")).mode & 0o100);
+  assert.equal(existsSync(join(skills, "boat-vm")), false);
+  assert.equal(readFileSync(join(vmHome, ".agentrc", "INSTRUCTIONS.md"), "utf8"),
+    "my rules\n\n\n<!-- BEGIN t3-bridge:other -->\nother block\n<!-- END t3-bridge:other -->\n\n\n<!-- BEGIN t3-bridge:third -->\nthird block\n<!-- END t3-bridge:third -->\n");
+  // T3's request_secret delivery folder exists at the same path on the VM.
+  assert.ok(statSync(vmPath(h.boatRoot, "bx_boot1", join(h.t3home, "userdata", "secrets", "files"))).isDirectory());
+  const login = boatCalls(h.boatRoot).find(call => call.args[0] === "ssh" && call.args[2].includes("boat-vm-login-check"));
+  assert.ok(login && login.args[2].endsWith("true"));
+});
+
+test("boat-vm.start fails with a clear message when the CLI on the VM is not logged in", async t => {
+  const h = await harness(t, { providers: { fakedriver: { cli: "fakecli", loginCheck: "exit 4", instructionFile: "~/.agentrc/INSTRUCTIONS.md", skillFolder: "~/.agentrc/skills" } } });
+  writeFileSync(join(h.boatRoot, "next-id"), "bx_nologin");
+  const response = await h.command("boat-vm.start", { target: SOURCE });
+  assert.equal(response.ok, false);
+  assert.match(response.error.message, /fakecli CLI on bx_nologin is not logged in.*loginCheck.*exit status 4/);
+  assert.equal(boatCalls(h.boatRoot).some(call => call.args[0] === "ssh" && call.args[2].includes("boat-vm-setup")), false);
+});
