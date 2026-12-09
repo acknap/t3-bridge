@@ -51,7 +51,9 @@ Choose a provider instance ID and model slug available on your T3 server, then s
 
 `run` uses the current directory by default and passes through `--provider`, `--model` and repeated `--option id=value` flags when supplied together as required by T3. A project registered through the T3 CLI may have no default model. Supply both flags for that project. Set `T3_BRIDGE_T3_BIN` to the absolute path of a particular CLI.
 
-Both target arrays come from [targets.default.json](../config/targets.default.json). Override either array in `$T3_BRIDGE_HOME/targets.json`. Paths are absolute, with support for `~` and environment variable expansion. Empty arrays disable writes to that kind of target. A collision with an existing skill directory fails activation. The bridge removes its own copied files and instruction blocks and preserves edits it finds in them. If removal fails because of filesystem permissions, fix the permissions and retry `disable` or `uninstall`.
+Both target arrays come from [targets.default.json](../config/targets.default.json). Override either array in `$T3_BRIDGE_HOME/targets.json`. Paths are absolute, with support for `~` and environment variable expansion. Empty arrays disable writes to that kind of target.
+
+The same file holds `providerCommands`, an object that maps a T3 driver to the command T3 runs for it by default, for example `{"<driver>": "<command>"}`. The defaults cover the drivers that T3 0.1.14 runs through their `binaryPath` setting. Each value is a non-empty string; any other `providerCommands` makes every command and hook fail with `Invalid target configuration: providerCommands`. A key you set in `$T3_BRIDGE_HOME/targets.json` replaces the whole default key, so to add one driver to `providerCommands`, copy the default entries you still need into your file. A collision with an existing skill directory fails activation. The bridge removes its own copied files and instruction blocks and preserves edits it finds in them. If removal fails because of filesystem permissions, fix the permissions and retry `disable` or `uninstall`.
 
 ## Commands and hook protocol
 
@@ -66,9 +68,16 @@ Every executable receives one JSON request on stdin.
   "type": "command",
   "name": "greeter.hello",
   "plugin": { "id": "greeter", "dir": "/plugins/greeter", "config": { "greeting": "Hi" } },
+  "targets": {
+    "skillFolders": ["/home/sam/.agents/skills"],
+    "instructionFiles": ["/home/sam/.agents/AGENTS.md"],
+    "providerCommands": { "<driver>": "<command>" }
+  },
   "input": { "recipient": "Sam" }
 }
 ~~~
+
+`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, and `providerCommands` (an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
 
 `plugin.dir` is the directory the plugin runs from, which is also the executable's working directory: its copy in `$T3_BRIDGE_HOME/plugins/<id>`, or, for a plugin enabled by path before t3-bridge copied plugins, the directory it was enabled from. Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
 
