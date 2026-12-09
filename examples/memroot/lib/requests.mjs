@@ -33,6 +33,7 @@ export const RANGES = {
 };
 
 export const SEARCH_FORM = '{"query": "<one sentence naming the symptom, component and code identifiers>", ' +
+  '"task": "<one sentence on the work you are doing>" (optional), ' +
   '"paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional)}';
 export const SAVE_FORM = '{"title": "<short title>", "lesson": "<the lesson in one or two sentences>", ' +
   '"kind": one of ' + MEMROOT_KINDS.map(kind => '"' + kind + '"').join(" | ") + ' (or "decision" for architecture_decision), ' +
@@ -69,11 +70,11 @@ function rejectUnknown(fail, input, allowed, nested) {
   for (const key of Object.keys(input)) if (!allowed.includes(key)) fail('Unknown key "' + key + '"');
 }
 
-/** The validated short form of memroot.search: { query, paths?, project? }. */
+/** The validated short form of memroot.search: { query, task?, paths?, project? }. */
 export function searchInput(input) {
   const { fail, text, paths } = checker("memroot.search", SEARCH_FORM, input);
-  rejectUnknown(fail, input, ["query", "paths", "project"], "retrieval_request");
-  return { query: text("query", true), paths: paths(), project: text("project", false) };
+  rejectUnknown(fail, input, ["query", "task", "paths", "project"], "retrieval_request");
+  return { query: text("query", true), task: text("task", false), paths: paths(), project: text("project", false) };
 }
 
 const kindList = () => "The kinds: " + MEMROOT_KINDS.join(", ") + ' (and "decision" for architecture_decision).';
@@ -124,8 +125,8 @@ export function saveInput(input) {
 export function retrievalRequest(search, git, key) {
   const request = { schema_version: 1, query: search.query };
   const context = {};
-  // retrieval_request has no field for the branch; context.task describes the caller's work.
-  if (git?.branch) context.task = "Work on git branch " + git.branch + " of this repository";
+  // context.task is the caller's own sentence on its work; without one the request has none.
+  if (search.task !== undefined) context.task = search.task;
   if (search.paths) context.paths = search.paths;
   if (Object.keys(context).length) request.context = context;
   if (git?.commit && key) {

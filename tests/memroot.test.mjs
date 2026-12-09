@@ -628,7 +628,7 @@ test("memroot: a short-form save of each kind sends a valid memory_request", { s
   assert.ok(keys.has(ctx.fake.state.calls.at(-1).arguments.idempotency_key));
 });
 
-test("memroot: inside a git repository search and save send the branch, HEAD and changed paths, never file contents", { skip: !hasScript }, async t => {
+test("memroot: inside a git repository search sends HEAD and changed paths, save also the branch, never file contents", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
   await ctx.call("memroot.project-use", { project: PROJECT });
   const repo = join(ctx.root, "repo");
@@ -650,7 +650,8 @@ test("memroot: inside a git repository search and save send the branch, HEAD and
   assert.equal(search.ok, true, search.message);
   const request = ctx.fake.state.calls.at(-1).arguments.retrieval_request;
   assert.deepEqual(request.git_state, { repository_entity_id: "github.com/acme/widget", commit_oid: head, changed_paths: changed });
-  assert.match(request.context.task, /feature\/context/);
+  // No task given: no context.task, and no sentence about the branch.
+  assert.equal(request.context, undefined);
 
   const save = await ctx.call("memroot.save", { title: "Widget build", lesson: "The widget builds with make.", paths: ["Makefile"], ...CHOSEN }, join(repo, "src"));
   assert.equal(save.ok, true, save.message);
@@ -686,7 +687,9 @@ test("memroot: old nested inputs and unknown keys fail with a message that shows
   const cases = [
     ["memroot.search", { retrieval_request: { schema_version: 1, query: "q" } }, searchForm, /retrieval_request/],
     ["memroot.search", { query: "q", project_id: PROJECT }, searchForm, /project_id/],
-    ["memroot.search", { query: "q", task: "x" }, searchForm, /task/],
+    ["memroot.search", { query: "q", task: 3 }, searchForm, /task/],
+    ["memroot.search", { query: "q", task: "" }, searchForm, /task/],
+    ["memroot.search", { query: "q", task: ["x"] }, searchForm, /task/],
     ["memroot.search", {}, searchForm, /query/],
     ["memroot.search", { query: "" }, searchForm, /query/],
     ["memroot.search", { query: "q", paths: "src" }, searchForm, /paths/],
@@ -994,4 +997,22 @@ test("memroot: supersedes sends a supersedes relation to that memory, and withou
   for (const supersedes of ["", "m".repeat(257), 42, null]) {
     assert.match(await refusedSave(ctx, { ...VALID_SAVE, supersedes }), /"supersedes"/, JSON.stringify(supersedes));
   }
+});
+
+test("memroot: search sends task as context.task, and no context.task without it, inside a git repository on a branch", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const repo = join(ctx.root, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "feature/task-context");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+  const task = "Fix the flaky login retry in the session module";
+  const withTask = await ctx.call("memroot.search", { query: "login retry reuses expired session", task, paths: ["src/session.ts"], project: PROJECT }, repo);
+  assert.equal(withTask.ok, true, withTask.message);
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments.retrieval_request.context, { task, paths: ["src/session.ts"] });
+  const withoutTask = await ctx.call("memroot.search", { query: "login retry reuses expired session", project: PROJECT }, repo);
+  assert.equal(withoutTask.ok, true, withoutTask.message);
+  const request = ctx.fake.state.calls.at(-1).arguments.retrieval_request;
+  assert.equal(request.context?.task, undefined);
+  assert.ok(!JSON.stringify(request.context ?? {}).includes("feature/task-context"));
+  assert.ok(request.git_state, "the git state is still sent");
 });
