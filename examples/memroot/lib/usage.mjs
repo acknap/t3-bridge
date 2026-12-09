@@ -1,8 +1,8 @@
 // The usage log $T3_BRIDGE_HOME/data/memroot/usage.jsonl: one JSON line per memroot.* call with
 // the time, the command, ok, the error code, the number of memories a search returned, the kind,
 // importance and confidence a successful save chose (with user_asked and supersedes when they
-// apply) and the T3 thread id. Query text, memory content, paths and memory ids are never written. The file keeps the newest 10 000
-// lines and is private to the user (0600). memroot.stats summarizes it.
+// apply) and the T3 thread id. Query text, memory content, paths and memory ids are never written.
+// The file keeps the newest 10 000 lines and is private to the user (0600). memroot.stats summarizes it.
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
