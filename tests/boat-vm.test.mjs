@@ -11,8 +11,11 @@ const writeJson = (file, value) => { mkdirSync(join(file, ".."), { recursive: tr
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
 const SOURCE = { providerInstanceId: "src", model: "model-a", options: { effort: "high" } };
 
-/** A machine with a fake Boat, a fake T3 and boat-vm's data folder, all in one temporary folder. */
-async function harness(t, { providers, settings } = {}) {
+/**
+ * A machine with a fake Boat, a fake T3 and boat-vm's data folder, all in one temporary folder. No provider file is
+ * written. `h.targets` is the `targets` field of every request, as the bridge sends it (paths expanded).
+ */
+async function harness(t, { settings } = {}) {
   const root = mkdtempSync(join(tmpdir(), "boat-vm-test-"));
   const home = join(root, "home");
   const bridge = join(home, ".t3-bridge");
@@ -25,19 +28,19 @@ async function harness(t, { providers, settings } = {}) {
   const builtins = [{ instanceId: "builtin-src", driver: "fakedriver", enabled: true, installed: true, status: "ready", models: [{ slug: "model-a" }] }];
   const t3 = await new FakeT3({ settingsPath, secretsDir: join(t3home, "userdata", "secrets", "files"), sessionToken, builtins }).start();
   writeJson(settingsPath, settings ?? { theme: "dark", nested: { keep: [1, 2, { x: "y" }] }, providerInstances: { src: { driver: "fakedriver", enabled: true, displayName: "Source" } } });
+  // The file earlier versions of the plugin read; nothing writes it unless a test does.
   const providersFile = join(bridge, "data", "boat-vm", "providers.json");
-  if (providers !== null) {
-    writeJson(providersFile, providers ?? {
-      fakedriver: { cli: "fakecli", loginCheck: "true", instructionFile: "~/.agentrc/INSTRUCTIONS.md", skillFolder: "~/.agentrc/skills", passEnv: ["PASS_ME"] },
-    });
-  }
+  const targets = {
+    skillFolders: [join(home, ".agentrc", "skills")], instructionFiles: [join(home, ".agentrc", "INSTRUCTIONS.md")],
+    providerCommands: { fakedriver: "fakecli" },
+  };
   const env = {
     PATH: tools + ":" + process.env.PATH, HOME: home, T3_BRIDGE_HOME: bridge, T3CODE_HOME: t3home,
     FAKE_BOAT_ROOT: boatRoot, FAKE_BOAT_COORD: home, FAKE_T3_ROOT: t3Root, LANG: "C",
     BOAT_VM_READY_WAIT_MS: "5000", BOAT_VM_TUNNEL_WAIT_MS: "10000", BOAT_VM_DELETE_WAIT_MS: "3000", BOAT_VM_POLL_MS: "100",
     BOAT_VM_GRACE_MS: "300", BOAT_VM_DETACH_WAIT_MS: "3000",
   };
-  const config = { environment: "test-env", t3Port: t3.port };
+  const config = { environment: "test-env", t3Port: t3.port, passEnv: "PASS_ME" };
 
   /** Runs one boat-vm command as the bridge does; resolves with its parsed response. */
   const command = (name, input = {}, overrides = {}, extraEnv = {}) => new Promise((resolvePromise, reject) => {
@@ -50,7 +53,7 @@ async function harness(t, { providers, settings } = {}) {
       try { resolvePromise({ code, stderr, ...JSON.parse(stdout) }); }
       catch { reject(new Error("exit " + code + "; stdout " + stdout + "; stderr " + stderr)); }
     });
-    child.stdin.end(JSON.stringify({ apiVersion: 1, type: "command", name, plugin: { id: "boat-vm", dir: plugin, config: { ...config, ...overrides } }, input }) + "\n");
+    child.stdin.end(JSON.stringify({ apiVersion: 1, type: "command", name, plugin: { id: "boat-vm", dir: plugin, config: { ...config, ...overrides } }, targets: h.targets, input }) + "\n");
   });
 
   t.after(async () => {
@@ -65,18 +68,20 @@ async function harness(t, { providers, settings } = {}) {
     await t3.close();
     rmSync(root, { recursive: true, force: true });
   });
-  return { root, home, bridge, t3home, settingsPath, tools, boatRoot, t3Root, t3, env, config, command, providersFile, sessionToken };
+  const h = { root, home, bridge, t3home, settingsPath, tools, boatRoot, t3Root, t3, env, config, command, providersFile, sessionToken, targets };
+  return h;
 }
 
-// Step 2: input, config and providers.json -------------------------------------------------------------------------
+// Input, config and the command name ------------------------------------------------------------------------------
 
-test("boat-vm.start refuses a missing environment, providers.json or entry, or an invalid target, before any Boat call", async t => {
+test("boat-vm.start refuses a missing environment, an unknown command or source, or an invalid target, before any Boat call", async t => {
   const h = await harness(t);
   const refused = async (input, overrides, pattern) => {
     const response = await h.command("boat-vm.start", input, overrides);
     assert.equal(response.ok, false, JSON.stringify(response));
     assert.match(response.error.message, pattern);
   };
+  const sourceEntry = config => writeJson(h.settingsPath, { providerInstances: { src: { driver: "fakedriver", enabled: true, ...(config ? { config } : {}) } } });
   await refused({ target: SOURCE }, { environment: "" }, /environment.*empty|Boat environment/i);
   await refused({ target: SOURCE }, { environment: "   " }, /environment/i);
   await refused({}, {}, /target.*object/);
@@ -86,22 +91,55 @@ test("boat-vm.start refuses a missing environment, providers.json or entry, or a
   await refused({ target: { ...SOURCE, options: [{ id: "effort" }] } }, {}, /options/);
   await refused({ target: { ...SOURCE, providerInstanceId: "absent" } }, {}, /absent.*not.*(found|known)/i);
   await refused({ target: SOURCE }, { t3Port: 0 }, /t3Port/);
+  await refused({ target: SOURCE }, { passEnv: "bad-name" }, /passEnv.*bad-name/);
+  await refused({ target: SOURCE }, { passEnv: "OK, A=B" }, /passEnv.*A=B/);
+  await refused({ target: SOURCE }, { passEnv: ["PASS_ME"] }, /passEnv/);
 
-  writeJson(h.providersFile, { otherdriver: { cli: "x", loginCheck: "true", instructionFile: "/a", skillFolder: "/b" } });
-  await refused({ target: SOURCE }, {}, /fakedriver.*providers\.json|providers\.json.*fakedriver/);
-  // A built-in instance that settings.json does not list is found through T3's server.getConfig.
-  await refused({ target: { ...SOURCE, providerInstanceId: "builtin-src" } }, {}, /fakedriver.*providers\.json|providers\.json.*fakedriver/);
-  writeJson(h.providersFile, { fakedriver: { cli: "fakecli", loginCheck: "true", instructionFile: "/a" } });
-  await refused({ target: SOURCE }, {}, /skillFolder/);
-  writeJson(h.providersFile, { fakedriver: { cli: "fake cli; rm", loginCheck: "true", instructionFile: "/a", skillFolder: "/b" } });
-  await refused({ target: SOURCE }, {}, /cli/);
-  writeJson(h.providersFile, { fakedriver: { cli: "fakecli", loginCheck: "true", instructionFile: "/a", skillFolder: "/b", passEnv: ["A=B"] } });
-  await refused({ target: SOURCE }, {}, /passEnv/);
-  writeFileSync(h.providersFile, "{not json");
-  await refused({ target: SOURCE }, {}, /providers\.json/);
-  rmSync(h.providersFile);
-  await refused({ target: SOURCE }, {}, /providers\.json.*(not found|does not exist|missing)/i);
+  // A driver with no binaryPath and no providerCommands entry: the decided message, with the real driver and path.
+  h.targets.providerCommands = { otherdriver: "othercli" };
+  const unknown = "no command is known for T3 driver fakedriver: add \"providerCommands\": {\"fakedriver\": \"<command>\"} to " + join(h.bridge, "targets.json");
+  for (const source of ["src", "builtin-src"]) {
+    // A built-in instance that settings.json does not list is found through T3's server.getConfig.
+    const response = await h.command("boat-vm.start", { target: { ...SOURCE, providerInstanceId: source } });
+    assert.equal(response.ok, false, JSON.stringify(response));
+    assert.equal(response.error.message, unknown);
+  }
+  // A command name that is not a plain command, from either source.
+  h.targets.providerCommands = { fakedriver: "fake cli; rm" };
+  await refused({ target: SOURCE }, {}, /command.*fake cli; rm/);
+  h.targets.providerCommands = { fakedriver: "fakecli" };
+  sourceEntry({ binaryPath: "/opt/x/bad name" });
+  await refused({ target: SOURCE }, {}, /command.*bad name/);
+  // A source instance that runs on a VM itself: its binary is boat-vm's own wrapper.
+  sourceEntry({ binaryPath: join(plugin, "bin", "boat-provider.mjs") });
+  await refused({ target: SOURCE }, {}, /src.*boat-vm|boat-vm.*src/);
+  sourceEntry({ binaryPath: "/elsewhere/plugins/boat-vm/bin/boat-provider.mjs" });
+  await refused({ target: SOURCE }, {}, /src.*boat-vm|boat-vm.*src/);
   assert.deepEqual(boatCalls(h.boatRoot), []);
+});
+
+test("boat-vm.start needs no provider file: the command is the base name of the source's binaryPath, else the driver's providerCommands entry", async t => {
+  const h = await harness(t);
+  const started = async vm => {
+    writeFileSync(join(h.boatRoot, "next-id"), vm);
+    const response = await h.command("boat-vm.start", { target: SOURCE });
+    assert.equal(response.ok, true, JSON.stringify(response));
+    return readJson(join(h.bridge, "data", "boat-vm", "runs", vm + ".json"));
+  };
+  assert.equal(existsSync(h.providersFile), false);
+  assert.equal((await started("bx_table")).cli, "fakecli");
+  // An existing provider file of an earlier version is ignored.
+  writeJson(h.providersFile, { fakedriver: { cli: "othercli", loginCheck: "false", instructionFile: "/a", skillFolder: "/b", passEnv: ["X"] } });
+  const ignored = await started("bx_ignored");
+  assert.equal(ignored.cli, "fakecli");
+  assert.deepEqual(ignored.passEnv, ["PASS_ME"]);
+  // The source instance's binaryPath wins over the table.
+  const settings = readJson(h.settingsPath);
+  settings.providerInstances.src.config = { binaryPath: "/opt/x/customcli" };
+  writeJson(h.settingsPath, settings);
+  assert.equal((await started("bx_binary")).cli, "customcli");
+  h.targets.providerCommands = {};
+  assert.equal((await started("bx_binaryonly")).cli, "customcli");
 });
 
 // Step 3: VM creation and run record ----------------------------------------------------------------------------------
@@ -164,12 +202,23 @@ function hostAgentFiles(home) {
   writeFileSync(join(home, ".agentrc", "INSTRUCTIONS.md"), instructions);
 }
 
-test("boat-vm.start checks the CLI login on the VM and copies the skills and instructions without boat-vm's own", async t => {
+test("boat-vm.start copies every target skill folder and instruction file that exists, without boat-vm's own skill and block", async t => {
   const h = await harness(t);
   hostAgentFiles(h.home);
+  // A second skill folder and instruction file, under the home folder and outside it.
+  const outside = join(h.root, "outside");
+  mkdirSync(join(outside, "skills", "extra"), { recursive: true });
+  writeFileSync(join(outside, "skills", "extra", "SKILL.md"), "extra skill");
+  mkdirSync(join(outside, "skills", "boat-vm"));
+  writeFileSync(join(outside, "skills", "boat-vm", "SKILL.md"), "own skill");
+  mkdirSync(join(h.home, ".second"));
+  writeFileSync(join(h.home, ".second", "RULES.md"), "second rules\n\n\n<!-- BEGIN t3-bridge:boat-vm -->\nown block\n<!-- END t3-bridge:boat-vm -->\n");
+  h.targets.skillFolders = [join(h.home, ".agentrc", "skills"), join(h.home, ".missing", "skills"), join(outside, "skills")];
+  h.targets.instructionFiles = [join(h.home, ".agentrc", "INSTRUCTIONS.md"), join(h.home, ".missing", "RULES.md"), join(h.home, ".second", "RULES.md")];
   writeFileSync(join(h.boatRoot, "next-id"), "bx_boot1");
   failBoat(h.boatRoot, [{ cmd: "forward", status: 9, times: 1000 }]);
-  await h.command("boat-vm.start", { target: SOURCE }, {}, { BOAT_VM_TUNNEL_WAIT_MS: "500" });
+  // The fake VM maps this machine's home folder and the outside folder to its own copies of those absolute paths.
+  await h.command("boat-vm.start", { target: SOURCE }, {}, { BOAT_VM_TUNNEL_WAIT_MS: "500", FAKE_BOAT_COORD: h.home + ":" + outside });
   const vmHome = join(h.boatRoot, "bx_boot1", "home");
   const skills = join(vmHome, ".agentrc", "skills");
   assert.equal(readFileSync(join(skills, "other", "SKILL.md"), "utf8"), "other skill");
@@ -179,19 +228,18 @@ test("boat-vm.start checks the CLI login on the VM and copies the skills and ins
   assert.equal(existsSync(join(skills, "boat-vm")), false);
   assert.equal(readFileSync(join(vmHome, ".agentrc", "INSTRUCTIONS.md"), "utf8"),
     "my rules\n\n\n<!-- BEGIN t3-bridge:other -->\nother block\n<!-- END t3-bridge:other -->\n\n\n<!-- BEGIN t3-bridge:third -->\nthird block\n<!-- END t3-bridge:third -->\n");
+  assert.equal(readFileSync(join(vmHome, ".second", "RULES.md"), "utf8"), "second rules\n");
+  // Targets under the home folder land under the VM user's home, not at this machine's absolute path.
+  assert.equal(existsSync(vmPath(h.boatRoot, "bx_boot1", join(h.home, ".agentrc"))), false);
+  // A target outside the home folder lands at the same absolute path on the VM.
+  const outsideSkills = vmPath(h.boatRoot, "bx_boot1", join(outside, "skills"));
+  assert.equal(readFileSync(join(outsideSkills, "extra", "SKILL.md"), "utf8"), "extra skill");
+  assert.equal(existsSync(join(outsideSkills, "boat-vm")), false);
+  // Missing targets are skipped.
+  assert.equal(existsSync(join(vmHome, ".missing")), false);
   // T3's request_secret delivery folder exists at the same path on the VM.
   assert.ok(statSync(vmPath(h.boatRoot, "bx_boot1", join(h.t3home, "userdata", "secrets", "files"))).isDirectory());
-  const login = boatCalls(h.boatRoot).find(call => call.args[0] === "ssh" && call.args[2].includes("boat-vm-login-check"));
-  assert.ok(login && login.args[2].endsWith("true"));
-});
-
-test("boat-vm.start fails with a clear message when the CLI on the VM is not logged in", async t => {
-  const h = await harness(t, { providers: { fakedriver: { cli: "fakecli", loginCheck: "exit 4", instructionFile: "~/.agentrc/INSTRUCTIONS.md", skillFolder: "~/.agentrc/skills" } } });
-  writeFileSync(join(h.boatRoot, "next-id"), "bx_nologin");
-  const response = await h.command("boat-vm.start", { target: SOURCE });
-  assert.equal(response.ok, false);
-  assert.match(response.error.message, /fakecli CLI on bx_nologin is not logged in.*loginCheck.*exit status 4/);
-  assert.equal(boatCalls(h.boatRoot).some(call => call.args[0] === "ssh" && call.args[2].includes("boat-vm-setup")), false);
+  assert.equal(boatCalls(h.boatRoot).some(call => call.args[0] === "ssh" && /login/.test(call.args[2])), false);
 });
 
 // Step 5: provider registration, readiness and rollback ------------------------------------------------------------
@@ -246,7 +294,6 @@ test("a failure at each step of boat-vm.start deletes the VM, removes the instan
   const userdata = join(h.settingsPath, "..");
   const steps = {
     new: { prepare: () => writeFileSync(join(h.boatRoot, "new-status"), "1"), undo: () => rmSync(join(h.boatRoot, "new-status")), error: /boat new failed/ },
-    login: { prepare: () => writeJson(h.providersFile, { fakedriver: { cli: "fakecli", loginCheck: "false", instructionFile: "~/i.md", skillFolder: "~/s" } }), error: /not logged in/ },
     copy: { prepare: () => failBoat(h.boatRoot, [{ cmd: "ssh", contains: "boat-vm-setup", status: 5 }]), error: /Copying the skills.*exit status 5/ },
     relay: { prepare: vm => mkdirSync(join(h.bridge, "data", "boat-vm", "runs", vm, "relay.sock", "blocker"), { recursive: true }), error: /relay of boat-vm run bx_failrelay exited before it answered/ },
     tunnel: { prepare: () => writeFileSync(join(h.boatRoot, "forward-fail"), ""), undo: () => rmSync(join(h.boatRoot, "forward-fail")), env: { BOAT_VM_TUNNEL_WAIT_MS: "1500" }, error: /cannot reach the run's relay/ },
@@ -255,7 +302,6 @@ test("a failure at each step of boat-vm.start deletes the VM, removes the instan
   };
   for (const [step, { prepare, undo, env = {}, error }] of Object.entries(steps)) {
     const vm = "bx_fail" + step;
-    writeJson(h.providersFile, { fakedriver: { cli: "fakecli", loginCheck: "true", instructionFile: "~/i.md", skillFolder: "~/s" } });
     writeFileSync(join(h.boatRoot, "next-id"), vm);
     prepare(vm);
     const response = await h.command("boat-vm.start", { target: SOURCE }, {}, env);
@@ -322,9 +368,30 @@ test("the wrapper runs the CLI on the VM with the same arguments, folder and pas
   const [entry] = cliLog(h, "bx_wrap1");
   assert.deepEqual(entry.args, ["--stderr", "--exit", "3", "a b", "it's"]);
   assert.equal(entry.cwd, vmPath(h.boatRoot, "bx_wrap1", folder));
-  assert.deepEqual(entry.passed, { T3CODE_THREAD_ID: "thread-1", PASS_ME: "passed value" });
+  assert.deepEqual(entry.passed, { T3CODE_THREAD_ID: "thread-1", PASS_ME: "passed value", OTHER: null });
   assert.equal(entry.env.includes("NOT_PASSED"), false);
   assert.equal(entry.env.includes("BOAT_VM_RUN"), false);
+});
+
+test("the plugin config passEnv names the variables the wrapper passes to the VM, besides T3CODE_THREAD_ID", async t => {
+  const h = await harness(t);
+  const env = { T3CODE_THREAD_ID: "thread-2", PASS_ME: "one", OTHER: "two" };
+  const passed = async (vm, overrides) => {
+    writeFileSync(join(h.boatRoot, "next-id"), vm);
+    const response = await h.command("boat-vm.start", { target: SOURCE }, overrides);
+    assert.equal(response.ok, true, JSON.stringify(response));
+    const run = await wrapper(h, vm, ["--exit", "0"], { env }).done;
+    assert.equal(run.code, 0, run.stderr);
+    return cliLog(h, vm)[0].passed;
+  };
+  assert.deepEqual(await passed("bx_env1", { passEnv: "PASS_ME, OTHER" }), { T3CODE_THREAD_ID: "thread-2", PASS_ME: "one", OTHER: "two" });
+  assert.deepEqual(await passed("bx_env2", { passEnv: " OTHER\tPASS_ME,," }), { T3CODE_THREAD_ID: "thread-2", PASS_ME: "one", OTHER: "two" });
+  // The default passes nothing else.
+  assert.deepEqual(await passed("bx_env3", { passEnv: undefined }), { T3CODE_THREAD_ID: "thread-2", PASS_ME: null, OTHER: null });
+  assert.deepEqual(await passed("bx_env4", { passEnv: "" }), { T3CODE_THREAD_ID: "thread-2", PASS_ME: null, OTHER: null });
+  // A name that is set nowhere is not passed.
+  assert.deepEqual(await passed("bx_env5", { passEnv: "PASS_ME UNSET_NAME" }), { T3CODE_THREAD_ID: "thread-2", PASS_ME: "one", OTHER: null });
+  assert.equal(cliLog(h, "bx_env5")[0].env.includes("UNSET_NAME"), false);
 });
 
 test("the wrapper hands the VM the relay URL and an opaque credential, never T3's MCP token, and fails closed on a leftover token", async t => {
@@ -691,6 +758,8 @@ test("disable boat-vm returns at once and a detached release then stops every ru
   const h = await harness(t);
   assert.equal((await bridgeCli(h, ["install"])).code, 0);
   writeJson(join(h.bridge, "config.json"), { plugins: { "boat-vm": { environment: "test-env", t3Port: h.t3.port } } });
+  // The bridge sends these targets to boat-vm: the command of the fake driver comes from them.
+  writeJson(join(h.bridge, "targets.json"), { skillFolders: ["~/.agentrc/skills"], instructionFiles: ["~/.agentrc/INSTRUCTIONS.md"], providerCommands: { fakedriver: "fakecli" } });
   assert.equal((await bridgeCli(h, ["enable", "boat-vm"])).code, 0);
   for (const vm of ["bx_dis1", "bx_dis2", "bx_dis3"]) {
     writeFileSync(join(h.boatRoot, "next-id"), vm);

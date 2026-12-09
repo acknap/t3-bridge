@@ -2,7 +2,7 @@
 // The binary of a run's T3 provider instance boat-<vm>: T3 starts it exactly as it would start the provider CLI, for
 // sessions and for its own probes (`--version` and the rest), with BOAT_VM_RUN naming the run. The same arguments run
 // the run's CLI on the VM through `boat ssh`, in the same folder, with standard input, output and error passed through
-// and the exit status relayed. Only T3CODE_THREAD_ID and the variables providers.json lists in passEnv reach the VM.
+// and the exit status relayed. Only T3CODE_THREAD_ID and the variables the plugin config passEnv names reach the VM.
 // Frames that hand the CLI T3's MCP endpoint are rewritten to the run's relay on the VM (lib/frames.mjs); T3's token
 // never leaves this machine, and a frame that would carry it is not sent: the wrapper ends the session with an error.
 import { basename, dirname, join } from "node:path";

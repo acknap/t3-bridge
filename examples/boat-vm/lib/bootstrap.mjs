@@ -1,18 +1,22 @@
-// What `start` sets up on a new VM: the provider CLI's login is checked, and the host's skill folder and instruction
-// file for the driver are copied to the same paths on the VM, without boat-vm's own skill and instruction block.
+// What `start` sets up on a new VM: every skill folder and instruction file of the bridge's targets that exists on
+// this machine is copied to the VM, without boat-vm's own skill and instruction block. A target under this machine's
+// home folder goes to the same path under the VM user's home; any other target goes to the same absolute path.
 // The folder T3 writes request_secret delivery files to is created at the same path on the VM.
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { remote } from "./boat.mjs";
 import { PLUGIN_ID } from "./common.mjs";
 
 export const quote = text => "'" + String(text).replaceAll("'", "'\\''") + "'";
 
-/** A path of providers.json on this machine. */
-export const hostPath = path => path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
-/** The same path as a shell word on the VM: `~/` is the VM user's home. */
-export const vmPath = path => path.startsWith("~/") ? '"$HOME"/' + quote(path.slice(2)) : quote(path);
+/** Where the target `path` of this machine goes on the VM, as a shell word: `"$HOME"/...` under the home folder. */
+export function vmPath(path, home = homedir()) {
+  const inside = relative(home, path);
+  if (inside === "") return '"$HOME"';
+  if (inside !== ".." && !inside.startsWith("../") && !isAbsolute(inside)) return '"$HOME"/' + quote(inside);
+  return quote(path);
+}
 
 /** A shell command that creates `folder` (a shell word), with mode 0700, falling back to `sudo -n install -d`. */
 export function makeFolder(folder) {
@@ -44,33 +48,53 @@ function copyFolder(source, target, skip, depth = 0) {
   return script;
 }
 
-const exists = path => { try { lstatSync(path); return true; } catch { return false; } };
+/** Whether `path` is a folder (kind "folder") or a file (kind "file") on this machine. */
+function present(path, kind) {
+  try {
+    const stat = statSync(path);
+    return kind === "folder" ? stat.isDirectory() : stat.isFile();
+  } catch {
+    return false;
+  }
+}
 
-/** The setup script for the VM: the secrets folder (named by $secrets, set by the command), the skills and the instruction file. */
-export function setupScript(record, provider) {
+/** The bridge's target paths of one kind: absolute paths, each once. */
+function paths(targets, key) {
+  const value = targets?.[key] ?? [];
+  if (!Array.isArray(value) || !value.every(path => typeof path === "string" && isAbsolute(path) && !/[\0\n]/.test(path))) {
+    throw new Error("The request's targets." + key + " must be a list of absolute paths");
+  }
+  return [...new Set(value)];
+}
+
+/**
+ * The copies for the VM: [{kind, source, destination}] for every target that exists here; `destination` is a shell
+ * word. Absolute paths of this machine travel in the command, as the variables the setup script names.
+ */
+export function copies(targets) {
+  const found = [];
+  for (const [kind, key] of [["folder", "skillFolders"], ["file", "instructionFiles"]]) {
+    for (const source of paths(targets, key)) if (present(source, kind)) found.push({ kind, source, destination: vmPath(source) });
+  }
+  return found;
+}
+
+/** The setup script for the VM: the secrets folder ($secrets), then each copy to its destination ($target<n>). */
+export function setupScript(found) {
   let script = "set -eu\numask 077\n";
   script += makeFolder('"$secrets"') + '\nchmod 700 "$secrets"\n';
-  const skills = hostPath(provider.skillFolder);
-  if (exists(skills)) {
-    script += "dest=" + vmPath(provider.skillFolder) + "\n" + makeFolder('"$dest"') + "\n" + copyFolder(skills, '"$dest"', PLUGIN_ID);
-  }
-  const instructions = hostPath(provider.instructionFile);
-  if (exists(instructions)) {
-    script += "file=" + vmPath(provider.instructionFile) + "\n" + makeFolder('"$(dirname "$file")"') + "\n";
-    script += writeFile('"$file"', Buffer.from(withoutOwnBlock(readFileSync(instructions, "utf8"))), 0o600);
+  for (const [index, { kind, source }] of found.entries()) {
+    const target = '"$target' + index + '"';
+    if (kind === "folder") script += makeFolder(target) + "\n" + copyFolder(source, target, PLUGIN_ID);
+    else script += makeFolder('"$(dirname ' + target + ')"') + "\n" + writeFile(target, Buffer.from(withoutOwnBlock(readFileSync(source, "utf8"))), 0o600);
   }
   return script;
 }
 
-export function checkLogin(record, provider) {
-  try {
-    remote(record.vm, ': boat-vm-login-check; export PATH="$HOME/.local/bin:$PATH"; ' + provider.loginCheck, { what: "The login check", timeout: 120_000 });
-  } catch (error) {
-    throw new Error("The " + provider.cli + " CLI on " + record.vm + " is not logged in: its loginCheck from providers.json failed (" + error.message + "). Check that the Boat environment " + record.environment + " supplies its login");
-  }
-}
-
-export function copySetup(record, provider) {
+export function copySetup(record, targets) {
+  const found = copies(targets);
+  const variables = found.map(({ destination }, index) => "target" + index + "=" + destination + "; ").join("");
+  const names = found.map((_, index) => " target" + index).join("");
   // Absolute paths of this machine travel in the command, the file contents on standard input.
-  remote(record.vm, ": boat-vm-setup; secrets=" + quote(record.secretsDir) + "; export secrets; sh -s", { input: setupScript(record, provider), what: "Copying the skills and instructions", timeout: 300_000 });
+  remote(record.vm, ": boat-vm-setup; secrets=" + quote(record.secretsDir) + "; " + variables + "export secrets" + names + "; sh -s", { input: setupScript(found), what: "Copying the skills and instructions", timeout: 300_000 });
 }

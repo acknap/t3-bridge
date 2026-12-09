@@ -16,6 +16,7 @@
   },
   "config": {
     "environment": { "type": "string", "description": "Name of the Boat environment new VMs are created in; it supplies the provider logins and gh", "default": "" },
-    "t3Port": { "type": "number", "description": "Loopback port of this machine's T3 server", "default": 3773 }
+    "t3Port": { "type": "number", "description": "Loopback port of this machine's T3 server", "default": 3773 },
+    "passEnv": { "type": "string", "description": "Names of this machine's environment variables the provider process on the VM also gets, separated by commas or spaces; T3CODE_THREAD_ID always passes", "default": "" }
   }
 }

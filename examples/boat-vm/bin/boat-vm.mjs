@@ -15,7 +15,7 @@ async function run(request) {
   }
   if (name === "boat-vm.list") return listRuns();
   if (isPluginCheck()) return { check: true, message: name + " created and deleted no VM under plugin check" };
-  if (name === "boat-vm.start") return start(request.input, request.plugin?.config, request.plugin?.dir);
+  if (name === "boat-vm.start") return start(request.input, request.plugin?.config, request.plugin?.dir, request.targets);
   return stopRun(request.input);
 }
 

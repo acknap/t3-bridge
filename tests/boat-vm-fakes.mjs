@@ -2,9 +2,9 @@
 // a T3 server (WebSocket RPC, MCP endpoint and its state database). Nothing here reaches Boat or a real T3.
 //
 // A "VM" is the folder FAKE_BOAT_ROOT/<vm>. `boat ssh` runs the command with `sh` in its `home` folder, with HOME set
-// to it and FAKE_BOAT_ROOT/vmtools first on PATH; every occurrence of FAKE_BOAT_COORD (this machine's home) in the
-// command is moved under the VM's `coord` folder, so a file written "at the same absolute path on the VM" lands in the
-// VM folder. Every call is logged to FAKE_BOAT_ROOT/calls (arguments, whether BOAT_NO_UPDATE=1, and for ssh the names
+// to it and FAKE_BOAT_ROOT/vmtools first on PATH; every occurrence of FAKE_BOAT_COORD (this machine's home, or several
+// folders separated by ":") in the command is moved under the VM's `coord` folder, so a file written "at the same
+// absolute path on the VM" lands in the VM folder. Every call is logged to FAKE_BOAT_ROOT/calls (arguments, whether BOAT_NO_UPDATE=1, and for ssh the names
 // of its environment variables, never their values); ssh input is kept in FAKE_BOAT_ROOT/ssh-input/<n>.
 // FAKE_BOAT_ROOT/fail.json holds failure rules: [{"cmd": "ssh", "contains": "text", "status": 1, "times": 1}].
 import { createHash, randomBytes } from "node:crypto";
@@ -54,7 +54,8 @@ switch (args[0]) {
     writeFileSync(input, "");
     // A real boat ssh passes none of this machine's environment to the VM.
     const env = { HOME: home, PATH: join(root, "vmtools") + ":" + process.env.PATH, LANG: "C" };
-    const child = spawn("/bin/sh", ["-c", command.replaceAll(coord, join(root, vm, "coord") + coord)], { env, cwd: home, stdio: ["pipe", "inherit", "inherit"] });
+    const mapped = coord.split(":").reduce((text, folder) => text.replaceAll(folder, join(root, vm, "coord") + folder), command);
+    const child = spawn("/bin/sh", ["-c", mapped], { env, cwd: home, stdio: ["pipe", "inherit", "inherit"] });
     process.stdin.on("data", data => { appendFileSync(input, data); child.stdin.write(data); });
     process.stdin.on("end", () => child.stdin.end());
     child.stdin.on("error", () => {});
@@ -158,7 +159,7 @@ import { join } from "node:path";
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("fakecli 9.9.9"); process.exit(0); }
 const log = entry => appendFileSync(join(process.env.HOME, "cli.log"), JSON.stringify(entry) + "\n");
-log({ args, cwd: process.cwd(), env: Object.keys(process.env).sort(), passed: Object.fromEntries(["T3CODE_THREAD_ID", "PASS_ME"].map(name => [name, process.env[name] ?? null])) });
+log({ args, cwd: process.cwd(), env: Object.keys(process.env).sort(), passed: Object.fromEntries(["T3CODE_THREAD_ID", "PASS_ME", "OTHER"].map(name => [name, process.env[name] ?? null])) });
 if (args.includes("--stderr")) process.stderr.write("cli-stderr\n");
 if (args.includes("--exit")) process.exit(Number(args[args.indexOf("--exit") + 1]));
 let rest = "";

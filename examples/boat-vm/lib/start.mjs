@@ -1,14 +1,13 @@
 // boat-vm.start: one fresh Boat VM for one delegation, and the T3 provider instance that runs on it.
 import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { checkLogin, copySetup } from "./bootstrap.mjs";
+import { basename, dirname, join } from "node:path";
+import { copySetup } from "./bootstrap.mjs";
 import { createVm, remote } from "./boat.mjs";
-import { delay, instanceId, isObject, isText, now, setting } from "./common.mjs";
+import { bridgeHome, delay, instanceId, isObject, isText, now, setting } from "./common.mjs";
 import { ensureRelay } from "./relay.mjs";
 import { rollBack } from "./release.mjs";
 import { ACTIVE, saveRun, updateRun } from "./runs.mjs";
-import { providerEntry } from "./providers.mjs";
 import { readSettings, setInstance, settingsPath } from "./settings.mjs";
 import { providerRows, rowModels } from "./t3.mjs";
 
@@ -31,7 +30,12 @@ export function parseTarget(input) {
   return { providerInstanceId: target.providerInstanceId, model: target.model, ...(options === undefined ? {} : { options }) };
 }
 
-/** The plugin config `start` needs: a non-empty Boat environment and T3's port. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * The plugin config `start` needs: a non-empty Boat environment, T3's port and passEnv, the host variables the wrapper
+ * passes to the VM (names separated by commas or spaces).
+ */
 export function parseConfig(config) {
   const environment = typeof config?.environment === "string" ? config.environment.trim() : "";
   if (!environment) {
@@ -39,28 +43,61 @@ export function parseConfig(config) {
   }
   const t3Port = config?.t3Port ?? 3773;
   if (!Number.isInteger(t3Port) || t3Port < 1 || t3Port > 65535) throw new Error("The boat-vm config t3Port must be a TCP port number");
-  return { environment, t3Port };
+  const raw = config?.passEnv ?? "";
+  if (typeof raw !== "string") throw new Error("The boat-vm config passEnv must be a string of environment variable names separated by commas or spaces");
+  const passEnv = [...new Set(raw.split(/[\s,]+/).filter(Boolean))];
+  const invalid = passEnv.find(name => !ENV_NAME.test(name));
+  if (invalid !== undefined) throw new Error("The boat-vm config passEnv holds " + JSON.stringify(invalid) + ", which is not an environment variable name");
+  return { environment, t3Port, passEnv };
 }
 
-/** The driver of the source instance: settings.json providerInstances, else T3's server.getConfig rows. */
-export async function sourceDriver(instance, path, t3Port) {
+/** The source instance's driver and its binaryPath (null when unset): settings.json providerInstances, else T3's server.getConfig rows. */
+export async function sourceInstance(instance, path, t3Port) {
   const entry = readSettings(path).providerInstances?.[instance];
   if (entry !== undefined) {
     if (!isText(entry?.driver)) throw new Error(path + ": provider instance " + instance + " has no driver");
-    return entry.driver;
+    const binaryPath = isObject(entry.config) && isText(entry.config.binaryPath) ? entry.config.binaryPath.trim() : null;
+    return { driver: entry.driver, binaryPath };
   }
   const row = (await providerRows(t3Port, 20_000)).find(row => row.instanceId === instance);
   if (!row) throw new Error("Provider instance " + instance + " is not found in " + path + " or in T3's provider list");
   if (!isText(row.driver)) throw new Error("T3 lists provider instance " + instance + " without a driver");
-  return row.driver;
+  return { driver: row.driver, binaryPath: null };
 }
 
-export async function start(input, config, pluginDir) {
+const COMMAND = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
+
+/**
+ * The command the wrapper runs on the VM: the base name of the source instance's binaryPath, else the bridge's
+ * targets.providerCommands entry for its driver. A source that is itself a boat-vm instance is refused.
+ */
+export function commandName(instance, source, targets, home = bridgeHome()) {
+  let command, origin;
+  if (source.binaryPath !== null) {
+    command = basename(source.binaryPath);
+    if (command === "boat-provider.mjs") {
+      throw new Error("Provider instance " + instance + " runs on a boat-vm VM itself (its binaryPath is boat-vm's wrapper); start from a provider instance of this machine");
+    }
+    origin = "the binaryPath of provider instance " + instance;
+  } else {
+    const commands = isObject(targets?.providerCommands) ? targets.providerCommands : {};
+    if (!Object.hasOwn(commands, source.driver) || !isText(commands[source.driver])) {
+      throw new Error("no command is known for T3 driver " + source.driver + ": add \"providerCommands\": {\"" + source.driver + "\": \"<command>\"} to " + join(home, "targets.json"));
+    }
+    command = commands[source.driver];
+    origin = "providerCommands of T3 driver " + source.driver;
+  }
+  if (!COMMAND.test(command)) throw new Error("The command " + JSON.stringify(command) + " from " + origin + " is not a plain command name");
+  return command;
+}
+
+export async function start(input, config, pluginDir, targets) {
   const target = parseTarget(input);
-  const { environment, t3Port } = parseConfig(config);
+  const { environment, t3Port, passEnv } = parseConfig(config);
   const path = settingsPath();
-  const driver = await sourceDriver(target.providerInstanceId, path, t3Port);
-  const provider = providerEntry(driver);
+  const source = await sourceInstance(target.providerInstanceId, path, t3Port);
+  const driver = source.driver;
+  const cli = commandName(target.providerInstanceId, source, targets);
   const name = "t3-boat-vm-" + randomBytes(6).toString("hex");
   const { vm, failure } = createVm(name, environment);
   const created = now();
@@ -69,7 +106,7 @@ export async function start(input, config, pluginDir) {
     ...(target.options === undefined ? {} : { options: target.options }),
     environment, t3Port, settingsPath: path, secretsDir: join(dirname(path), "secrets", "files"),
     binaryPath: join(realpathSync(pluginDir), "bin", "boat-provider.mjs"),
-    cli: provider.cli, passEnv: provider.passEnv,
+    cli, passEnv,
     // The VM port its provider processes reach the run's relay on. One VM serves one run, so a fixed port is free;
     // it lies below Linux's default ephemeral range (32768-60999), so no outgoing connection on the VM holds it.
     remotePort: 21000 + randomBytes(2).readUInt16BE() % 8000,
@@ -80,8 +117,7 @@ export async function start(input, config, pluginDir) {
   saveRun(record);
   try {
     if (failure) throw failure;
-    checkLogin(record, provider);
-    copySetup(record, provider);
+    copySetup(record, targets);
     await ensureRelay(vm);
     await waitForTunnel(record);
     saveWhileStarting(vm, "activation", { state: "active" });
