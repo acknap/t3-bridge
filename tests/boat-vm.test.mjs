@@ -289,6 +289,57 @@ test("boat-vm.start registers the run's provider instance atomically, waits for 
   assert.deepEqual(readdirSync(join(h.settingsPath, "..")).filter(name => name.endsWith(".tmp")), []);
 });
 
+test("boat-vm.start waits for T3's finished check and fails and rolls back when T3 reports the instance logged out or in error", async t => {
+  const h = await harness(t);
+  // T3's rows before its first check of an instance: version null, status warning, auth unknown, possibly with models.
+  const unchecked = { installed: false, version: null, status: "warning", auth: { status: "unknown" }, message: "Not checked yet." };
+  const checking = { installed: true, version: null, status: "warning", auth: { status: "unknown" }, message: "Checking fakecli availability..." };
+  const loggedOut = "Not logged in. Run the CLI's login command.";
+  const cases = {
+    ready: { script: [{ status: "ready", auth: { status: "authenticated" } }] },
+    unknownAuth: { script: [{ status: "ready", auth: { status: "unknown" } }] },
+    afterCheck: { script: [unchecked, checking, checking, checking, { status: "ready", auth: { status: "authenticated" } }], polls: 5 },
+    warningAfterCheck: { script: [checking, { status: "warning", auth: { status: "authenticated" }, message: "An update is available." }], polls: 2 },
+    loggedOut: { script: [{ status: "error", auth: { status: "unauthenticated" }, message: loggedOut }], error: /logged out|not logged in/i },
+    loggedOutNoModels: { script: [{ status: "error", auth: { status: "unauthenticated" }, message: loggedOut, models: [] }], error: /logged out|not logged in/i },
+    loggedOutEarly: { script: [{ ...unchecked, auth: { status: "unauthenticated" }, message: loggedOut }], error: /logged out|not logged in/i },
+    error: { script: [checking, { status: "error", auth: { status: "unknown" }, message: "The CLI exited with status 2." }], error: /status error.*The CLI exited with status 2\./ },
+    neverReady: {
+      script: [checking], env: { BOAT_VM_READY_WAIT_MS: "1500" },
+      error: /T3 did not list provider instance boat-bx_\w+ .*model-a.*status "warning".*auth "unknown".*"Checking fakecli availability\.\.\."/,
+    },
+    errorWithoutModel: {
+      script: [{ status: "error", auth: { status: "unknown" }, message: "No models.", models: [] }], env: { BOAT_VM_READY_WAIT_MS: "1500" },
+      error: /T3 did not list provider instance .*status "error".*auth "unknown".*"No models\."/,
+    },
+  };
+  for (const [name, { script, polls, error, env = {} }] of Object.entries(cases)) {
+    const vm = "bx_status" + name;
+    h.t3.scripts.set("boat-" + vm, script);
+    writeFileSync(join(h.boatRoot, "next-id"), vm);
+    const response = await h.command("boat-vm.start", { target: SOURCE }, {}, env);
+    if (!error) {
+      assert.equal(response.ok, true, name + ": " + JSON.stringify(response));
+      assert.equal(instances(h)["boat-" + vm].enabled, true, name);
+      if (polls) assert.ok(h.t3.polls.get("boat-" + vm) >= polls, name + ": returned after " + h.t3.polls.get("boat-" + vm) + " polls");
+      continue;
+    }
+    assert.equal(response.ok, false, name);
+    assert.match(response.error.message, error, name);
+    if (script[0].message === loggedOut) {
+      assert.ok(response.error.message.includes(loggedOut), name + ": " + response.error.message);
+      // A logged-out instance fails at once, without waiting for the readiness deadline.
+      assert.equal(h.t3.polls.get("boat-" + vm), 1, name);
+    }
+    assert.ok(existsSync(join(h.boatRoot, vm, "gone")), name + ": VM deleted");
+    assert.equal(Object.hasOwn(instances(h), "boat-" + vm), false, name + ": no instance");
+    const record = readJson(runFile(h, vm));
+    assert.equal(record.state, "rolled-back", name);
+    assert.match(record.rollback.error, error, name);
+  }
+  assert.equal(boatCalls(h.boatRoot).some(call => call.args[0] === "ssh" && /login/.test(call.args[2])), false, "no login command runs on a VM");
+});
+
 test("a failure at each step of boat-vm.start deletes the VM, removes the instance and records the rollback", { skip: process.getuid() === 0 }, async t => {
   const h = await harness(t);
   const userdata = join(h.settingsPath, "..");

@@ -237,6 +237,9 @@ export class FakeT3 {
     Object.assign(this, { settingsPath, secretsDir, sessionToken, models, builtins });
     this.dbPath = join(settingsPath, "..", "statev2.sqlite");
     this.hidden = new Set();
+    // Scripted rows: instance ID -> a list of field overrides; each server.getConfig takes the next, the last one stays.
+    this.scripts = new Map();
+    this.polls = new Map();
     this.tickets = new Set();
     this.rpcs = [];
     this.tokens = new Map();
@@ -292,10 +295,18 @@ export class FakeT3 {
   providers() {
     let instances = {};
     try { instances = JSON.parse(readFileSync(this.settingsPath, "utf8")).providerInstances ?? {}; } catch {}
-    return [...this.builtins, ...Object.entries(instances).map(([instanceId, entry]) => ({
-      instanceId, driver: entry.driver, enabled: entry.enabled !== false, installed: !this.hidden.has(instanceId),
-      status: this.hidden.has(instanceId) ? "error" : "ready", models: this.models.map(slug => ({ slug, name: slug })),
-    }))];
+    return [...this.builtins, ...Object.entries(instances).map(([instanceId, entry]) => {
+      const hidden = this.hidden.has(instanceId);
+      const polls = (this.polls.get(instanceId) ?? 0) + 1;
+      this.polls.set(instanceId, polls);
+      const script = this.scripts.get(instanceId) ?? [];
+      const { models = this.models, ...fields } = script.length ? script[Math.min(polls, script.length) - 1] : {};
+      return {
+        instanceId, driver: entry.driver, enabled: entry.enabled !== false, installed: !hidden, version: hidden ? null : "9.9.9",
+        status: hidden ? "error" : "ready", auth: { status: hidden ? "unknown" : "authenticated" }, checkedAt: new Date().toISOString(),
+        ...(hidden ? { message: "Not found" } : {}), ...fields, models: models.map(slug => ({ slug, name: slug })),
+      };
+    })];
   }
 
   rpc(tag, payload) {

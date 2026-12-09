@@ -151,22 +151,37 @@ async function waitForTunnel(record) {
   throw new Error("The VM " + record.vm + " cannot reach the run's relay");
 }
 
-/** T3 lists the run's instance as installed and enabled, with the requested model among its models. */
+const authStatus = row => isObject(row.auth) ? row.auth.status : undefined;
+/** T3's row before its first check of an instance: no version, status warning and auth unknown, whatever its models. */
+const unchecked = row => (row.version ?? null) === null && row.status === "warning" && authStatus(row) === "unknown";
+const quoted = value => JSON.stringify(value ?? null);
+
+/**
+ * Waits for T3's finished check of the run's instance: listed as enabled and installed, with the requested model and
+ * a checkedAt, past T3's unchecked placeholder. Fails at once when T3 reports it logged out, and when T3 reports status
+ * error for it once it is installed with the model and a checkedAt; then `start` rolls back. T3's message is quoted.
+ */
 async function waitReady(record) {
   const deadline = Date.now() + setting("READY_WAIT", 120_000);
+  const failed = (row, what) => new Error("T3 reports provider instance " + record.instance + " " + what + ": " + quoted(row.message) + ". Check that the Boat environment " + record.environment + " supplies the " + record.cli + " command and its login");
   let seen = "it is not listed";
   do {
+    let row;
     try {
-      const row = (await providerRows(record.t3Port, 20_000)).find(row => row.instanceId === record.instance);
-      if (row) {
-        const models = rowModels(row);
-        if (row.enabled === true && row.installed === true && models.includes(record.model)) return;
-        seen = "it is listed with enabled " + row.enabled + ", installed " + row.installed + ", status " + JSON.stringify(row.status ?? null) + " and " + models.length + " models";
-      }
+      row = (await providerRows(record.t3Port, 20_000)).find(row => row.instanceId === record.instance);
     } catch (error) {
       seen = error.message;
     }
+    if (row) {
+      const models = rowModels(row);
+      if (authStatus(row) === "unauthenticated") throw failed(row, "as logged out on the VM (auth unauthenticated)");
+      const checked = row.enabled === true && row.installed === true && models.includes(record.model) && isText(row.checkedAt);
+      if (checked && row.status === "error") throw failed(row, "with status error");
+      if (checked && !unchecked(row)) return;
+      seen = "it is listed with enabled " + row.enabled + ", installed " + row.installed + ", status " + quoted(row.status) +
+        ", auth " + quoted(authStatus(row)) + ", message " + quoted(row.message) + " and " + models.length + " models";
+    }
     await delay(setting("POLL", 2000));
   } while (Date.now() < deadline);
-  throw new Error("T3 did not list provider instance " + record.instance + " as installed and enabled with model " + record.model + " in time (" + seen + "); check the provider CLI on the VM");
+  throw new Error("T3 did not list provider instance " + record.instance + " as installed and enabled with model " + record.model + " and a finished check in time (" + seen + "); check the " + record.cli + " command on the VM");
 }
