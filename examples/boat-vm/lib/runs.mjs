@@ -64,6 +64,7 @@ const procsDir = (vm, home) => join(runDir(vm, home), "procs");
 
 /** Admits provider process `pid`: under the run lock, the run must be active, and its identity is recorded. */
 export function admit(vm, pid, home) {
+  loadRun(vm, home); // A run this machine knows, before any lock is taken for it.
   return runLock(vm, "admission of provider process " + pid + " to run " + vm, () => {
     const record = loadRun(vm, home);
     if (record.state !== "active") throw new Error(ended(vm));

@@ -8,7 +8,8 @@ import { createServer } from "node:http";
 import { createServer as createSocketServer } from "node:net";
 import { join } from "node:path";
 import { boatSpawn } from "../lib/boat.mjs";
-import { bridgeHome } from "../lib/common.mjs";
+import { bridgeHome, identity, sameProcess } from "../lib/common.mjs";
+import { OPAQUE } from "../lib/frames.mjs";
 import { recordRelay, socketPath } from "../lib/relay.mjs";
 import { ACTIVE, loadRun, runDir } from "../lib/runs.mjs";
 
@@ -24,6 +25,46 @@ let record = loadRun(vm, home);
 let stopping = false;
 let forward = null;
 let timer = null;
+
+/**
+ * Opaque credentials of the run's live provider processes, each mapped to that process's T3 token. An owner is a
+ * process incarnation: a credential dies with its process, and a later process that reuses the PID never inherits it.
+ * The control socket is 0600 in the run's 0700 folder, so only this user's processes register.
+ */
+const credentials = new Map(); // opaque -> {token, owner}
+const ownerKey = owner => owner.pid + ":" + owner.start + ":" + owner.boot;
+
+function register(pid, mapping) {
+  const owner = identity(pid);
+  if (!owner || typeof mapping !== "object" || mapping === null || Array.isArray(mapping) || !Object.keys(mapping).length) return false;
+  for (const [opaque, token] of Object.entries(mapping)) {
+    if (!OPAQUE.test(opaque) || typeof token !== "string" || !/^[\x21-\x7e]{1,4096}$/.test(token) || OPAQUE.test(token)) return false;
+    const current = credentials.get(opaque);
+    if (current && ownerKey(current.owner) !== ownerKey(owner)) return false;
+  }
+  for (const [opaque, token] of Object.entries(mapping)) credentials.set(opaque, { token, owner, sessions: new Map() });
+  return true;
+}
+
+function releaseOwner(pid) {
+  const owner = identity(pid);
+  for (const [opaque, entry] of credentials) {
+    if (entry.owner.pid === pid && (!owner || ownerKey(entry.owner) === ownerKey(owner))) credentials.delete(opaque);
+  }
+}
+
+/** The entry of a credential whose owner still runs; an exited owner's credentials are revoked at once. */
+function live(opaque) {
+  const entry = credentials.get(opaque);
+  if (!entry) return null;
+  if (sameProcess(entry.owner)) return entry;
+  for (const [key, other] of credentials) if (ownerKey(other.owner) === ownerKey(entry.owner)) credentials.delete(key);
+  return null;
+}
+
+function prune() {
+  for (const opaque of [...credentials.keys()]) live(opaque);
+}
 
 function deny(response, status) {
   response.writeHead(status, { "content-length": 0 });
@@ -49,6 +90,8 @@ const control = createSocketServer(socket => {
       try {
         const message = JSON.parse(line);
         if (message?.op === "ping") reply = { ok: true, port: proxy.address().port };
+        else if (message?.op === "register" && Number.isSafeInteger(message.owner) && register(message.owner, message.credentials)) reply = { ok: true };
+        else if (message?.op === "release" && Number.isSafeInteger(message.owner)) { releaseOwner(message.owner); reply = { ok: true }; }
       } catch {}
       socket.write(JSON.stringify(reply) + "\n");
     }
@@ -85,6 +128,7 @@ function startForward() {
 function tick() {
   try { record = loadRun(vm, home); } catch { record = { state: "unknown" }; }
   if (!ACTIVE.has(record.state)) return stop();
+  prune();
   if (!forward || forward.exitCode !== null || forward.signalCode !== null) {
     if (forward) log("reverse forward exited with status " + (forward.exitCode ?? forward.signalCode) + "; restarting");
     startForward();

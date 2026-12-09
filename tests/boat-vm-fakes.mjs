@@ -52,7 +52,8 @@ switch (args[0]) {
     mkdirSync(join(root, "ssh-input"), { recursive: true });
     const input = join(root, "ssh-input", String(readdirSync(join(root, "ssh-input")).length + 1));
     writeFileSync(input, "");
-    const env = { ...process.env, HOME: home, PATH: join(root, "vmtools") + ":" + process.env.PATH };
+    // A real boat ssh passes none of this machine's environment to the VM.
+    const env = { HOME: home, PATH: join(root, "vmtools") + ":" + process.env.PATH, LANG: "C" };
     const child = spawn("/bin/sh", ["-c", command.replaceAll(coord, join(root, vm, "coord") + coord)], { env, cwd: home, stdio: ["pipe", "inherit", "inherit"] });
     process.stdin.on("data", data => { appendFileSync(input, data); child.stdin.write(data); });
     process.stdin.on("end", () => child.stdin.end());

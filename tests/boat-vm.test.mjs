@@ -268,3 +268,111 @@ test("a failure at each step of boat-vm.start deletes the VM, removes the instan
     assert.equal(record.retirement.status, "done", step + ": " + JSON.stringify(record.retirement));
   }
 });
+
+// Step 6: wrapper boat-provider.mjs --------------------------------------------------------------------------------
+
+/** A started run `vm`. */
+async function startRun(h, vm) {
+  writeFileSync(join(h.boatRoot, "next-id"), vm);
+  const response = await h.command("boat-vm.start", { target: SOURCE });
+  assert.equal(response.ok, true, JSON.stringify(response));
+  return readJson(runFile(h, vm));
+}
+
+/** Runs the provider wrapper as T3 does, for run `vm`; writes `lines` to its input, then ends it unless `open`. */
+function wrapper(h, vm, args, { cwd = h.home, env = {}, lines = [], open = false } = {}) {
+  const child = spawn(process.execPath, [join(plugin, "bin", "boat-provider.mjs"), ...args], {
+    cwd, env: { ...h.env, BOAT_VM_RUN: vm, ...env }, stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", data => { stdout += data; });
+  child.stderr.on("data", data => { stderr += data; });
+  child.stdin.on("error", () => {});
+  for (const line of lines) child.stdin.write(line + "\n");
+  if (!open) child.stdin.end();
+  const done = new Promise(resolvePromise => child.on("close", (code, signal) => resolvePromise({ code, signal, stdout, stderr })));
+  return { child, done };
+}
+
+const cliLog = (h, vm) => existsSync(join(h.boatRoot, vm, "home", "cli.log"))
+  ? readFileSync(join(h.boatRoot, vm, "home", "cli.log"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+
+/** Everything the fake Boat received: the arguments of every call and every ssh input, as one text. */
+function everythingSent(h) {
+  const inputs = existsSync(join(h.boatRoot, "ssh-input")) ? readdirSync(join(h.boatRoot, "ssh-input")).map(name => readFileSync(join(h.boatRoot, "ssh-input", name), "utf8")) : [];
+  return readFileSync(join(h.boatRoot, "calls"), "utf8") + inputs.join("\n");
+}
+
+test("the wrapper runs the CLI on the VM with the same arguments, folder and passed variables, and relays its output and status", async t => {
+  const h = await harness(t);
+  await startRun(h, "bx_wrap1");
+  const version = await wrapper(h, "bx_wrap1", ["--version"]).done;
+  assert.equal(version.code, 0, version.stderr);
+  assert.equal(version.stdout, "fakecli 9.9.9\n");
+  const folder = join(h.home, "projects", "app");
+  mkdirSync(folder, { recursive: true });
+  const run = await wrapper(h, "bx_wrap1", ["--stderr", "--exit", "3", "a b", "it's"], {
+    cwd: folder, env: { T3CODE_THREAD_ID: "thread-1", PASS_ME: "passed value", NOT_PASSED: "kept here" },
+  }).done;
+  assert.equal(run.code, 3);
+  assert.match(run.stderr, /cli-stderr/);
+  const [entry] = cliLog(h, "bx_wrap1");
+  assert.deepEqual(entry.args, ["--stderr", "--exit", "3", "a b", "it's"]);
+  assert.equal(entry.cwd, vmPath(h.boatRoot, "bx_wrap1", folder));
+  assert.deepEqual(entry.passed, { T3CODE_THREAD_ID: "thread-1", PASS_ME: "passed value" });
+  assert.equal(entry.env.includes("NOT_PASSED"), false);
+  assert.equal(entry.env.includes("BOAT_VM_RUN"), false);
+});
+
+test("the wrapper hands the VM the relay URL and an opaque credential, never T3's MCP token, and fails closed on a leftover token", async t => {
+  const h = await harness(t);
+  const record = await startRun(h, "bx_wrap2");
+  const token = h.t3.issue("thread-1");
+  writeFileSync(join(h.boatRoot, "probe"), token);
+  const t3Url = "http://127.0.0.1:" + h.t3.port + "/mcp";
+  const frame = { jsonrpc: "2.0", id: 1, method: "session/start", params: { mcpServers: [{ name: "t3", url: t3Url, headers: { Authorization: "Bearer " + token } }], other: "kept" } };
+  const run = await wrapper(h, "bx_wrap2", ["--serve"], { env: { T3CODE_THREAD_ID: "thread-1", PASS_ME: token.slice(0, 8) }, lines: [JSON.stringify(frame), '{"plain":"frame"}'] }).done;
+  assert.equal(run.code, 0, run.stderr);
+  const lines = cliLog(h, "bx_wrap2").filter(entry => entry.line).map(entry => JSON.parse(entry.line));
+  assert.equal(lines.length, 2);
+  const server = lines[0].params.mcpServers[0];
+  assert.equal(server.url, "http://127.0.0.1:" + record.remotePort + "/mcp");
+  assert.match(server.headers.Authorization, /^Bearer t3b_[A-Za-z0-9_-]{43}$/);
+  assert.equal(lines[0].params.other, "kept");
+  assert.deepEqual(lines[1], { plain: "frame" });
+  assert.equal(everythingSent(h).includes(token), false, "T3's token reached the fake Boat");
+  const probed = boatCalls(h.boatRoot).filter(call => call.args[0] === "ssh" && "probeInEnv" in call);
+  assert.ok(probed.length > 0 && probed.every(call => call.probeInEnv === false), "T3's token was in the environment of boat ssh");
+  assert.equal(readdirSync(join(h.boatRoot, "bx_wrap2"), { recursive: true }).some(name => {
+    const path = join(h.boatRoot, "bx_wrap2", name);
+    return statSync(path).isFile() && readFileSync(path, "utf8").includes(token);
+  }), false);
+
+  // The token in a place the rewriting does not recognise: that frame and everything after it stay here.
+  const leaked = await wrapper(h, "bx_wrap2", ["--serve"], { lines: [JSON.stringify(frame), JSON.stringify({ note: "copy " + token }), '{"after":1}'] }).done;
+  assert.notEqual(leaked.code, 0);
+  assert.match(leaked.stderr, /T3 credential.*not passed to the VM/);
+  const after = cliLog(h, "bx_wrap2").filter(entry => entry.line).map(entry => JSON.parse(entry.line));
+  assert.equal(after.length, 3, "only the first frame of the second run reached the VM");
+  assert.equal(everythingSent(h).includes(token), false);
+  const escaped = await wrapper(h, "bx_wrap2", ["--serve"], { lines: [JSON.stringify(frame), '{"note":"' + [...token].map(c => "\\u00" + c.charCodeAt(0).toString(16)).join("") + '"}'] }).done;
+  assert.notEqual(escaped.code, 0);
+  assert.equal(everythingSent(h).includes(token), false);
+});
+
+test("the wrapper refuses an unknown or ended run before anything reaches a VM", async t => {
+  const h = await harness(t);
+  await startRun(h, "bx_wrap3");
+  const before = boatCalls(h.boatRoot).length;
+  const unknown = await wrapper(h, "bx_nosuch", ["--version"]).done;
+  assert.notEqual(unknown.code, 0);
+  assert.match(unknown.stderr, /bx_nosuch/);
+  const missing = await wrapper(h, "", ["--version"]).done;
+  assert.notEqual(missing.code, 0);
+  const record = readJson(runFile(h, "bx_wrap3"));
+  writeJson(runFile(h, "bx_wrap3"), { ...record, state: "ended" });
+  const ended = await wrapper(h, "bx_wrap3", ["--version"]).done;
+  assert.notEqual(ended.code, 0);
+  assert.match(ended.stderr, /has ended/);
+  assert.equal(boatCalls(h.boatRoot).length, before);
+});
