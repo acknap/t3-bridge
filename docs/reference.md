@@ -81,7 +81,7 @@ Every executable receives one JSON request on stdin.
 }
 ~~~
 
-`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, each as a string, conditional or not (except a conditional entry that does not expand to an absolute path), and `providerCommands` (an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
+`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, each as a string, conditional or not, except an entry that does not expand to an absolute path, which is left out,, and `providerCommands` (an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
 
 `plugin.dir` is the directory the plugin runs from, which is also the executable's working directory: its copy in `$T3_BRIDGE_HOME/plugins/<id>`, or, for a plugin enabled by path before t3-bridge copied plugins, the directory it was enabled from. Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
 
