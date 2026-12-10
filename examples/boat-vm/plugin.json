@@ -1,7 +1,7 @@
 {
   "apiVersion": 1,
   "id": "boat-vm",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Runs the provider process of each subagent the lead delegates on its own fresh Boat VM; the child thread stays in this T3",
   "skills": "skills",
   "activation": "always",
