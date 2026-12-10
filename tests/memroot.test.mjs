@@ -10,6 +10,8 @@ import { startFakeMemroot } from "./memroot-fake-server.mjs";
 const cli = resolve("dist/cli.js");
 const plugin = resolve("examples/memroot");
 const hasScript = spawnSync("script", ["--version"]).status === 0 || process.platform === "darwin";
+/** The kind, importance and confidence every memroot.save needs. */
+const CHOSEN = { kind: "fix", importance: 2, confidence: 0.5 };
 
 /** A temporary HOME and bridge home with the memroot plugin enabled and pointed at `base`. */
 function setup(t, base = "http://127.0.0.1:9") {
@@ -119,7 +121,7 @@ const tokensOf = ctx => JSON.parse(readFileSync(join(ctx.data, "tokens.json"), "
 test("memroot: without a token, tool commands fail with a message naming memroot.login", async t => {
   const ctx = setup(t);
   for (const name of ["memroot.status", "memroot.search", "memroot.save", "memroot.projects"]) {
-    const input = { "memroot.search": { query: "x" }, "memroot.save": { title: "t", lesson: "l" } }[name];
+    const input = { "memroot.search": { query: "x" }, "memroot.save": { title: "t", lesson: "l", ...CHOSEN } }[name];
     const result = await ctx.call(name, input);
     assert.equal(result.ok, false, name);
     assert.match(result.message, /memroot\.login/, name);
@@ -293,7 +295,7 @@ test("memroot: the other tool commands pass their input through and fill the def
   assert.deepEqual((await ctx.call("memroot.project-use")).output, { resolved_project: { id: "p-42", source: "global" }, repository: null, global: "p-42" });
   await ctx.call("memroot.search", { query: "q" });
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "p-42", retrieval_request: { schema_version: 1, query: "q" } });
-  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l" })).ok, true);
+  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", ...CHOSEN })).ok, true);
   assert.equal(ctx.fake.state.calls.at(-1).arguments.project_id, "p-42");
   await ctx.call("memroot.feedback", { memory_id: "m1" });
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { memory_id: "m1", projectIds: ["p-42"] });
@@ -433,7 +435,7 @@ test("memroot: projects resolve: explicit, then the repository binding, then the
   assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-local", repository: true }, local.worktree)).output,
     { scope: "repository", key: root, project: "p-local" });
   assert.deepEqual(await status(local.main), { id: "p-local", source: "repository", key: root, name: null });
-  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l" }, local.nested)).ok, true);
+  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", ...CHOSEN }, local.nested)).ok, true);
   assert.equal(lastProject(), "p-local");
 
   // Without the flag, project-use sets the global default even inside a repository; the old "global": true is still accepted.
@@ -547,7 +549,7 @@ test("memroot: with no project, memory commands fail with a message naming memro
   assert.deepEqual((await ctx.call("memroot.project-use", { project: null })).output, { scope: "global", project: null });
   const widget = repository(ctx, "widget", "git@github.com:acme/widget.git");
   assert.deepEqual((await ctx.call("memroot.status", undefined, widget.worktree)).output.resolved_project, { id: null, source: "none" });
-  for (const [name, input] of [["memroot.search", { query: "q" }], ["memroot.save", { title: "t", lesson: "l" }], ["memroot.feedback", { memory_id: "m1" }]]) {
+  for (const [name, input] of [["memroot.search", { query: "q" }], ["memroot.save", { title: "t", lesson: "l", ...CHOSEN }], ["memroot.feedback", { memory_id: "m1" }]]) {
     const calls = ctx.fake.state.calls.length;
     const result = await ctx.call(name, input, widget.worktree);
     assert.equal(result.ok, false, name);
@@ -574,7 +576,8 @@ test("memroot: with no project, memory commands fail with a message naming memro
 // Short forms, git context and the usage log (spec "memroot ergonomics and usage stats", v1).
 
 const PROJECT = "00000000-0000-0000-0000-000000000001";
-const KINDS = { decision: "architecture_decision", fix: "fix", failed_approach: "failed_approach", convention: "convention" };
+const KINDS = Object.fromEntries(["architecture_decision", "invariant", "convention", "bug", "root_cause", "fix", "failed_approach", "preference", "code_landmark", "ownership_boundary", "procedure"].map(kind => [kind, kind]));
+KINDS.decision = "architecture_decision";
 const usageLines = ctx => {
   const file = join(ctx.data, "usage.jsonl");
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
@@ -595,8 +598,8 @@ test("memroot: a short-form search sends memroot's retrieval_request with the qu
 test("memroot: a short-form save of each kind sends a valid memory_request", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
   const keys = new Set();
-  for (const kind of [...Object.keys(KINDS), undefined]) {
-    const input = { title: "Migrate before deploy " + kind, lesson: "Run the migration before the deploy.", project: PROJECT, ...(kind ? { kind } : {}) };
+  for (const kind of Object.keys(KINDS)) {
+    const input = { title: "Migrate before deploy " + kind, lesson: "Run the migration before the deploy.", project: PROJECT, ...CHOSEN, kind };
     if (kind === "fix") Object.assign(input, { why: "The deploy failed on a missing column.", paths: ["scripts/deploy.sh"] });
     const result = await ctx.call("memroot.save", input);
     // The fake server refuses a memory_request that does not match memroot's recorded schema.
@@ -609,7 +612,7 @@ test("memroot: a short-form save of each kind sends a valid memory_request", { s
     keys.add(args.idempotency_key);
     const request = args.memory_request;
     assert.equal(request.schema_version, 2);
-    assert.deepEqual(request.memory, { kind: KINDS[kind ?? "convention"], title: input.title, summary: input.lesson });
+    assert.deepEqual(request.memory, { kind: KINDS[kind], title: input.title, summary: input.lesson });
     assert.equal(request.assertions.length, 1);
     assert.equal(request.assertions[0].statement, input.lesson);
     assert.equal(request.evidence[0].kind, "agent_initiated");
@@ -619,13 +622,13 @@ test("memroot: a short-form save of each kind sends a valid memory_request", { s
     }
     assert.equal(request.entities, undefined, "no git context outside a repository");
   }
-  assert.equal(keys.size, 5, "each memory gets its own idempotency key");
+  assert.equal(keys.size, 12, "each memory gets its own idempotency key");
   // The same save again sends the same key, so a retry does not store a second memory.
-  await ctx.call("memroot.save", { title: "Migrate before deploy decision", lesson: "Run the migration before the deploy.", project: PROJECT, kind: "decision" });
+  await ctx.call("memroot.save", { title: "Migrate before deploy decision", lesson: "Run the migration before the deploy.", project: PROJECT, ...CHOSEN, kind: "decision" });
   assert.ok(keys.has(ctx.fake.state.calls.at(-1).arguments.idempotency_key));
 });
 
-test("memroot: inside a git repository search and save send the branch, HEAD and changed paths, never file contents", { skip: !hasScript }, async t => {
+test("memroot: inside a git repository search sends HEAD and changed paths, save also the branch, never file contents", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
   await ctx.call("memroot.project-use", { project: PROJECT });
   const repo = join(ctx.root, "repo");
@@ -647,9 +650,10 @@ test("memroot: inside a git repository search and save send the branch, HEAD and
   assert.equal(search.ok, true, search.message);
   const request = ctx.fake.state.calls.at(-1).arguments.retrieval_request;
   assert.deepEqual(request.git_state, { repository_entity_id: "github.com/acme/widget", commit_oid: head, changed_paths: changed });
-  assert.match(request.context.task, /feature\/context/);
+  // No task given: no context.task, and no sentence about the branch.
+  assert.equal(request.context, undefined);
 
-  const save = await ctx.call("memroot.save", { title: "Widget build", lesson: "The widget builds with make.", paths: ["Makefile"] }, join(repo, "src"));
+  const save = await ctx.call("memroot.save", { title: "Widget build", lesson: "The widget builds with make.", paths: ["Makefile"], ...CHOSEN }, join(repo, "src"));
   assert.equal(save.ok, true, save.message);
   const entities = ctx.fake.state.calls.at(-1).arguments.memory_request.entities;
   const bySubtype = subtype => entities.filter(entity => entity.subtype === subtype).map(entity => entity.identity);
@@ -670,7 +674,7 @@ test("memroot: outside a git repository no git context is sent", { skip: !hasScr
   writeFileSync(join(outside, "file.txt"), "x");
   assert.equal((await ctx.call("memroot.search", { query: "q", project: PROJECT }, outside)).ok, true);
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments.retrieval_request, { schema_version: 1, query: "q" });
-  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", project: PROJECT }, outside)).ok, true);
+  assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", project: PROJECT, ...CHOSEN }, outside)).ok, true);
   const request = ctx.fake.state.calls.at(-1).arguments.memory_request;
   assert.equal(request.entities, undefined);
   assert.ok(!JSON.stringify(request).includes("file.txt"));
@@ -679,19 +683,21 @@ test("memroot: outside a git repository no git context is sent", { skip: !hasScr
 test("memroot: old nested inputs and unknown keys fail with a message that shows the short form", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
   const searchForm = /memroot\.search takes only[^]*\{"query": /;
-  const saveForm = /memroot\.save takes only[^]*\{"title": [^]*"lesson": [^]*"kind": [^]*decision[^]*fix[^]*failed_approach[^]*convention/;
+  const saveForm = /memroot\.save takes only[^]*\{"title": [^]*"lesson": [^]*"kind": [^]*architecture_decision[^]*procedure[^]*"importance": [^]*"confidence": /;
   const cases = [
     ["memroot.search", { retrieval_request: { schema_version: 1, query: "q" } }, searchForm, /retrieval_request/],
     ["memroot.search", { query: "q", project_id: PROJECT }, searchForm, /project_id/],
-    ["memroot.search", { query: "q", task: "x" }, searchForm, /task/],
+    ["memroot.search", { query: "q", task: 3 }, searchForm, /task/],
+    ["memroot.search", { query: "q", task: "" }, searchForm, /task/],
+    ["memroot.search", { query: "q", task: ["x"] }, searchForm, /task/],
     ["memroot.search", {}, searchForm, /query/],
     ["memroot.search", { query: "" }, searchForm, /query/],
     ["memroot.search", { query: "q", paths: "src" }, searchForm, /paths/],
     ["memroot.save", { idempotency_key: "k".repeat(20), memory_request: { schema_version: 2 } }, saveForm, /memory_request/],
     ["memroot.save", { title: "t", lesson: "l", summary: "s" }, saveForm, /summary/],
     ["memroot.save", { title: "t" }, saveForm, /lesson/],
-    ["memroot.save", { title: "t", lesson: "l", kind: "root_cause" }, saveForm, /root_cause/],
-    ["memroot.save", { title: "t", lesson: "l", why: 3 }, saveForm, /why/],
+    ["memroot.save", { title: "t", lesson: "l", ...CHOSEN, kind: "gotcha" }, saveForm, /gotcha/],
+    ["memroot.save", { title: "t", lesson: "l", ...CHOSEN, why: 3 }, saveForm, /why/],
   ];
   for (const [name, input, form, problem] of cases) {
     const calls = ctx.fake.state.calls.length;
@@ -711,7 +717,7 @@ test("memroot: every call writes one private usage line without the query or mem
   assert.equal((await ctx.call("memroot.search", { query: "SECRET-QUERY-6e1f", project: PROJECT }, undefined, thread)).ok, true);
   ctx.fake.state.pack = [];
   assert.equal((await ctx.call("memroot.search", { query: "SECRET-QUERY-6e1f", project: PROJECT })).ok, true);
-  assert.equal((await ctx.call("memroot.save", { title: "SECRET-TITLE-2b7d", lesson: "SECRET-LESSON-9a0c", project: PROJECT }, undefined, thread)).ok, true);
+  assert.equal((await ctx.call("memroot.save", { title: "SECRET-TITLE-2b7d", lesson: "SECRET-LESSON-9a0c", project: PROJECT, ...CHOSEN }, undefined, thread)).ok, true);
   assert.equal((await ctx.call("memroot.save", { title: "SECRET-TITLE-2b7d" }, undefined, thread)).ok, false);
   assert.equal((await ctx.call("memroot.archive", { memory_id: "missing" })).ok, false);
   assert.equal((await ctx.call("memroot.schema")).ok, true);
@@ -723,7 +729,7 @@ test("memroot: every call writes one private usage line without the query or mem
   assert.deepEqual(lines.map(strip), [
     { command: "memroot.search", ok: true, hits: 2, thread: "thread-1" },
     { command: "memroot.search", ok: true, hits: 0 },
-    { command: "memroot.save", ok: true, thread: "thread-1" },
+    { command: "memroot.save", ok: true, kind: "fix", importance: 2, confidence: 0.5, thread: "thread-1" },
     { command: "memroot.save", ok: false, error: "invalid_input", thread: "thread-1" },
     { command: "memroot.archive", ok: false },
     { command: "memroot.schema", ok: true },
@@ -791,5 +797,274 @@ test("memroot: memroot.stats counts calls, hits, saves and threads in the usage 
     saves: 2,
     saves_failed: 1,
     threads: 3,
+    // These older save lines carry no chosen values, so none is counted.
+    save_values: { by_kind: {}, by_importance: {}, by_confidence: {}, user_asked: 0, supersedes: 0 },
   });
+});
+
+// Memory model and skill rules (spec "memroot plugin — memory model and skill rules", v1).
+
+/** Sends one tools/call of `name` to the fake server directly, as memroot's MCP endpoint receives it. */
+async function callFake(fake, name, args) {
+  const token = "at-direct-" + Math.random().toString(16).slice(2);
+  fake.state.access.set(token, Date.now() + 60_000);
+  const post = (body, session) => fetch(fake.base + "/mcp", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", accept: "application/json, text/event-stream", ...(session ? { "mcp-session-id": session } : {}) },
+    body: JSON.stringify(body),
+  });
+  const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+  const session = init.headers.get("mcp-session-id");
+  const reply = await (await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }, session)).text();
+  const result = JSON.parse(/^data: (.*)$/m.exec(reply)[1]).result;
+  return { isError: Boolean(result.isError), output: JSON.parse(result.content[0].text) };
+}
+
+/** A memory_request the recorded schema accepts, with one assertion of the given values and evidence kind. */
+const directRequest = (confidence, importance, evidenceKind) => ({
+  schema_version: 2,
+  memory: { kind: "fix", title: "t", summary: "l" },
+  assertions: [{
+    ref: "a1", assertion_type: "descriptive", predicate: "has_property", statement: "l",
+    subject: { context_entity: "project" }, object: { literal: { type: "string", value: "t" }, qualifier: "fix" },
+    confidence, importance, git_applicability: { rule: "all_commits" }, evidence_refs: ["e1"],
+  }],
+  memory_relations: [],
+  evidence: [{ ref: "e1", kind: evidenceKind, locator_version: 1, locator: {}, summary: "s" }],
+});
+
+test("memroot fake: memory_create returns a memory_id and applies memroot's caps for the two evidence kinds", async t => {
+  const fake = await startFakeMemroot();
+  t.after(fake.close);
+  const create = request => callFake(fake, "memory_create", { project_id: PROJECT, idempotency_key: "k".repeat(20), memory_request: request });
+
+  const agent = await create(directRequest(0.95, 5, "agent_initiated"));
+  assert.equal(agent.isError, false, JSON.stringify(agent.output));
+  assert.match(agent.output.memory_id, /^\S+$/);
+  assert.deepEqual(agent.output.adjusted, [
+    { path: "memory_request.assertions[0].confidence", from: 0.95, to: 0.8 },
+    { path: "memory_request.assertions[0].importance", from: 5, to: 4 },
+  ]);
+  // The echo the other tests read stays.
+  assert.equal(agent.output.tool, "memory_create");
+  assert.equal(agent.output.arguments.memory_request.assertions[0].confidence, 0.95);
+
+  const user = await create(directRequest(1, 5, "user_attestation"));
+  assert.equal(user.isError, false, JSON.stringify(user.output));
+  assert.match(user.output.memory_id, /^\S+$/);
+  assert.notEqual(user.output.memory_id, agent.output.memory_id);
+  assert.equal(user.output.adjusted, undefined);
+
+  const within = await create(directRequest(0.8, 4, "agent_initiated"));
+  assert.equal(within.output.adjusted, undefined);
+  // Values outside memroot's ranges are still refused.
+  assert.equal((await create(directRequest(1.2, 4, "user_attestation"))).isError, true);
+  assert.equal((await create(directRequest(0.5, 6, "user_attestation"))).isError, true);
+});
+
+test("memroot: a save through the fake returns the memory_id", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const result = await ctx.call("memroot.save", { title: "t", lesson: "l", project: PROJECT, ...CHOSEN });
+  assert.equal(result.ok, true, result.message);
+  assert.match(result.output.memory_id, /^\S+$/);
+});
+
+// The scale lines of spec decision 4, verbatim.
+const IMPORTANCE_SCALE = [
+  "`1`: a detail that helps only next to this code.",
+  "`2`: helps anyone who works on this component.",
+  "`3`: shapes how a feature or module is built, or a mistake that is likely to be repeated.",
+  "`4`: a rule or decision for the whole project, or a mistake that costs data, money or security.",
+  "`5`: only with `user_asked`: the user called it critical.",
+];
+const CONFIDENCE_SCALE = [
+  "`0.3`: inferred from reading code or documents; nothing was run.",
+  "`0.5`: checked partly, or seen once.",
+  "`0.7`: checked by running it (a test or a command) in this task.",
+  "`0.8`: checked by running it, and the cause is understood from the code.",
+  "`0.9` to `1.0`: only with `user_asked`: the user stated it.",
+];
+const MEMROOT_KINDS = ["architecture_decision", "invariant", "convention", "bug", "root_cause", "fix", "failed_approach", "preference", "code_landmark", "ownership_boundary", "procedure"];
+const VALID_SAVE = { title: "Synthetic title", lesson: "Synthetic lesson.", kind: "fix", importance: 2, confidence: 0.5, project: PROJECT };
+const memoryCreates = ctx => ctx.fake.state.calls.filter(call => call.name === "memory_create");
+
+/** Runs memroot.save with `input` and asserts that it fails before anything is sent; returns the message. */
+async function refusedSave(ctx, input) {
+  const calls = ctx.fake.state.calls.length;
+  const result = await ctx.call("memroot.save", input);
+  assert.equal(result.ok, false, JSON.stringify(input));
+  assert.equal(ctx.fake.state.calls.length, calls, "nothing is sent for " + JSON.stringify(input));
+  return result.message;
+}
+
+test("memroot: a save without kind, importance or confidence fails before any call with the field's scale or the kinds", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const without = key => { const { [key]: _, ...rest } = VALID_SAVE; return rest; };
+  const kindMessage = await refusedSave(ctx, without("kind"));
+  assert.match(kindMessage, /"kind"/);
+  for (const kind of MEMROOT_KINDS) assert.ok(kindMessage.includes(kind), kind);
+  const importanceMessage = await refusedSave(ctx, without("importance"));
+  assert.match(importanceMessage, /"importance"/);
+  for (const line of IMPORTANCE_SCALE) assert.ok(importanceMessage.includes(line), line);
+  const confidenceMessage = await refusedSave(ctx, without("confidence"));
+  assert.match(confidenceMessage, /"confidence"/);
+  for (const line of CONFIDENCE_SCALE) assert.ok(confidenceMessage.includes(line), line);
+  assert.equal(memoryCreates(ctx).length, 0);
+});
+
+test("memroot: importance 5 and confidence 0.9 need user_asked, which sends user_attestation evidence", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const importance = await refusedSave(ctx, { ...VALID_SAVE, importance: 5 });
+  assert.match(importance, /"importance"/);
+  for (const line of IMPORTANCE_SCALE) assert.ok(importance.includes(line), line);
+  const confidence = await refusedSave(ctx, { ...VALID_SAVE, confidence: 0.9 });
+  assert.match(confidence, /"confidence"/);
+  for (const line of CONFIDENCE_SCALE) assert.ok(confidence.includes(line), line);
+  await refusedSave(ctx, { ...VALID_SAVE, importance: 5, user_asked: false });
+  assert.equal(memoryCreates(ctx).length, 0);
+
+  for (const values of [{ importance: 5 }, { confidence: 0.9 }, { importance: 5, confidence: 1.0 }]) {
+    const result = await ctx.call("memroot.save", { ...VALID_SAVE, ...values, user_asked: true });
+    assert.equal(result.ok, true, result.message);
+    assert.equal(result.output.adjusted, undefined);
+    const request = memoryCreates(ctx).at(-1).arguments.memory_request;
+    assert.deepEqual(request.evidence.map(item => item.kind), ["user_attestation"]);
+    assert.equal(request.assertions[0].importance, values.importance ?? VALID_SAVE.importance);
+    assert.equal(request.assertions[0].confidence, values.confidence ?? VALID_SAVE.confidence);
+  }
+  for (const user_asked of [undefined, false]) {
+    const result = await ctx.call("memroot.save", { ...VALID_SAVE, ...(user_asked === undefined ? {} : { user_asked }) });
+    assert.equal(result.ok, true, result.message);
+    assert.deepEqual(memoryCreates(ctx).at(-1).arguments.memory_request.evidence.map(item => item.kind), ["agent_initiated"]);
+  }
+});
+
+test("memroot: the chosen importance and confidence are the values of the request's assertion", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const [importance, confidence] of [[1, 0.1], [3, 0.3], [4, 0.8], [2, 0.65]]) {
+    const result = await ctx.call("memroot.save", { ...VALID_SAVE, importance, confidence });
+    assert.equal(result.ok, true, result.message);
+    assert.equal(result.output.adjusted, undefined);
+    const [assertion] = memoryCreates(ctx).at(-1).arguments.memory_request.assertions;
+    assert.equal(assertion.importance, importance);
+    assert.equal(assertion.confidence, confidence);
+  }
+});
+
+test("memroot: each of memroot's eleven kinds is sent under its own name, decision as architecture_decision", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const kind of [...MEMROOT_KINDS, "decision"]) {
+    const result = await ctx.call("memroot.save", { ...VALID_SAVE, title: "Kind " + kind, kind });
+    assert.equal(result.ok, true, kind + ": " + result.message);
+    assert.equal(memoryCreates(ctx).at(-1).arguments.memory_request.memory.kind, kind === "decision" ? "architecture_decision" : kind);
+  }
+  const unknown = await refusedSave(ctx, { ...VALID_SAVE, kind: "lesson" });
+  assert.match(unknown, /"kind"/);
+  assert.match(unknown, /lesson/);
+  for (const kind of MEMROOT_KINDS) assert.ok(unknown.includes(kind), kind);
+});
+
+test("memroot: values of the wrong type or out of range fail before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const [values, field] of [
+    [{ importance: 2.5 }, "importance"],
+    [{ importance: "3" }, "importance"],
+    [{ importance: 0 }, "importance"],
+    [{ importance: 6, user_asked: true }, "importance"],
+    [{ confidence: 0 }, "confidence"],
+    [{ confidence: 0.05 }, "confidence"],
+    [{ confidence: "0.5" }, "confidence"],
+    [{ confidence: 1.1, user_asked: true }, "confidence"],
+    [{ confidence: Number.NaN }, "confidence"],
+    [{ user_asked: "yes" }, "user_asked"],
+    [{ kind: 3 }, "kind"],
+  ]) {
+    const message = await refusedSave(ctx, { ...VALID_SAVE, ...values });
+    assert.match(message, new RegExp('"' + field + '"'), JSON.stringify(values));
+  }
+  assert.equal(memoryCreates(ctx).length, 0);
+});
+
+test("memroot: supersedes sends a supersedes relation to that memory, and without it memory_relations stays empty", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const target = "mem-older-" + "x".repeat(10);
+  const replaced = await ctx.call("memroot.save", { ...VALID_SAVE, supersedes: target });
+  assert.equal(replaced.ok, true, replaced.message);
+  assert.deepEqual(memoryCreates(ctx).at(-1).arguments.memory_request.memory_relations, [{ type: "supersedes", target_memory_id: target, evidence_refs: ["e1"] }]);
+  const longest = await ctx.call("memroot.save", { ...VALID_SAVE, supersedes: "m".repeat(256) });
+  assert.equal(longest.ok, true, longest.message);
+  const plain = await ctx.call("memroot.save", VALID_SAVE);
+  assert.equal(plain.ok, true, plain.message);
+  assert.deepEqual(memoryCreates(ctx).at(-1).arguments.memory_request.memory_relations, []);
+  for (const supersedes of ["", "m".repeat(257), 42, null]) {
+    assert.match(await refusedSave(ctx, { ...VALID_SAVE, supersedes }), /"supersedes"/, JSON.stringify(supersedes));
+  }
+});
+
+test("memroot: search sends task as context.task, and no context.task without it, inside a git repository on a branch", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const repo = join(ctx.root, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "feature/task-context");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+  const task = "Fix the flaky login retry in the session module";
+  const withTask = await ctx.call("memroot.search", { query: "login retry reuses expired session", task, paths: ["src/session.ts"], project: PROJECT }, repo);
+  assert.equal(withTask.ok, true, withTask.message);
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments.retrieval_request.context, { task, paths: ["src/session.ts"] });
+  const withoutTask = await ctx.call("memroot.search", { query: "login retry reuses expired session", project: PROJECT }, repo);
+  assert.equal(withoutTask.ok, true, withoutTask.message);
+  const request = ctx.fake.state.calls.at(-1).arguments.retrieval_request;
+  assert.equal(request.context?.task, undefined);
+  assert.ok(!JSON.stringify(request.context ?? {}).includes("feature/task-context"));
+  assert.ok(request.git_state, "the git state is still sent");
+});
+
+test("memroot: the usage line of a save records the chosen values, and memroot.stats counts them in save_values", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const secrets = { title: "SECRET-TITLE-41aa", lesson: "SECRET-LESSON-52bb", why: "SECRET-WHY-63cc", paths: ["secret/PATH-74dd.ts"] };
+  const target = "SECRET-TARGET-85ee";
+  const saves = [
+    { kind: "fix", importance: 2, confidence: 0.5 },
+    { kind: "decision", importance: 4, confidence: 0.75 },
+    { kind: "root_cause", importance: 5, confidence: 1.0, user_asked: true },
+    { kind: "fix", importance: 3, confidence: 0.7, supersedes: target },
+    { kind: "convention", importance: 2, confidence: 0.65, user_asked: false },
+  ];
+  // An older save line without the fields, as earlier versions wrote it, is not counted.
+  mkdirSync(ctx.data, { recursive: true });
+  writeFileSync(join(ctx.data, "usage.jsonl"), JSON.stringify({ time: "2026-12-01T00:00:00.000Z", command: "memroot.save", ok: true }) + "\n", { mode: 0o600 });
+  const ids = [];
+  for (const values of saves) {
+    const result = await ctx.call("memroot.save", { ...secrets, ...values, project: PROJECT });
+    assert.equal(result.ok, true, result.message);
+    ids.push(result.output.memory_id);
+  }
+  assert.equal((await ctx.call("memroot.save", { ...secrets, kind: "bug", importance: 5, confidence: 0.5, project: PROJECT })).ok, false);
+
+  const lines = usageLines(ctx);
+  const strip = ({ time, ...rest }) => rest;
+  assert.deepEqual(lines.slice(1).map(strip), [
+    { command: "memroot.save", ok: true, kind: "fix", importance: 2, confidence: 0.5 },
+    { command: "memroot.save", ok: true, kind: "architecture_decision", importance: 4, confidence: 0.75 },
+    { command: "memroot.save", ok: true, kind: "root_cause", importance: 5, confidence: 1, user_asked: true },
+    { command: "memroot.save", ok: true, kind: "fix", importance: 3, confidence: 0.7, supersedes: true },
+    { command: "memroot.save", ok: true, kind: "convention", importance: 2, confidence: 0.65 },
+    { command: "memroot.save", ok: false, error: "invalid_input" },
+  ]);
+  const text = readFileSync(join(ctx.data, "usage.jsonl"), "utf8");
+  for (const secret of [secrets.title, secrets.lesson, secrets.why, secrets.paths[0], "PATH-74dd", target, ...ids]) assert.ok(!text.includes(secret), secret);
+
+  const stats = await ctx.call("memroot.stats");
+  assert.equal(stats.ok, true, stats.message);
+  assert.deepEqual(stats.output.save_values, {
+    by_kind: { fix: 2, architecture_decision: 1, root_cause: 1, convention: 1 },
+    by_importance: { 2: 2, 3: 1, 4: 1, 5: 1 },
+    by_confidence: { "0.5": 1, "0.8": 1, "1.0": 1, "0.7": 2 },
+    user_asked: 1,
+    supersedes: 1,
+  });
+  // The existing fields keep their meaning: five saves of this test and the older line succeeded, one failed.
+  assert.equal(stats.output.saves, 6);
+  assert.equal(stats.output.saves_failed, 1);
+  assert.equal(stats.output.by_command["memroot.save"], 7);
 });
