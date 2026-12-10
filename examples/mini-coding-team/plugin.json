@@ -1,7 +1,7 @@
 {
   "apiVersion": 1,
   "id": "mini-coding-team",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A lead in every chat that runs a small coding team of native T3 subagents: executor, reviewer, scout, researcher and arbiter",
   "skills": "skills",
   "activation": "always",
