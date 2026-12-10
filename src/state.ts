@@ -157,9 +157,9 @@ function targets() {
   return { skills: entries("skillFolders"), instructions: entries("instructionFiles"), commands: { ...commands } as Record<string, string> };
 }
 
-/** The target paths `enable` writes now: the unconditional ones, and the conditional ones whose ifExists path exists. */
+/** The targets `enable` writes now: the unconditional ones, and the conditional ones whose ifExists path exists. */
 function applicable(list: Target[]) {
-  return list.filter(target => !target.ifExists.length || target.ifExists.some(path => existsSync(path))).map(target => target.path);
+  return list.filter(target => !target.ifExists.length || target.ifExists.some(path => existsSync(path)));
 }
 
 /** The targets every command and hook request carries: every path expanded, conditional or not, and the command each T3 driver runs. */
@@ -168,12 +168,31 @@ export function requestTargets() {
   return { skillFolders: skills.map(target => target.path), instructionFiles: instructions.map(target => target.path), providerCommands: commands };
 }
 
-function inspectParents(path: string) {
+/** The first parent of `path`, from the root down, that is a symlink or not a directory, or undefined when there is none. */
+function unsafeParent(path: string): string | undefined {
   const parent = dirname(path);
   if (parent === path) return;
-  inspectParents(parent);
+  const above = unsafeParent(parent);
+  if (above !== undefined) return above;
   const stat = inspect(parent);
-  if (stat && !stat.isDirectory()) throw new Error(parent + ": symlink or non-directory parent");
+  if (stat && !stat.isDirectory()) return parent;
+}
+
+function inspectParents(path: string) {
+  const parent = unsafeParent(path);
+  if (parent !== undefined) throw new Error(parent + ": symlink or non-directory parent");
+}
+
+/**
+ * Whether `enable` writes the target with these paths under it. A conditional target with a symlink or non-directory parent
+ * is skipped with a warning; an unconditional one fails as before.
+ */
+function writable(target: Target, paths: string[], warn: (message: string) => void) {
+  if (!target.ifExists.length) return true;
+  const parent = paths.map(unsafeParent).find(path => path !== undefined);
+  if (parent === undefined) return true;
+  warn("Skipped conditional target " + target.path + ": " + parent + ": symlink or non-directory parent");
+  return false;
 }
 
 function hash(data: Buffer) { return createHash("sha256").update(data).digest("hex"); }
@@ -190,13 +209,15 @@ function collectSkill(source: string, destination: string, writes: Map<string, {
   }
 }
 
-function activationPlan(plugin: Manifest, mode: Activation) {
+function activationPlan(plugin: Manifest, mode: Activation, warn: (message: string) => void) {
   const folders = new Set<string>();
   const writes = new Map<string, { bytes: Buffer; mode: number }>();
   const blocks: { path: string; text: string }[] = [];
   if (mode === "manual" || !plugin.skills.length) return { folders: [], writes, blocks };
   const paths = targets();
-  for (const root of applicable(paths.skills)) {
+  for (const target of applicable(paths.skills)) {
+    const root = target.path;
+    if (!writable(target, plugin.skills.map(skill => join(root, skill.name)), warn)) continue;
     for (const skill of plugin.skills) {
       const destination = join(root, skill.name);
       inspectParents(destination);
@@ -208,7 +229,9 @@ function activationPlan(plugin: Manifest, mode: Activation) {
     const text = "\n\n<!-- BEGIN t3-bridge:" + plugin.id + " -->\n" +
       "At the start of every conversation, load and follow the " + plugin.entrySkill + " skill.\n" +
       "<!-- END t3-bridge:" + plugin.id + " -->\n";
-    for (const path of applicable(paths.instructions)) {
+    for (const target of applicable(paths.instructions)) {
+      const path = target.path;
+      if (!writable(target, [path], warn)) continue;
       inspectParents(path);
       const current = inspect(path);
       if (current && !current.isFile()) throw new Error(path + ": expected a regular instruction file");
@@ -403,7 +426,7 @@ function activate(state: Ledger, plugin: Manifest, source: string | undefined, o
   const mode = override ?? plugin.activation;
   if (plugin.skills.length && mode !== "auto" && !plugin.entrySkill) throw new Error(plugin.id + ": " + mode + " requires entrySkill");
   configuration(plugin, pluginSettings(plugin.id));
-  const plan = activationPlan(plugin, mode);
+  const plan = activationPlan(plugin, mode, warn);
   const entry: Entry = { dir: plugin.dir, ...(source === undefined ? {} : { source }), mode, status: "enabling", artifacts: [] };
   state.plugins[plugin.id] = entry;
   save(state);

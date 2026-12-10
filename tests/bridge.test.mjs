@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -835,6 +835,59 @@ test("a conditional target is written only when its ifExists path exists at enab
   assert.match(readFileSync(join(home, ".absent", "RULES.md"), "utf8"), /t3-bridge:alpha/);
   call(["disable", "alpha"]);
   assert.deepEqual(readdirSync(join(home, ".absent")), []);
+});
+
+test("a conditional target under a symlinked parent is skipped with a warning; an unconditional one still fails enable", t => {
+  const { root, home, state, call } = setup(t);
+  const alpha = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
+  // (a) The ifExists folder of a conditional skill folder is a link to a real folder.
+  const linkedDir = join(root, "linked-dir");
+  mkdirSync(linkedDir);
+  symlinkSync(linkedDir, join(home, ".linked"));
+  // (b) The folder of a conditional instruction file is a link to a folder that holds the file.
+  const linkedCfg = join(root, "linked-cfg");
+  mkdirSync(linkedCfg);
+  writeFileSync(join(linkedCfg, "RULES.md"), "tool rules\n");
+  mkdirSync(join(home, ".cfg"));
+  symlinkSync(linkedCfg, join(home, ".cfg", "tool"));
+  call(["install"]);
+  writeJson(join(state, "targets.json"), {
+    skillFolders: ["~/.always/skills", { path: "~/.linked/skills", ifExists: "~/.linked" }],
+    instructionFiles: ["~/.always/RULES.md", { path: "~/.cfg/tool/RULES.md", ifExists: "~/.cfg/tool/RULES.md" }],
+  });
+  // The home folder outside the bridge's own state, with each link recorded as where it points.
+  const agents = () => readdirSync(home, { withFileTypes: true, recursive: true }).map(entry => {
+    const path = join(entry.parentPath, entry.name);
+    return [path.slice(home.length), entry.isSymbolicLink() ? "-> " + readlinkSync(path)
+      : entry.isDirectory() ? null : readFileSync(path).toString("base64")];
+  }).filter(([path]) => path !== "/bridge" && !path.startsWith("/bridge/")).sort();
+  const linked = () => [snapshot(linkedDir), snapshot(linkedCfg)];
+  const before = agents();
+  const linkedBefore = linked();
+
+  const enabled = call(["enable", alpha, "--activation", "always"]);
+  const warnings = enabled.stderr.split("\n").filter(Boolean);
+  assert.equal(warnings.length, 2, enabled.stderr);
+  for (const path of [join(home, ".linked", "skills"), join(home, ".cfg", "tool", "RULES.md")]) {
+    assert.ok(warnings.some(line => line.includes(path) && /symlink or non-directory parent/.test(line)), path + "\n" + enabled.stderr);
+  }
+  assert.ok(existsSync(join(home, ".always", "skills", "alpha", "SKILL.md")));
+  assert.match(readFileSync(join(home, ".always", "RULES.md"), "utf8"), /<!-- BEGIN t3-bridge:alpha -->/);
+  assert.deepEqual(linked(), linkedBefore, "nothing is written through a link");
+  assert.match(call(["list"]).stdout, /^alpha\talways\tenabled\t/m);
+  assert.doesNotMatch(readFileSync(join(state, "ledger.json"), "utf8"), /\.linked|\.cfg/, "the ledger records nothing for a skipped target");
+
+  call(["disable", "alpha"]);
+  assert.deepEqual(agents(), before);
+  assert.deepEqual(linked(), linkedBefore);
+
+  // (c) An unconditional target under a link still fails enable, and nothing is written.
+  writeJson(join(state, "targets.json"), { skillFolders: ["~/.always/skills", "~/.linked/skills"], instructionFiles: ["~/.always/RULES.md"] });
+  const failed = call(["enable", alpha, "--activation", "always"], { code: 1 });
+  assert.match(failed.stderr, new RegExp(join(home, ".linked").replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ": symlink or non-directory parent"));
+  assert.match(call(["list"]).stdout, /No plugins enabled/);
+  assert.deepEqual(agents(), before);
+  assert.deepEqual(linked(), linkedBefore);
 });
 
 test("a target entry that is neither a path string nor {path, ifExists} is rejected", t => {
