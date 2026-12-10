@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { boatCalls, FakeT3, failBoat, installFakes, t3Calls, vmPath } from "./boat-vm-fakes.mjs";
+import { withoutOwnBlock } from "../examples/boat-vm/lib/bootstrap.mjs";
 
 const plugin = resolve("examples/boat-vm");
 const writeJson = (file, value) => { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, JSON.stringify(value, null, 2)); };
@@ -1194,4 +1195,92 @@ test("disable boat-vm returns at once and a detached release then stops every ru
   assert.match(log, /bx_dis1.*deleted/);
   assert.match(log, /bx_dis2.*deleted/);
   assert.doesNotMatch(log, /bx_dis3/);
+});
+
+// boat-vm's own block in the VM copy: the same result as a real `disable boat-vm` ------------------------------------
+
+/** An invented plugin that is always active, with one skill: enabling it writes its block as the bridge does. */
+function alwaysPlugin(parent, id) {
+  const dir = join(parent, id);
+  mkdirSync(join(dir, "skills", id), { recursive: true });
+  writeJson(join(dir, "plugin.json"), { apiVersion: 1, id, version: "0.1.0", description: "Invented plugin " + id, skills: "skills", activation: "always", entrySkill: id });
+  writeFileSync(join(dir, "skills", id, "SKILL.md"), "---\nname: " + id + "\ndescription: Invented skill " + id + ".\n---\n\n" + id + " rules\n");
+  return dir;
+}
+
+/**
+ * Builds an instruction file with the real CLI in a temporary home: `steps` are, in order, plugin ids to enable
+ * ("boat-vm" or an invented always plugin) and text the user appends. Returns the file as it was then (`kept`) and
+ * as a real `disable boat-vm` left it (`expected`).
+ */
+function disabledFile(steps) {
+  const root = mkdtempSync(join(tmpdir(), "boat-vm-block-"));
+  try {
+    const home = join(root, "home"), bridge = join(home, ".t3-bridge"), file = join(home, ".agentrc", "INSTRUCTIONS.md");
+    const env = { PATH: process.env.PATH, HOME: home, T3_BRIDGE_HOME: bridge };
+    const cli = (...args) => {
+      const result = spawnSync(process.execPath, [resolve("dist/cli.js"), ...args], { env, encoding: "utf8" });
+      assert.equal(result.status, 0, args.join(" ") + ": " + result.stderr);
+      assert.doesNotMatch(result.stderr, /Preserved modified path/, args.join(" "));
+    };
+    mkdirSync(join(home, ".agentrc"), { recursive: true });
+    cli("install");
+    writeJson(join(bridge, "targets.json"), { skillFolders: ["~/.agentrc/skills"], instructionFiles: ["~/.agentrc/INSTRUCTIONS.md"], providerCommands: {} });
+    writeFileSync(file, "");
+    for (const step of steps) {
+      if (step === "boat-vm") cli("enable", "boat-vm");
+      else if (/^[a-z]+$/.test(step)) cli("enable", alwaysPlugin(root, step));
+      else appendFileSync(file, step);
+    }
+    const kept = readFileSync(file, "utf8");
+    assert.match(kept, /<!-- BEGIN t3-bridge:boat-vm -->\n/);
+    cli("disable", "boat-vm");
+    const expected = readFileSync(file, "utf8");
+    assert.doesNotMatch(expected, /t3-bridge:boat-vm /);
+    return { kept, expected };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const BLOCK_CASES = [
+  ["the block is the only content", ["boat-vm"]],
+  ["the user's text with a final line break, then the block", ["my rules\n", "boat-vm"]],
+  ["the user's text without a final line break, then the block", ["my rules", "boat-vm"]],
+  ["the user's text without a final line break, the block, then the user's line directly after it", ["my rules", "boat-vm", "added later\n"]],
+  ["the block first, then another plugin's block", ["boat-vm", "alpha"]],
+  ["the block between two other plugins' blocks", ["alpha", "boat-vm", "omega"]],
+  ["the block last, after another plugin's block", ["alpha", "boat-vm"]],
+];
+const blockFiles = new Map();
+const blockFile = (name, steps) => {
+  if (!blockFiles.has(name)) blockFiles.set(name, disabledFile(steps));
+  return blockFiles.get(name);
+};
+const crlf = text => text.replaceAll("\n", "\r\n");
+
+for (const [name, steps] of BLOCK_CASES) {
+  test("withoutOwnBlock leaves what disable boat-vm leaves: " + name, () => {
+    const { kept, expected } = blockFile(name, steps);
+    assert.equal(withoutOwnBlock(kept), expected);
+  });
+  test("withoutOwnBlock with Windows line breaks leaves the LF result with Windows line breaks: " + name, () => {
+    const { kept, expected } = blockFile(name, steps);
+    assert.equal(withoutOwnBlock(crlf(kept)), crlf(expected));
+  });
+}
+
+test("withoutOwnBlock keeps a boat-vm2 block byte for byte and returns a file without boat-vm's block unchanged", () => {
+  // Blocks as the bridge writes them: "\n\n<!-- BEGIN t3-bridge:<id> -->\n...\n<!-- END t3-bridge:<id> -->\n".
+  const block = (id, text) => "\n\n<!-- BEGIN t3-bridge:" + id + " -->\n" + text + "\n<!-- END t3-bridge:" + id + " -->\n";
+  const similar = block("boat-vm2", "similar block");
+  for (const text of ["my rules" + similar, "my rules\n" + similar + "added later\n", similar.slice(2)]) {
+    assert.equal(withoutOwnBlock(text), text);
+    assert.equal(withoutOwnBlock(crlf(text)), crlf(text));
+  }
+  const both = withoutOwnBlock("my rules\n" + similar + block("boat-vm", "own block"));
+  assert.equal(both, "my rules\n" + similar);
+  for (const text of ["", "my rules", "my rules\n", "my rules\n" + block("other", "other block") + "added later\n", "my rules\r\nmore rules\nlast"]) {
+    assert.equal(withoutOwnBlock(text), text);
+  }
 });
