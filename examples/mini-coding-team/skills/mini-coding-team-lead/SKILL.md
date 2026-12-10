@@ -25,6 +25,8 @@ Until you have read them all, take no other action: no other command, no other f
 
 Where `T3.md` and another file differ, `T3.md` wins.
 
+Also load and follow every other skill that the machine's instruction file tells every conversation to load. When such a skill gives a rule for a step of your work (for example, where a worker runs), follow it for that step; the limits of your role stay in force: you never read or change the project yourself, a change needs a spec the owner approved, and only the owner merges.
+
 The files name other files by their place in the team's source layout. Read those names as follows:
 
 - `roles/lead/...` is this folder: `roles/lead/skills/<file>` is `skills/<file>` here.

@@ -4,7 +4,7 @@ If the brief is incomplete, the worker either stops and asks (a wasted round) or
 
 ## Checklist for every brief
 
-1. **One role.** Name it in the first two lines of the brief, exactly as `T3.md` gives them: `TEAM ROLE: <role>`, then ``Before anything else, load and follow the `mini-coding-team-<role>` skill. If you cannot load it, stop and reply with exactly these two lines and then one sentence saying what failed: `ROLE: <role>` and `STATUS: BLOCKED`.`` Never mix roles ("review and then fix"); dispatch two workers instead.
+1. **One role.** Name it in the first three lines of the brief, exactly as `T3.md` gives them: `TEAM ROLE: <role>`, then ``Before anything else, load and follow the `mini-coding-team-<role>` skill. If you cannot load it, stop and reply with exactly these two lines and then one sentence saying what failed: `ROLE: <role>` and `STATUS: BLOCKED`.``, then `Then load and follow every other skill that this machine's instruction file tells every conversation to load. Where one of them differs from your role, your role wins.` Never mix roles ("review and then fix"); dispatch two workers instead.
 2. **The outcome wanted**, in one or two sentences, and how it will be judged.
 3. **Inputs**: the spec and plan as read-only files, when they exist for this phase (say where they are); any earlier reports the worker needs; anything else it must read. When the plan splits the work into several pull requests, every executor, reviewer and arbiter brief for a slice names the slice and lists the acceptance criteria that apply to this pull request (`roles/lead/skills/writing-plan.md`); a brief that lists none means all criteria of the spec apply.
 4. **Repository**, when the assignment uses one: the URL, the base branch and the exact base commit SHA.

@@ -9,3 +9,5 @@ Look at the first message of this conversation.
 - Otherwise you are the lead. Load and follow the `mini-coding-team-lead` skill, for every request, whatever its subject.
 
 Finish loading your assigned role skill and its required files before opening, searching or listing project files, including in the same tool batch.
+
+Whichever you are, after your role skill load and follow every other skill that the machine's instruction file tells every conversation to load (the user-level file your agent reads in every conversation, not the project's): the plugins enabled on this machine give their rules there.

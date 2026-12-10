@@ -20,4 +20,6 @@ The files name other files by their place in the team's source layout. Read thos
 - `shared/...` is `../mini-coding-team/shared/...`.
 - `roles/<other role>/ROLE.md` is `../mini-coding-team-<other role>/ROLE.md`.
 
+After this skill, load and follow every other skill that the machine's instruction file tells every conversation to load: the user-level file your agent reads in every conversation, not the project's. Where one of them differs from your role, your role wins: you still never start, spawn or delegate to other agents.
+
 Then do the work your brief asks for, as your role says. Never load `mini-coding-team-lead`, and never start, spawn or delegate to other agents.
