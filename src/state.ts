@@ -125,7 +125,11 @@ type Target = { path: string; ifExists: string[] };
 /** A conditional entry whose `path` or `ifExists` does not resolve to an absolute path: it is not applicable. */
 type Unresolved = { path: string; reason: string };
 
-function targets() {
+/**
+ * The parsed target configuration. With `request`, an unconditional entry whose path does not expand to an absolute path is
+ * left out, as a conditional one always is, so building a request never fails because of how a path expands.
+ */
+function targets(request = false) {
   const defaults = json(fileURLToPath(new URL("../config/targets.default.json", import.meta.url)));
   const override = inspect(join(home, "targets.json")) ? json(join(home, "targets.json")) : {};
   if (!record(defaults) || !record(override)) throw new Error("Invalid target configuration");
@@ -138,7 +142,16 @@ function targets() {
     const unresolved: Unresolved[] = [];
     for (const [index, entry] of value.entries()) {
       let path: string, condition: string | undefined;
-      if (text(entry)) path = targetPath(entry);
+      if (text(entry)) {
+        if (!request) path = targetPath(entry);
+        else {
+          try {
+            path = targetPath(entry);
+          } catch {
+            continue;
+          }
+        }
+      }
       else if (record(entry) && Object.keys(entry).sort().join() === "ifExists,path" && text(entry.path) && text(entry.ifExists)) {
         try {
           path = targetPath(entry.path);
@@ -171,11 +184,11 @@ function applicable(list: Target[]) {
 }
 
 /**
- * The targets every command and hook request carries: every path expanded, conditional or not, except conditional entries that
- * do not resolve, and the command each T3 driver runs.
+ * The targets every command and hook request carries: every path expanded, conditional or not, except entries that do not
+ * resolve, and the command each T3 driver runs.
  */
 export function requestTargets() {
-  const { skills, instructions, commands } = targets();
+  const { skills, instructions, commands } = targets(true);
   return {
     skillFolders: skills.list.map(target => target.path), instructionFiles: instructions.list.map(target => target.path),
     providerCommands: commands,

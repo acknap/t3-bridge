@@ -1009,6 +1009,54 @@ test("a conditional entry that does not expand to an absolute path is left out o
   assert.deepEqual(tree(home, "/bridge"), before);
 });
 
+test("an unconditional entry that does not expand to an absolute path is left out of requests; enable still fails on it", t => {
+  const { root, home, state, call } = setup(t);
+  const alpha = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
+  const beta = call(["plugin", "new", "beta", "--dir", root]).stdout.trim();
+  const probe = fixture(root, "probe", {
+    hooks: { "probe.event": "handler" }, commands: { "probe.request": { run: "handler", description: "probe" } },
+  }, echo);
+  // The relative value names a folder that exists where the bridge runs, so it would be found there if it were used.
+  const cwd = join(root, "cwd");
+  mkdirSync(join(cwd, "rel", "dir"), { recursive: true });
+  const env = { REL_DIR: "rel/dir" };
+  const unset = "T3_BRIDGE_TEST_UNSET_DIR";
+  assert.equal(process.env[unset], undefined);
+  call(["install"]);
+  call(["enable", alpha]);
+  call(["enable", probe]);
+  writeJson(join(state, "targets.json"), {
+    skillFolders: ["~/.always/skills", "${REL_DIR:-~/.rel}/skills"],
+    // A variable that is not set and has no default does not expand either.
+    instructionFiles: ["${REL_DIR:-~/.rel}/RULES.md", "~/.always/RULES.md", "${" + unset + "}/RULES.md"],
+    providerCommands: { fakedriver: "fakecli" },
+  });
+
+  const hello = call(["call", "alpha.hello", "{}"], { env, cwd });
+  assert.equal(hello.stderr, "");
+  assert.match(hello.stdout, /Hello from alpha/);
+  const expected = {
+    skillFolders: [join(home, ".always", "skills")], instructionFiles: [join(home, ".always", "RULES.md")],
+    providerCommands: { fakedriver: "fakecli" },
+  };
+  const command = call(["call", "probe.request"], { env, cwd });
+  assert.equal(command.stderr, "");
+  assert.deepEqual(JSON.parse(command.stdout).targets, expected);
+  const emitted = call(["emit", "probe.event", "{}"], { env, cwd });
+  assert.equal(emitted.stderr, "");
+  const hook = records(state).filter(event => event.name === "probe.event").at(-1);
+  assert.equal(hook.type, "hook");
+  assert.deepEqual(hook.targets, expected);
+
+  // enable keeps the base commit's behaviour: an unconditional target that does not expand aborts it, and nothing is written.
+  const before = tree(home, "/bridge");
+  assert.match(call(["enable", beta, "--activation", "always"], { env, cwd, code: 1 }).stderr,
+    /Target must be absolute: \$\{REL_DIR:-~\/\.rel\}\/skills/);
+  assert.doesNotMatch(call(["list"]).stdout, /^beta\t/m);
+  assert.deepEqual(tree(home, "/bridge"), before);
+  assert.deepEqual(readdirSync(join(cwd, "rel", "dir")), []);
+});
+
 test("the same failures on an unconditional target still abort enable, and write nothing", t => {
   const { root, home, state, call } = setup(t);
   const alpha = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
