@@ -122,6 +122,8 @@ function targetPath(value: string) {
  * one of those paths exists at the time of `enable`.
  */
 type Target = { path: string; ifExists: string[] };
+/** A conditional entry whose `path` or `ifExists` does not resolve to an absolute path: it is not applicable. */
+type Unresolved = { path: string; reason: string };
 
 function targets() {
   const defaults = json(fileURLToPath(new URL("../config/targets.default.json", import.meta.url)));
@@ -129,16 +131,22 @@ function targets() {
   if (!record(defaults) || !record(override)) throw new Error("Invalid target configuration");
   const merged = { ...defaults, ...override };
   const text = (value: unknown): value is string => typeof value === "string" && value !== "";
-  const entries = (key: string): Target[] => {
+  const entries = (key: string) => {
     const value = merged[key];
     if (!Array.isArray(value)) throw new Error("Invalid target configuration: " + key);
     const found = new Map<string, Target>();
+    const unresolved: Unresolved[] = [];
     for (const [index, entry] of value.entries()) {
       let path: string, condition: string | undefined;
       if (text(entry)) path = targetPath(entry);
       else if (record(entry) && Object.keys(entry).sort().join() === "ifExists,path" && text(entry.path) && text(entry.ifExists)) {
-        path = targetPath(entry.path);
-        condition = targetPath(entry.ifExists);
+        try {
+          path = targetPath(entry.path);
+          condition = targetPath(entry.ifExists);
+        } catch (error) {
+          unresolved.push({ path: entry.path, reason: (error as Error).message });
+          continue;
+        }
       } else {
         throw new Error("Invalid target configuration: " + key + " entry " + index + ' must be a path or an object {"path", "ifExists"}');
       }
@@ -148,7 +156,7 @@ function targets() {
       else if (condition === undefined) previous.ifExists = [];
       else if (previous.ifExists.length) previous.ifExists.push(condition);
     }
-    return [...found.values()];
+    return { list: [...found.values()], unresolved };
   };
   const commands = merged.providerCommands === undefined ? {} : merged.providerCommands;
   if (!record(commands) || Object.values(commands).some(command => typeof command !== "string" || command === "")) {
@@ -162,37 +170,41 @@ function applicable(list: Target[]) {
   return list.filter(target => !target.ifExists.length || target.ifExists.some(path => existsSync(path)));
 }
 
-/** The targets every command and hook request carries: every path expanded, conditional or not, and the command each T3 driver runs. */
+/**
+ * The targets every command and hook request carries: every path expanded, conditional or not, except conditional entries that
+ * do not resolve, and the command each T3 driver runs.
+ */
 export function requestTargets() {
   const { skills, instructions, commands } = targets();
-  return { skillFolders: skills.map(target => target.path), instructionFiles: instructions.map(target => target.path), providerCommands: commands };
-}
-
-/** The first parent of `path`, from the root down, that is a symlink or not a directory, or undefined when there is none. */
-function unsafeParent(path: string): string | undefined {
-  const parent = dirname(path);
-  if (parent === path) return;
-  const above = unsafeParent(parent);
-  if (above !== undefined) return above;
-  const stat = inspect(parent);
-  if (stat && !stat.isDirectory()) return parent;
+  return {
+    skillFolders: skills.list.map(target => target.path), instructionFiles: instructions.list.map(target => target.path),
+    providerCommands: commands,
+  };
 }
 
 function inspectParents(path: string) {
-  const parent = unsafeParent(path);
-  if (parent !== undefined) throw new Error(parent + ": symlink or non-directory parent");
+  const parent = dirname(path);
+  if (parent === path) return;
+  inspectParents(parent);
+  const stat = inspect(parent);
+  if (stat && !stat.isDirectory()) throw new Error(parent + ": symlink or non-directory parent");
+}
+
+function skipped(path: string, reason: string, warn: (message: string) => void) {
+  warn("Skipped conditional target " + path + ": " + reason);
 }
 
 /**
- * Whether `enable` writes the target with these paths under it. A conditional target with a symlink or non-directory parent
- * is skipped with a warning; an unconditional one fails as before.
+ * Runs one target's part of `enable`. When it fails, an unconditional target fails `enable` as before; a conditional target is
+ * skipped: `undo` removes what the step created, and a warning names the target and the reason.
  */
-function writable(target: Target, paths: string[], warn: (message: string) => void) {
-  if (!target.ifExists.length) return true;
-  const parent = paths.map(unsafeParent).find(path => path !== undefined);
-  if (parent === undefined) return true;
-  warn("Skipped conditional target " + target.path + ": " + parent + ": symlink or non-directory parent");
-  return false;
+function guarded<T>(target: Target, warn: (message: string) => void, step: () => T, undo = () => {}): T | undefined {
+  if (!target.ifExists.length) return step();
+  try { return step(); }
+  catch (error) {
+    undo();
+    skipped(target.path, (error as Error).message, warn);
+  }
 }
 
 function hash(data: Buffer) { return createHash("sha256").update(data).digest("hex"); }
@@ -209,50 +221,65 @@ function collectSkill(source: string, destination: string, writes: Map<string, {
   }
 }
 
-function activationPlan(plugin: Manifest, mode: Activation, warn: (message: string) => void) {
-  const folders = new Set<string>();
-  const writes = new Map<string, { bytes: Buffer; mode: number }>();
-  const blocks: { path: string; text: string }[] = [];
-  if (mode === "manual" || !plugin.skills.length) return { folders: [], writes, blocks };
+/** What `enable` creates and writes for one target: its folders, shortest first, its skill files and its instruction block. */
+type Unit = { target: Target; folders: string[]; writes: Map<string, { bytes: Buffer; mode: number }>; blocks: { path: string; text: string }[] };
+
+function unit(target: Target, folders: Set<string>, writes: Unit["writes"], blocks: Unit["blocks"]): Unit {
+  for (const path of [...folders, ...writes.keys(), ...blocks.map(block => block.path)]) {
+    inspectParents(path);
+    for (let dir = dirname(path); !inspect(dir); dir = dirname(dir)) folders.add(dir);
+  }
+  return { target, folders: [...folders].sort((a, b) => a.length - b.length), writes, blocks };
+}
+
+function activationPlan(plugin: Manifest, mode: Activation, warn: (message: string) => void): Unit[] {
+  if (mode === "manual" || !plugin.skills.length) return [];
   const paths = targets();
-  for (const target of applicable(paths.skills)) {
-    const root = target.path;
-    if (!writable(target, plugin.skills.map(skill => join(root, skill.name)), warn)) continue;
-    for (const skill of plugin.skills) {
-      const destination = join(root, skill.name);
-      inspectParents(destination);
-      if (inspect(destination)) throw new Error(destination + ": skill already exists");
-      collectSkill(skill.path, destination, writes, folders);
-    }
+  const units: Unit[] = [];
+  for (const entry of paths.skills.unresolved) skipped(entry.path, entry.reason, warn);
+  for (const target of applicable(paths.skills.list)) {
+    const planned = guarded(target, warn, () => {
+      const folders = new Set<string>();
+      const writes: Unit["writes"] = new Map();
+      for (const skill of plugin.skills) {
+        const destination = join(target.path, skill.name);
+        inspectParents(destination);
+        if (inspect(destination)) throw new Error(destination + ": skill already exists");
+        collectSkill(skill.path, destination, writes, folders);
+      }
+      return unit(target, folders, writes, []);
+    });
+    if (planned) units.push(planned);
   }
   if (mode === "always") {
     const text = "\n\n<!-- BEGIN t3-bridge:" + plugin.id + " -->\n" +
       "At the start of every conversation, load and follow the " + plugin.entrySkill + " skill.\n" +
       "<!-- END t3-bridge:" + plugin.id + " -->\n";
-    for (const target of applicable(paths.instructions)) {
-      const path = target.path;
-      if (!writable(target, [path], warn)) continue;
-      inspectParents(path);
-      const current = inspect(path);
-      if (current && !current.isFile()) throw new Error(path + ": expected a regular instruction file");
-      if (current) accessSync(path, constants.W_OK);
-      const original = current ? readFileSync(path) : Buffer.alloc(0);
-      if (original.includes("<!-- BEGIN t3-bridge:" + plugin.id + " -->")) throw new Error(path + ": bridge marker already exists");
-      blocks.push({ path, text });
+    for (const entry of paths.instructions.unresolved) skipped(entry.path, entry.reason, warn);
+    for (const target of applicable(paths.instructions.list)) {
+      const planned = guarded(target, warn, () => {
+        const path = target.path;
+        inspectParents(path);
+        const current = inspect(path);
+        if (current && !current.isFile()) throw new Error(path + ": expected a regular instruction file");
+        if (current) accessSync(path, constants.W_OK);
+        const original = current ? readFileSync(path) : Buffer.alloc(0);
+        if (original.includes("<!-- BEGIN t3-bridge:" + plugin.id + " -->")) throw new Error(path + ": bridge marker already exists");
+        return unit(target, new Set(), new Map(), [{ path, text }]);
+      });
+      if (planned) units.push(planned);
     }
   }
-  const addParents = (path: string) => {
-    inspectParents(path);
-    for (let dir = dirname(path); !inspect(dir); dir = dirname(dir)) folders.add(dir);
-  };
-  for (const path of [...folders, ...writes.keys(), ...blocks.map(block => block.path)]) addParents(path);
-  for (const path of [...folders, ...writes.keys(), ...blocks.map(block => block.path)]) {
+  const folders = new Set(units.flatMap(planned => planned.folders));
+  const writes = new Set(units.flatMap(planned => [...planned.writes.keys()]));
+  const blocks = units.flatMap(planned => planned.blocks);
+  for (const path of [...folders, ...writes, ...blocks.map(block => block.path)]) {
     if (contains(home, path) || contains(path, home)) throw new Error("Activation overlaps bridge state: " + path);
   }
   for (const block of blocks) {
     if (writes.has(block.path) || folders.has(block.path)) throw new Error("Overlapping skill and instruction targets: " + block.path);
   }
-  return { folders: [...folders].sort((a, b) => a.length - b.length), writes, blocks };
+  return units;
 }
 
 function remove(item: Artifact, warn: (message: string) => void): boolean {
@@ -435,23 +462,51 @@ function activate(state: Ledger, plugin: Manifest, source: string | undefined, o
     save(state);
     write();
   };
+  // Folders made by this activation; a folder that several targets need is made once.
+  const made = new Set<string>();
+  /** Removes, newest first, what a skipped target recorded after these counts; what cannot be removed stays recorded for `disable`. */
+  const undo = (containers: number, artifacts: number) => {
+    const rollBack = (list: Artifact[], from: number) => {
+      const kept: Artifact[] = [];
+      for (const item of list.slice(from).reverse()) {
+        let removed = false;
+        try { removed = remove(item, warn); }
+        catch { removed = false; }
+        if (removed) made.delete(item.path);
+        else kept.unshift(item);
+      }
+      return [...list.slice(0, from), ...kept];
+    };
+    entry.artifacts = rollBack(entry.artifacts, artifacts);
+    state.containers = rollBack(state.containers, containers);
+    save(state);
+  };
   try {
-    for (const path of plan.folders) apply(state.containers, { kind: "directory", path }, () => mkdirSync(path));
-    for (const [path, { bytes, mode }] of plan.writes) {
-      apply(entry.artifacts, { kind: "file", path, hash: hash(bytes) }, () => atomic(path, bytes, mode));
-    }
-    for (const block of plan.blocks) {
-      const current = inspect(block.path);
-      if (current && !current.isFile()) throw new Error(block.path + ": expected a regular instruction file");
-      const original = current ? readFileSync(block.path) : Buffer.alloc(0);
-      if (original.includes("<!-- BEGIN t3-bridge:" + plugin.id + " -->")) {
-        throw new Error(block.path + ": bridge marker already exists");
-      }
-      if (!current && !state.containers.some(item => item.path === block.path)) {
-        state.containers.push({ kind: "empty-file", path: block.path });
-      }
-      apply(entry.artifacts, { kind: "block", path: block.path, text: block.text }, () =>
-        atomic(block.path, Buffer.concat([original, Buffer.from(block.text)]), current ? current.mode & 0o777 : 0o600));
+    for (const { target, folders, writes, blocks } of plan) {
+      const counts = [state.containers.length, entry.artifacts.length] as const;
+      guarded(target, warn, () => {
+        for (const path of folders) {
+          if (made.has(path)) continue;
+          apply(state.containers, { kind: "directory", path }, () => mkdirSync(path));
+          made.add(path);
+        }
+        for (const [path, { bytes, mode }] of writes) {
+          apply(entry.artifacts, { kind: "file", path, hash: hash(bytes) }, () => atomic(path, bytes, mode));
+        }
+        for (const block of blocks) {
+          const current = inspect(block.path);
+          if (current && !current.isFile()) throw new Error(block.path + ": expected a regular instruction file");
+          const original = current ? readFileSync(block.path) : Buffer.alloc(0);
+          if (original.includes("<!-- BEGIN t3-bridge:" + plugin.id + " -->")) {
+            throw new Error(block.path + ": bridge marker already exists");
+          }
+          if (!current && !state.containers.some(item => item.path === block.path)) {
+            state.containers.push({ kind: "empty-file", path: block.path });
+          }
+          apply(entry.artifacts, { kind: "block", path: block.path, text: block.text }, () =>
+            atomic(block.path, Buffer.concat([original, Buffer.from(block.text)]), current ? current.mode & 0o777 : 0o600));
+        }
+      }, () => undo(...counts));
     }
     entry.status = "enabled";
     save(state);

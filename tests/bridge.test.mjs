@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -888,6 +888,154 @@ test("a conditional target under a symlinked parent is skipped with a warning; a
   assert.match(call(["list"]).stdout, /No plugins enabled/);
   assert.deepEqual(agents(), before);
   assert.deepEqual(linked(), linkedBefore);
+});
+
+/** Every entry under `root` except the subtree `exclude`, with its mode; a link is recorded as where it points. */
+function tree(root, exclude) {
+  return readdirSync(root, { withFileTypes: true, recursive: true }).map(entry => {
+    const path = join(entry.parentPath, entry.name);
+    const mode = (lstatSync(path).mode & 0o777).toString(8);
+    return [path.slice(root.length), entry.isSymbolicLink() ? "-> " + readlinkSync(path)
+      : entry.isDirectory() ? "dir " + mode : mode + " " + readFileSync(path).toString("base64")];
+  }).filter(([path]) => exclude === undefined || (path !== exclude && !path.startsWith(exclude + "/"))).sort();
+}
+
+test("a conditional target that fails a check or a write at enable is skipped with one warning; disable restores the home folder", async t => {
+  const { root, home, state, call } = setup(t);
+  const alpha = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
+  call(["install"]);
+  const shared = join(root, "shared");
+  mkdirSync(shared);
+  writeFileSync(join(shared, "RULES.md"), "shared rules\n");
+  const always = { skillFolders: ["~/.always/skills"], instructionFiles: ["~/.always/RULES.md"] };
+  const locked = () => { mkdirSync(join(home, ".locked")); chmodSync(join(home, ".locked"), 0o555); };
+  // Each case: a layout under `top` in the home folder, and the one conditional entry that it stops enable from writing.
+  const cases = [
+    { name: "instruction file that is its own ifExists and a link to a regular file", top: ".cfg", key: "instructionFiles",
+      path: "~/.cfg/tool/RULES.md", ifExists: "~/.cfg/tool/RULES.md",
+      make: () => { mkdirSync(join(home, ".cfg", "tool"), { recursive: true }); symlinkSync(join(shared, "RULES.md"), join(home, ".cfg", "tool", "RULES.md")); } },
+    { name: "instruction file that is a link to a regular file", top: ".link", key: "instructionFiles",
+      path: "~/.link/RULES.md", ifExists: "~/.link",
+      make: () => { mkdirSync(join(home, ".link")); symlinkSync("../../shared/RULES.md", join(home, ".link", "RULES.md")); } },
+    { name: "instruction file that is a folder", top: ".dir", key: "instructionFiles", path: "~/.dir/RULES.md", ifExists: "~/.dir",
+      make: () => mkdirSync(join(home, ".dir", "RULES.md"), { recursive: true }) },
+    { name: "instruction file with mode 0444", top: ".ro", key: "instructionFiles", path: "~/.ro/RULES.md", ifExists: "~/.ro", permission: true,
+      make: () => { mkdirSync(join(home, ".ro")); writeFileSync(join(home, ".ro", "RULES.md"), "own rules\n", { mode: 0o444 }); } },
+    { name: "folder with mode 0555 where the skill folder's parent must be created", top: ".locked", key: "skillFolders",
+      path: "~/.locked/config/skills", ifExists: "~/.locked", permission: true, make: locked },
+    { name: "folder with mode 0555 that would hold a new instruction file", top: ".locked", key: "instructionFiles",
+      path: "~/.locked/RULES.md", ifExists: "~/.locked", permission: true, make: locked },
+    { name: "skill folder that already holds a folder with the plugin's skill name", top: ".taken", key: "skillFolders",
+      path: "~/.taken/skills", ifExists: "~/.taken",
+      make: () => { mkdirSync(join(home, ".taken", "skills", "alpha"), { recursive: true }); writeFileSync(join(home, ".taken", "skills", "alpha", "NOTES.md"), "own\n"); } },
+  ];
+  for (const item of cases) await t.test(item.name, { skip: item.permission && process.getuid() === 0 && "not run as root, where mode bits do not restrict access" }, () => {
+    item.make();
+    try {
+      writeJson(join(state, "targets.json"), { ...always, [item.key]: [...always[item.key], { path: item.path, ifExists: item.ifExists }] });
+      const before = tree(home, "/bridge");
+      const sharedBefore = tree(shared);
+      const enabled = call(["enable", alpha, "--activation", "always"]);
+      const warnings = enabled.stderr.split("\n").filter(Boolean);
+      assert.equal(warnings.length, 1, item.name + "\n" + enabled.stderr);
+      assert.ok(warnings[0].includes(item.path.replace(/^~/, home)), item.name + ": " + warnings[0]);
+      assert.ok(existsSync(join(home, ".always", "skills", "alpha", "SKILL.md")), item.name);
+      assert.match(readFileSync(join(home, ".always", "RULES.md"), "utf8"), /<!-- BEGIN t3-bridge:alpha -->/, item.name);
+      // Nothing is written through a link, and nothing partly created or written remains for the skipped target.
+      assert.deepEqual(tree(shared), sharedBefore, item.name);
+      const outsideAlways = list => list.filter(([path]) => path !== "/.always" && !path.startsWith("/.always/"));
+      assert.deepEqual(outsideAlways(tree(home, "/bridge")), outsideAlways(before), item.name);
+      assert.ok(!readFileSync(join(state, "ledger.json"), "utf8").includes(join(home, item.top)), item.name + ": the ledger records nothing for it");
+      assert.match(call(["list"]).stdout, /^alpha\talways\tenabled\t/m, item.name);
+      call(["disable", "alpha"]);
+      assert.deepEqual(tree(home, "/bridge"), before, item.name);
+      assert.deepEqual(tree(shared), sharedBefore, item.name);
+    } finally {
+      if (existsSync(join(home, ".locked"))) chmodSync(join(home, ".locked"), 0o755);
+      rmSync(join(home, item.top), { recursive: true });
+    }
+  });
+});
+
+test("a conditional entry that does not expand to an absolute path is left out of requests, and skipped with a warning at enable", t => {
+  const { root, home, state, call } = setup(t);
+  const alpha = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
+  const probe = fixture(root, "probe", {
+    hooks: { "probe.event": "handler" }, commands: { "probe.request": { run: "handler", description: "probe" } },
+  }, echo);
+  // The relative value names a folder that exists where the bridge runs, so it would be found there if it were used.
+  const cwd = join(root, "cwd");
+  mkdirSync(join(cwd, "rel", "dir"), { recursive: true });
+  mkdirSync(join(home, ".cond"));
+  const env = { REL_DIR: "rel/dir", REL_COND: "rel/dir" };
+  const unset = "T3_BRIDGE_TEST_UNSET_DIR";
+  assert.equal(process.env[unset], undefined);
+  call(["install"]);
+  writeJson(join(state, "targets.json"), {
+    skillFolders: ["~/.always/skills", { path: "${REL_DIR:-~/.rel}/skills", ifExists: "${REL_DIR:-~/.rel}" }],
+    instructionFiles: [
+      "~/.always/RULES.md",
+      { path: "${REL_DIR:-~/.rel}/RULES.md", ifExists: "${REL_DIR:-~/.rel}" },
+      // An absolute path whose condition is relative, and a variable that is not set and has no default.
+      { path: "~/.cond/RULES.md", ifExists: "${REL_COND:-~/.cond}" },
+      { path: "${" + unset + "}/RULES.md", ifExists: "${" + unset + "}" },
+    ],
+  });
+  call(["enable", probe], { env, cwd });
+  const expected = { skillFolders: [join(home, ".always", "skills")], instructionFiles: [join(home, ".always", "RULES.md")] };
+  const command = call(["call", "probe.request"], { env, cwd });
+  assert.equal(command.stderr, "");
+  const request = JSON.parse(command.stdout);
+  assert.deepEqual({ skillFolders: request.targets.skillFolders, instructionFiles: request.targets.instructionFiles }, expected);
+  const emitted = call(["emit", "probe.event", "{}"], { env, cwd });
+  assert.equal(emitted.stderr, "");
+  const hook = records(state).filter(event => event.name === "probe.event").at(-1);
+  assert.deepEqual({ skillFolders: hook.targets.skillFolders, instructionFiles: hook.targets.instructionFiles }, expected);
+
+  const before = tree(home, "/bridge");
+  const enabled = call(["enable", alpha, "--activation", "always"], { env, cwd });
+  const warnings = enabled.stderr.split("\n").filter(Boolean);
+  assert.equal(warnings.length, 4, enabled.stderr);
+  for (const path of ["${REL_DIR:-~/.rel}/skills", "${REL_DIR:-~/.rel}/RULES.md", "~/.cond/RULES.md", "${" + unset + "}/RULES.md"]) {
+    assert.ok(warnings.some(line => line.includes(path)), path + "\n" + enabled.stderr);
+  }
+  assert.ok(existsSync(join(home, ".always", "skills", "alpha", "SKILL.md")));
+  assert.match(readFileSync(join(home, ".always", "RULES.md"), "utf8"), /<!-- BEGIN t3-bridge:alpha -->/);
+  assert.deepEqual(readdirSync(join(cwd, "rel", "dir")), []);
+  assert.deepEqual(readdirSync(join(home, ".cond")), []);
+  assert.equal(existsSync(join(home, ".rel")), false);
+  assert.match(call(["list"], { env, cwd }).stdout, /^alpha\talways\tenabled\t/m);
+  call(["disable", "alpha"], { env, cwd });
+  assert.deepEqual(tree(home, "/bridge"), before);
+});
+
+test("the same failures on an unconditional target still abort enable, and write nothing", t => {
+  const { root, home, state, call } = setup(t);
+  const alpha = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
+  const shared = join(root, "shared");
+  mkdirSync(shared);
+  writeFileSync(join(shared, "RULES.md"), "shared rules\n");
+  mkdirSync(join(home, ".link"));
+  symlinkSync(join(shared, "RULES.md"), join(home, ".link", "RULES.md"));
+  mkdirSync(join(home, ".taken", "skills", "alpha"), { recursive: true });
+  const env = { REL_DIR: "rel/dir" };
+  call(["install"]);
+  const before = tree(home, "/bridge");
+  const sharedBefore = tree(shared);
+  const cases = [
+    [{ skillFolders: ["~/.always/skills"], instructionFiles: ["~/.always/RULES.md", "~/.link/RULES.md"] },
+      new RegExp(join(home, ".link", "RULES.md").replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ": expected a regular instruction file")],
+    [{ skillFolders: ["~/.always/skills", "~/.taken/skills"], instructionFiles: ["~/.always/RULES.md"] }, /: skill already exists/],
+    [{ skillFolders: ["~/.always/skills"], instructionFiles: ["~/.always/RULES.md", "${REL_DIR:-~/.rel}/RULES.md"] },
+      /Target must be absolute: \$\{REL_DIR:-~\/\.rel\}\/RULES\.md/],
+  ];
+  for (const [targets, error] of cases) {
+    writeJson(join(state, "targets.json"), targets);
+    assert.match(call(["enable", alpha, "--activation", "always"], { env, code: 1 }).stderr, error);
+    assert.match(call(["list"]).stdout, /No plugins enabled/);
+    assert.deepEqual(tree(home, "/bridge"), before, String(error));
+    assert.deepEqual(tree(shared), sharedBefore, String(error));
+  }
 });
 
 test("a target entry that is neither a path string nor {path, ifExists} is rejected", t => {
