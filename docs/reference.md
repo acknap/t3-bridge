@@ -40,10 +40,16 @@ A skill is a folder under the declared `skills` directory, with a `SKILL.md` fil
 | Mode | Behavior |
 | --- | --- |
 | `auto` | Installs skill folders. The agent decides when to use a skill. This is the default. |
-| `always` | Installs skill folders and adds instructions to load the entry skill at the start of each chat. |
+| `always` | Installs skill folders and adds an instruction that tells every agent, including one started by another agent, to load the entry skill at the start of each chat. |
 | `manual` | Leaves the installed skill folders and instruction files untouched. Run a thread with the entry skill and task in the first message. |
 
 Use `entrySkill` to name the entry skill directory. It is required for `always` and `manual` when the plugin declares skills. To override a manifest's mode, use `t3-bridge enable ./greeter --activation always`. To change the mode of an enabled plugin, disable it first.
+
+For an `always` plugin, `enable` adds one marked block to each instruction file. The block holds one line:
+
+    At the start of every conversation, load and follow the <entrySkill> skill. Every agent does this, including one that another agent started with a task of its own: load the skill before you begin that task.
+
+The line addresses every agent, including one that another agent started with a task of its own, so such an agent loads the skill before it begins that task. A plugin enabled by an earlier version of t3-bridge keeps the line that version wrote, and `disable` still removes it. To get the current line, run `t3-bridge disable <id>`, then `t3-bridge enable <id>`.
 
 Choose a provider instance ID and model slug available on your T3 server, then set `T3_PROVIDER` and `T3_MODEL` to those values. From a registered project directory with the greeter plugin enabled:
 

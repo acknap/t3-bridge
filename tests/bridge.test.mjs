@@ -326,6 +326,32 @@ test("global activation restores instructions byte for byte and keeps user edits
   assert.deepEqual(snapshot(home), before);
 });
 
+test("always activation writes one line that addresses every agent", t => {
+  const { root, home, call } = setup(t);
+  const dir = fixture(root, "alpha", { skills: "skills", activation: "always", entrySkill: "alpha-entry" });
+  mkdirSync(join(dir, "skills", "alpha-entry"), { recursive: true });
+  writeFileSync(join(dir, "skills", "alpha-entry", "SKILL.md"),
+    "---\nname: alpha-entry\ndescription: Use for the alpha test.\n---\n\nAlpha.\n");
+  mkdirSync(join(home, ".claude"));
+  mkdirSync(join(home, ".gemini"));
+  writeFileSync(join(home, ".claude", "CLAUDE.md"), "My own first line.\nMy own second line.\n");
+  const files = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md"), join(home, ".gemini", "AGENTS.md")];
+  const read = file => existsSync(file) ? readFileSync(file) : null;
+  const before = files.map(read);
+  call(["install"]);
+  call(["enable", dir]);
+  const expected = "At the start of every conversation, load and follow the alpha-entry skill. Every agent does this, " +
+    "including one that another agent started with a task of its own: load the skill before you begin that task.";
+  for (const file of files) {
+    const blocks = [...readFileSync(file, "utf8").matchAll(
+      /^<!-- BEGIN t3-bridge:alpha -->\n([\s\S]*?)\n<!-- END t3-bridge:alpha -->$/gm)];
+    assert.equal(blocks.length, 1, file);
+    assert.equal(blocks[0][1], expected, file);
+  }
+  call(["disable", "alpha"]);
+  assert.deepEqual(files.map(read), before);
+});
+
 test("removal preserves edited files without using a damaged config", t => {
   const { root, home, state, call } = setup(t);
   const a = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
