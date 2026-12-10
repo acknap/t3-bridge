@@ -8,7 +8,7 @@ The plugin is also a reference example of a t3-bridge plugin that uses an extern
 
 ## Privacy
 
-Everything an agent saves with `memroot.save` leaves this machine and is stored by memroot.dev, under memroot's own terms. Searches send their query text to memroot too. Inside a git repository, both also send the repository's `origin` (host and path), the current branch, the `HEAD` commit and the names of changed files, never their contents ([Git context](#git-context)). The plugin's skill tells agents never to save secrets or personal data, but that is an instruction, not a filter: nothing checks what an agent sends. Do not enable the plugin for work whose details must not leave the machine.
+Everything an agent saves with `memroot.save` leaves this machine and is stored by memroot.dev, under memroot's own terms. Searches send their query text to memroot too. Inside a git repository, saves also send the repository's `origin` (host and path), the current branch, the `HEAD` commit and the names of changed files; searches send the same without the branch. Neither sends file contents ([Git context](#git-context)). The plugin's skill tells agents never to save secrets or personal data, but that is an instruction, not a filter: nothing checks what an agent sends. Do not enable the plugin for work whose details must not leave the machine.
 
 The plugin keeps its login on this machine in `$T3_BRIDGE_HOME/data/memroot/` (by default `~/.t3-bridge/data/memroot/`), in files only your user can read. No command prints the access or refresh token.
 
@@ -138,7 +138,7 @@ In both commands any other key, including the nested `retrieval_request`, `memor
 
 ### Git context
 
-When the folder a command runs from is inside a git repository, `memroot.search` and `memroot.save` add:
+When the folder a command runs from is inside a git repository, `memroot.search` and `memroot.save` read:
 
 - the current branch (none on a detached `HEAD`);
 - the `HEAD` commit (none before the first commit);
