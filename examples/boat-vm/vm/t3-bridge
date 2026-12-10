@@ -1,0 +1,62 @@
+#!/bin/sh
+# t3-bridge on a boat-vm worker VM, installed by boat-vm.start as ~/.local/bin/t3-bridge. It supports only
+#   t3-bridge call <name> [json]
+# and runs the command on the host that started the VM, through the run's relay: T3_BRIDGE_CALL_URL is the relay's call
+# endpoint and T3_BRIDGE_CALL_TOKEN this worker's call credential, both set by the provider wrapper. The command's
+# stdout, its stderr and the exit code come back unchanged. Needs only sh, curl and coreutils.
+#
+# The request body is the command name in base64, a newline, this folder in base64, a newline, then the JSON input.
+# The answer is one line "t3-bridge-call/1 <exit code> <stdout length>", the stdout bytes, then the stderr bytes.
+
+set -f
+
+fail() {
+  printf 't3-bridge: %s\n' "$1" >&2
+  exit 1
+}
+
+[ "${1-}" = call ] || fail 'only "call" works on a worker VM'
+[ "$#" -eq 2 ] || [ "$#" -eq 3 ] || fail 'Invalid arguments. See t3-bridge --help.'
+[ -n "${T3_BRIDGE_CALL_URL-}" ] && [ -n "${T3_BRIDGE_CALL_TOKEN-}" ] ||
+  fail "no call endpoint in this shell: run it from the worker's agent session"
+command -v curl >/dev/null 2>&1 || fail 'curl is needed on the VM to forward calls'
+
+name=$2
+if [ "$#" -eq 3 ]; then input=$3; else input='{}'; fi
+folder=${PWD:-$(pwd)}
+
+dir=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/t3-bridge.XXXXXXXXXX") || fail 'cannot create a temporary folder'
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+{
+  printf '%s' "$name" | base64 | tr -d '\n'
+  printf '\n'
+  printf '%s' "$folder" | base64 | tr -d '\n'
+  printf '\n'
+  printf '%s' "$input"
+} > "$dir/request" || fail 'cannot write the request'
+# The credential goes in a header file, not on curl's command line.
+printf 'Authorization: Bearer %s\n' "$T3_BRIDGE_CALL_TOKEN" > "$dir/headers" || fail 'cannot write the request'
+: > "$dir/answer"
+
+status=$(curl -sS --noproxy '*' -X POST -H @"$dir/headers" -H 'Content-Type: application/octet-stream' -H 'Expect:' \
+  --data-binary @"$dir/request" -o "$dir/answer" -w '%{http_code}' "$T3_BRIDGE_CALL_URL" 2>"$dir/curl")
+sent=$?
+if [ "$sent" -ne 0 ]; then
+  fail "the call did not reach the host (curl exit $sent: $(head -n 1 "$dir/curl")); the run may have been stopped"
+fi
+
+line=$(head -n 1 "$dir/answer")
+set -- $line
+if [ "$#" -ne 3 ] || [ "$1" != t3-bridge-call/1 ]; then
+  fail "the host gave no call answer (HTTP $status)"
+fi
+case $2$3 in *[!0-9]*) fail "the host gave no call answer (HTTP $status)" ;; esac
+code=$2
+length=$3
+skip=$(( $(printf '%s\n' "$line" | wc -c) + 1 ))
+tail -c +"$skip" "$dir/answer" | head -c "$length"
+tail -c +"$((skip + length))" "$dir/answer" >&2
+exit "$code"

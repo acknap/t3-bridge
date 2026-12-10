@@ -51,7 +51,13 @@ Choose a provider instance ID and model slug available on your T3 server, then s
 
 `run` uses the current directory by default and passes through `--provider`, `--model` and repeated `--option id=value` flags when supplied together as required by T3. A project registered through the T3 CLI may have no default model. Supply both flags for that project. Set `T3_BRIDGE_T3_BIN` to the absolute path of a particular CLI.
 
-Both target arrays come from [targets.default.json](../config/targets.default.json). Override either array in `$T3_BRIDGE_HOME/targets.json`. Paths are absolute, with support for `~` and environment variable expansion. Empty arrays disable writes to that kind of target. A collision with an existing skill directory fails activation. The bridge removes its own copied files and instruction blocks and preserves edits it finds in them. If removal fails because of filesystem permissions, fix the permissions and retry `disable` or `uninstall`.
+Both target arrays come from [targets.default.json](../config/targets.default.json). Override either array in `$T3_BRIDGE_HOME/targets.json`. Paths are absolute, with support for `~` and environment variable expansion. Empty arrays disable writes to that kind of target.
+
+An entry of either array is a path string, written always, or a conditional entry `{"path": "<path>", "ifExists": "<path>"}`, written only when the `ifExists` path exists at the time a plugin is enabled. `ifExists` is expanded like `path`, and it may name the agent's folder or the file itself. Nothing is created for a conditional entry whose `ifExists` path is missing. A conditional entry never makes a command fail: one whose `path` or `ifExists` does not expand to an absolute path is left out of the `targets` that commands and hooks receive, and `enable` skips it. At `enable`, any failure for a conditional entry (a symlinked or non-directory parent, a file of another type, missing permissions, a skill already there, a failed create or write) skips that entry: `enable` goes on, removes what it made for it, records nothing for it, and prints one warning line on stderr naming the path and the reason. The same failures on an unconditional entry still fail `enable`. Any other entry makes `enable`, commands and hooks fail with `Invalid target configuration: <array> entry <index> must be a path or an object {"path", "ifExists"}`. `disable` removes what `enable` wrote, whatever the condition says by then.
+
+The defaults cover the agents T3 0.1.14 drives: the skill folders and instruction files of the agents most installations have are written always, and those of the other agents only when that agent's folder or file exists. One T3 driver has no user-level instruction file, so its agent gets the skills only. An agent installed after a plugin was enabled gets the skills and the block when the plugin is enabled again: disable it, then enable it. The default paths come from each agent's documentation or source; not all of them were run live.
+
+The same file holds `providerCommands`, an object that maps a T3 driver to the command T3 runs for it by default, for example `{"<driver>": "<command>"}`. The defaults cover the drivers that T3 0.1.14 runs through their `binaryPath` setting. Each value is a non-empty string; any other `providerCommands` makes every command and hook fail with `Invalid target configuration: providerCommands`. A key you set in `$T3_BRIDGE_HOME/targets.json` replaces the whole default key, so to add one driver to `providerCommands`, copy the default entries you still need into your file. A collision with an existing skill directory fails activation. The bridge removes its own copied files and instruction blocks and preserves edits it finds in them. If removal fails because of filesystem permissions, fix the permissions and retry `disable` or `uninstall`.
 
 ## Commands and hook protocol
 
@@ -66,11 +72,20 @@ Every executable receives one JSON request on stdin.
   "type": "command",
   "name": "greeter.hello",
   "plugin": { "id": "greeter", "dir": "/plugins/greeter", "config": { "greeting": "Hi" } },
+  "targets": {
+    "skillFolders": ["/home/sam/.agents/skills"],
+    "instructionFiles": ["/home/sam/.agents/AGENTS.md"],
+    "providerCommands": { "<driver>": "<command>" }
+  },
   "input": { "recipient": "Sam" }
 }
 ~~~
 
+`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, each as a string, conditional or not, except an entry that does not expand to an absolute path, which is left out, and `providerCommands` (an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
+
 `plugin.dir` is the directory the plugin runs from, which is also the executable's working directory: its copy in `$T3_BRIDGE_HOME/plugins/<id>`, or, for a plugin enabled by path before t3-bridge copied plugins, the directory it was enabled from. Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
+
+Executables run with the caller's environment plus two variables: `T3_BRIDGE_HOME`, the bridge's state folder, and `T3_BRIDGE_CLI`, the absolute path of the bridge's own CLI entry file (`dist/cli.js` in the installed package). A plugin that needs to run the bridge, for example `t3-bridge call` for another plugin's command, runs `T3_BRIDGE_CLI` with its own Node (`process.execPath`), so it does not depend on `t3-bridge` being on `PATH`.
 
 Write exactly one JSON response to stdout, then exit 0. Success is `{"ok":true,"output":"Hi Sam"}`. `output` is optional. Application errors are `{"ok":false,"error":{"message":"Reason"}}`. Send diagnostics to stderr. A nonzero exit, invalid response, more than 1 MiB of stdout or a timeout is a failed invocation. The default timeout is 30 seconds. Set `T3_BRIDGE_TIMEOUT_MS` to change it. A command's `timeoutMs` in the [manifest](#manifest) replaces both for that command. Hooks and scheduled runs keep `T3_BRIDGE_TIMEOUT_MS` or the default.
 

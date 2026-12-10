@@ -1,11 +1,16 @@
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { record } from "./files.js";
 import type { Manifest, Setting } from "./manifest.js";
+import { requestTargets } from "./state.js";
 
 export interface Invocation {
   plugin: Manifest;
   config: Record<string, Setting>;
 }
+
+/** The bridge's own CLI entry file, given to commands and hooks as T3_BRIDGE_CLI so they can run the bridge with Node. */
+const bridgeCli = fileURLToPath(new URL("./cli.js", import.meta.url));
 
 function timeoutMs() {
   const ms = Number(process.env.T3_BRIDGE_TIMEOUT_MS ?? 30000);
@@ -24,10 +29,10 @@ export async function execute(
   commandTimeoutMs?: number,
 ): Promise<unknown> {
   const timeout = commandTimeoutMs ?? timeoutMs();
-  const env = { ...process.env, T3_BRIDGE_HOME: bridgeHome };
+  const env = { ...process.env, T3_BRIDGE_HOME: bridgeHome, T3_BRIDGE_CLI: bridgeCli };
   delete (env as NodeJS.ProcessEnv).T3_BRIDGE_MCP_TOKEN;
   const request = JSON.stringify({
-    apiVersion: 1, type, name, plugin: { id: plugin.id, dir: plugin.dir, config },
+    apiVersion: 1, type, name, plugin: { id: plugin.id, dir: plugin.dir, config }, targets: requestTargets(),
     [type === "hook" ? "event" : "input"]: payload,
   }) + "\n";
   const prefix = plugin.id + " " + name + " (" + path + "): ";
