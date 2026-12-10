@@ -26,10 +26,37 @@ export function makeFolder(folder) {
   return "mkdir -p " + folder + " 2>/dev/null || sudo -n install -d -m 700 -o \"$(id -u)\" -g \"$(id -g)\" " + folder;
 }
 
-const BLOCK = new RegExp("(?:\\n\\n)?<!-- BEGIN t3-bridge:" + PLUGIN_ID + " -->\\n[\\s\\S]*?<!-- END t3-bridge:" + PLUGIN_ID + " -->\\n?", "g");
+const BEGIN = "<!-- BEGIN t3-bridge:" + PLUGIN_ID + " -->";
+const END = "\n<!-- END t3-bridge:" + PLUGIN_ID + " -->";
 
-/** An instruction file's text without boat-vm's own block; every other block and line is kept. */
-export const withoutOwnBlock = text => text.replace(BLOCK, "");
+/**
+ * `text` (LF line breaks) without its first boat-vm block, as the bridge's `disable` leaves it: the block goes with
+ * its END line's line break and the empty line the bridge wrote before it, and a line break joins the text before
+ * and after it when neither side has one there.
+ */
+function withoutFirstBlock(text) {
+  const marker = text.indexOf(BEGIN + "\n");
+  if (marker < 0) return text;
+  const close = text.indexOf(END, marker + BEGIN.length);
+  if (close < 0) return text;
+  const stop = close + END.length + (text[close + END.length] === "\n" ? 1 : 0);
+  const before = text.slice(0, marker >= 2 && text.slice(marker - 2, marker) === "\n\n" ? marker - 2 : marker);
+  const after = text.slice(stop);
+  return before + (before && after && !before.endsWith("\n") && !after.startsWith("\n") ? "\n" : "") + after;
+}
+
+/**
+ * An instruction file's text without boat-vm's own block; every other block and line is kept. A file whose block
+ * lines end in CRLF is handled with LF line breaks and written back with CRLF.
+ */
+export const withoutOwnBlock = text => {
+  const crlf = text.includes(BEGIN + "\r\n");
+  const lf = crlf ? text.replaceAll("\r\n", "\n") : text;
+  let result = lf;
+  for (let next = withoutFirstBlock(result); next !== result; next = withoutFirstBlock(result)) result = next;
+  if (result === lf) return text;
+  return crlf ? result.replaceAll("\n", "\r\n") : result;
+};
 
 function writeFile(target, bytes, mode) {
   return "printf '%s' " + quote(bytes.toString("base64")) + " | base64 -d > " + target + "\nchmod " + (mode & 0o111 ? "700" : "600") + " " + target + "\n";
