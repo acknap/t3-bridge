@@ -20,7 +20,11 @@ You need t3-bridge installed and on the `PATH` of the shells your agents use (se
 
 From a clone of this repository, enable it by path instead: `t3-bridge enable ./examples/memroot`.
 
-The plugin is enabled as `always`: `enable` copies its skill into the agents' skill folders and adds a block to the agents' instruction files (both listed in `config/targets.default.json`) that tells every new chat to load the skill. The skill tells the agent when to run `memroot.search` (at the start of a task, when the work moves to another component, after a failure and before an action that cannot be undone), how to judge what it finds, when to run `memroot.save` and with which values ([Search and save](#search-and-save)), and to end every task with a `Memory:` line ([The Memory line](#the-memory-line)). `disable` removes the skill, the block and the plugin's copy; it keeps the login in `~/.t3-bridge/data/memroot/`. With `--activation auto` the agent decides by itself when memory is useful.
+The plugin is enabled as `always`: `enable` copies its skill into the agents' skill folders and adds a block to the agents' instruction files (both listed in `config/targets.default.json`) that tells every new chat to load the skill, and to load it again whenever the conversation has been compacted or continues from a summary. The skill tells the agent when to run `memroot.search`: at the start of each task, where a task is one request for work and a long conversation holds many; when a new request concerns something its earlier searches in the conversation did not cover, or the work moves to another component; after a command or test fails or an unexpected error, before the first fix; and before an action that cannot be undone. It also tells the agent how to judge what it finds, when to run `memroot.save` and with which values ([Search and save](#search-and-save)), and to report in a `Memory:` line which memories it read and which it saved ([The Memory line](#the-memory-line)). The block also carries the plugin's standing `instruction`, so these moments stay in front of the agent for the whole conversation, not only while the skill's text does:
+
+    Search memroot again, not only at the start of a conversation: when a new request concerns something your earlier searches did not cover; after a command or test fails, before your first fix; before an action that cannot be undone. In your Memory line, name each memory you relied on and where it came from.
+
+ `disable` removes the skill, the block and the plugin's copy; it keeps the login in `~/.t3-bridge/data/memroot/`. With `--activation auto` the agent decides by itself when memory is useful.
 
 The plugin needs neither `t3-bridge auth` nor `t3-bridge serve`: it has no hooks.
 
@@ -112,6 +116,10 @@ memroot has no delete: an outdated or wrong memory is archived (`reason` is `wro
 | `ownership_boundary` | which module, service or team is responsible for what |
 | `procedure` | steps that work for a recurring task |
 
+A lesson about how an external service behaves, observed live or read in the service's documents, has no kind of its own. The skill tells agents to choose by what the lesson is for: `root_cause` when it explains a symptom, `invariant` when it is a fact the code must count on, `procedure` when it is steps that work. `code_landmark` is only for a place in the code.
+
+The skill also tells agents what not to save: plans, progress and status; guesses; secrets and personal data; what the repository already records; facts that matter only to one conversation; a copy of a memory a search returned. Two cases are named on their own: that something was approved, started, merged or finished is status, not a lesson; and a lesson that another agent's report or message says that agent already saved is not saved again: the agent rates that memory if it helped.
+
 The skill gives agents two scales to choose from. Any value in the range is allowed; the lines are anchors.
 
 Importance:
@@ -136,6 +144,12 @@ The plugin builds memroot's `memory_request` (`schema_version` 2) in the form me
 
 In both commands any other key, including the nested `retrieval_request`, `memory_request` or `idempotency_key` that earlier versions took, is refused with a message that shows the short form. The other commands keep their memroot input.
 
+Every validation error the plugin raises for the input of `memroot.search` or `memroot.save`, including `Expected a JSON object as input` for input that is not a JSON object, ends with this line:
+
+    If the memroot skill's text is not in front of you (for example after the conversation was compacted), load the memroot skill again before the next memroot command.
+
+An agent whose conversation was compacted may no longer have the skill's text, and then guesses the input; the line sends it back to the skill. Other errors, and the same error of the other commands, keep their text. The usage log records these errors as `invalid_input`, as before.
+
 ### Git context
 
 When the folder a command runs from is inside a git repository, `memroot.search` and `memroot.save` read:
@@ -148,9 +162,18 @@ Search sends the commit and the changed paths as memroot's `git_state`, with the
 
 ### The Memory line
 
-The skill tells every agent, including one working on a task another agent gave it, to end every task with one line as the last line of its final answer: `Memory: saved <title>` or `Memory: nothing to save — <reason>`, written in the language of the conversation with the user, in the same form as this English pattern. The line makes it visible in each chat whether the agent considered saving.
+The skill tells every agent, including one working on a task another agent gave it, to write a Memory line that shows the user what it took from memory and what it added. The line has a read part and a saved part, in this order, separated by ` | `, and is written in the language of the conversation with the user, in the same form as these English patterns:
 
-An agent may write `Memory: saved <title>` only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `Memory: nothing to save — <reason>`.
+    Memory: read from memroot: <title>; <title> | saved <title of the memory you saved>
+    Memory: read from local notes: <name> | nothing to save — <the reason in a few words>
+    Memory: searched memroot, nothing used | saved <title>; <title>
+    Memory: nothing read | nothing to save — <the reason in a few words>
+
+For example: `Memory: read from memroot: Login retry reused the expired session | saved Refresh must run before the retry`. In a conversation in German the line reads, for example, `Erinnerung: nichts gelesen | nichts zu speichern — <Grund>`.
+
+- **Read part.** `read from <source>: <title>; <title>`, one group per source, the groups separated by ` | `. The source is `memroot` for a memory a `memroot.search` returned, `local notes` for the agent's own notes or memory files on the machine, or the name of another memory system. It lists each memory the agent relied on: one it followed, reused or checked; a memory a search returned and the agent did not use is not listed. `searched memroot, nothing used` when the agent searched and used nothing; `nothing read` when it neither searched nor read any memory.
+- **Saved part.** `saved <title>; <title>`, or `nothing to save — <reason>`. An agent may write `saved <title>` only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `nothing to save — <reason>`.
+- **When.** The line is the last line of the answer that completes a task, and of an earlier answer when the agent saved a memory or relied on one since its previous Memory line. An answer that only reports progress, waits for something or asks a question, with nothing new read or saved, has no Memory line. Both parts cover what happened since the agent's previous Memory line in the conversation, so each memory is named once per conversation.
 
 ### Usage log and stats
 
@@ -169,7 +192,7 @@ It holds the time (UTC), the command, `ok`, the `error` code of a failed call wh
 | `from`, `to` | The times of the oldest and newest line |
 | `by_command` | Calls per command |
 | `by_day` | Calls per command for each UTC day |
-| `searches` | `calls`, `succeeded`, `with_hits` (searches that returned at least one memory) and `hit_share` (`with_hits` / `succeeded`, rounded to 3 digits) |
+| `searches` | `calls`, `succeeded`, `with_hits` (searches that returned at least one memory), `hit_share` (`with_hits` / `succeeded`, rounded to 3 digits), `threads` (distinct thread ids with at least one successful search) and `repeat_threads` (those with at least two; log lines without a thread are not counted). The pair shows how many chats searched at all and how many searched again. |
 | `saves`, `saves_failed` | Successful and failed saves |
 | `threads` | Distinct thread ids |
 | `save_values` | The values successful saves chose (below) |
