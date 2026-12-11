@@ -1,4 +1,4 @@
-// A local stand-in for memroot.dev used by tests/memroot.test.mjs: OAuth discovery, dynamic client
+// A local stand-in for memroot.dev used by memroot.test.mjs in this folder: OAuth discovery, dynamic client
 // registration, an authorize endpoint that approves at once, a token endpoint with code + PKCE and
 // refresh grants, and a Streamable-HTTP MCP endpoint with the nine memroot tools.
 // memory_retrieve and memory_create declare the inputSchemas recorded from real memroot

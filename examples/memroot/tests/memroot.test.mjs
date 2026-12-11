@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { normalizeRemote } from "../examples/memroot/lib/project.mjs";
+import { normalizeRemote } from "../lib/project.mjs";
 import { startFakeMemroot } from "./memroot-fake-server.mjs";
 
 const cli = resolve("dist/cli.js");
