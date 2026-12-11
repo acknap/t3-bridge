@@ -13,7 +13,6 @@ import test from "node:test";
 import { nextSchedule, Schedules } from "../dist/schedule.js";
 
 const cli = resolve("dist/cli.js");
-const example = resolve("examples/mini-coding-team");
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value));
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
 
@@ -32,7 +31,7 @@ function setup(t) {
     if (env[name] === process.env[name]) delete env[name];
   }
   const call = (args, options = {}) => {
-    const result = spawnSync(process.execPath, [cli, ...args], {
+    const result = spawnSync(process.execPath, [options.cli ?? cli, ...args], {
       encoding: "utf8", env: { ...env, ...options.env }, cwd: options.cwd, input: options.input, timeout: 15_000,
     });
     if (result.error) throw result.error;
@@ -556,8 +555,26 @@ function checksums(files) {
   return files.map(file => existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null);
 }
 
+/**
+ * A copy of the installed package in `root/package`: the built CLI, its config and package.json, with the installed
+ * dependencies linked, and an `examples` folder that holds one built-in plugin, `sample`: always active, with an entry
+ * skill and the command `sample.hello`. Returns the copy's CLI and the plugin's folder.
+ */
+function packageWithBuiltin(root) {
+  const pkg = join(root, "package");
+  for (const name of ["dist", "config", "package.json"]) cpSync(resolve(name), join(pkg, name), { recursive: true });
+  symlinkSync(resolve("node_modules"), join(pkg, "node_modules"));
+  mkdirSync(join(pkg, "examples"));
+  const plugin = alwaysFixture(join(pkg, "examples"), "sample", { commands: { "sample.hello": { run: "handler", description: "hello" } } });
+  writeFileSync(join(plugin, "handler"), echo, { mode: 0o755 });
+  return { cli: join(pkg, "dist", "cli.js"), plugin };
+}
+
 test("enable by built-in name copies the plugin into the bridge home, and disable removes everything enable added", t => {
-  const { root, home, state, call } = setup(t);
+  const { root, home, state, call: bridge } = setup(t);
+  const { cli: packageCli, plugin } = packageWithBuiltin(root);
+  // The copy of the package is the installed one: it finds its built-in plugins in its own examples folder.
+  const call = (args, options = {}) => bridge(args, { cli: packageCli, ...options });
   const elsewhere = join(root, "elsewhere");
   mkdirSync(elsewhere);
   const instructions = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md")];
@@ -566,26 +583,55 @@ test("enable by built-in name copies the plugin into the bridge home, and disabl
   call(["install"]);
   const before = { files: checksums(instructions), home: snapshot(home).filter(([file]) => !file.startsWith("/bridge")) };
   // From a folder with no t3-bridge clone: the name alone finds the plugin inside the installed package.
-  assert.equal(call(["enable", "mini-coding-team"], { cwd: elsewhere }).stdout, "Enabled mini-coding-team\n");
-  const copy = join(state, "plugins", "mini-coding-team");
-  assert.deepEqual(snapshot(copy), snapshot(example));
-  assert.equal(call(["list"]).stdout, "mini-coding-team\talways\tenabled\t" + copy + "\n");
-  assert.ok(existsSync(join(home, ".claude", "skills", "mini-coding-team", "SKILL.md")));
-  for (const file of instructions) assert.match(readFileSync(file, "utf8"), /<!-- BEGIN t3-bridge:mini-coding-team -->/);
-  assert.deepEqual(JSON.parse(call(["call", "mini-coding-team.models"], { cwd: elsewhere }).stdout).models, {});
-  assert.equal(call(["enable", "mini-coding-team"]).stdout, "Plugin already enabled\n");
-  assert.match(call(["enable", example], { code: 1 }).stderr, /disable it before changing its path/);
+  assert.equal(call(["enable", "sample"], { cwd: elsewhere }).stdout, "Enabled sample\n");
+  const copy = join(state, "plugins", "sample");
+  assert.deepEqual(snapshot(copy), snapshot(plugin));
+  assert.equal(readJson(join(state, "ledger.json")).plugins.sample.source, "builtin");
+  assert.equal(call(["list"]).stdout, "sample\talways\tenabled\t" + copy + "\n");
+  assert.ok(existsSync(join(home, ".claude", "skills", "sample-entry", "SKILL.md")));
+  for (const file of instructions) assert.match(readFileSync(file, "utf8"), /<!-- BEGIN t3-bridge:sample -->/);
+  const hello = JSON.parse(call(["call", "sample.hello", '{"word":"hi"}'], { cwd: elsewhere }).stdout);
+  assert.deepEqual([hello.name, hello.plugin.dir, hello.input], ["sample.hello", copy, { word: "hi" }]);
+  assert.equal(call(["enable", "sample"]).stdout, "Plugin already enabled\n");
+  assert.match(call(["enable", plugin], { code: 1 }).stderr, /disable it before changing its path/);
 
-  call(["disable", "mini-coding-team"], { cwd: elsewhere });
+  call(["disable", "sample"], { cwd: elsewhere });
   assert.deepEqual(checksums(instructions), before.files);
   assert.deepEqual(snapshot(home).filter(([file]) => !file.startsWith("/bridge")), before.home);
   assert.equal(existsSync(copy), false);
   assert.match(call(["list"]).stdout, /No plugins enabled/);
   // Enabled again by its name, it is copied again from the installed package.
-  call(["enable", "mini-coding-team", "--activation", "auto"], { cwd: elsewhere });
-  assert.deepEqual(snapshot(copy), snapshot(example));
+  call(["enable", "sample", "--activation", "auto"], { cwd: elsewhere });
+  assert.deepEqual(snapshot(copy), snapshot(plugin));
   call(["uninstall"]);
   assert.equal(existsSync(state), false);
+});
+
+test("enable by built-in name installs the skill and block in every folder and file of targets.json, which disable removes", t => {
+  const { root, home, state, call: bridge } = setup(t);
+  const { cli: packageCli, plugin } = packageWithBuiltin(root);
+  const call = (args, options = {}) => bridge(args, { cli: packageCli, ...options });
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  const instructions = [join(home, ".agentrc", "INSTRUCTIONS.md"), join(home, ".other", "RULES.md")];
+  call(["plugin", "check", plugin]);
+  call(["install"]);
+  writeJson(join(state, "targets.json"), { skillFolders: ["~/.agentrc/skills", "~/.other/skills"], instructionFiles: ["~/.agentrc/INSTRUCTIONS.md", "~/.other/RULES.md"] });
+  const before = snapshot(home).filter(([file]) => !file.startsWith("/bridge"));
+  assert.equal(call(["enable", "sample"], { cwd: elsewhere }).stdout, "Enabled sample\n");
+  const copy = join(state, "plugins", "sample");
+  assert.deepEqual(snapshot(copy), snapshot(plugin));
+  assert.equal(call(["list"]).stdout, "sample\talways\tenabled\t" + copy + "\n");
+  for (const folder of [join(home, ".agentrc", "skills"), join(home, ".other", "skills")]) {
+    assert.ok(existsSync(join(folder, "sample-entry", "SKILL.md")), folder);
+  }
+  for (const file of instructions) {
+    assert.match(readFileSync(file, "utf8"), /<!-- BEGIN t3-bridge:sample -->\n[\s\S]*sample-entry[\s\S]*\n<!-- END t3-bridge:sample -->/);
+  }
+  call(["disable", "sample"], { cwd: elsewhere });
+  assert.deepEqual(snapshot(home).filter(([file]) => !file.startsWith("/bridge")), before);
+  assert.equal(existsSync(copy), false);
+  assert.match(call(["list"]).stdout, /No plugins enabled/);
 });
 
 test("enable by path copies the plugin, so it keeps working when the folder it came from is gone", t => {
@@ -730,6 +776,9 @@ test("checker runs scaffold and example and diagnoses broken declarations and re
   const { root, call } = setup(t);
   const plugin = call(["plugin", "new", "demo", "--dir", root]).stdout.trim();
   call(["plugin", "check", plugin]);
+  // An example with an entry skill, always activation and a command.
+  const example = alwaysFixture(root, "example", { commands: { "example.hello": { run: "handler", description: "hello" } } });
+  writeFileSync(join(example, "handler"), echo, { mode: 0o755 });
   call(["plugin", "check", example]);
   const checkFailure = (path, pattern) => assert.match(call(["plugin", "check", path], { code: 1 }).stderr, pattern);
   const missing = fixture(root, "missing");
