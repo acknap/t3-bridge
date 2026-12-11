@@ -1170,6 +1170,26 @@ test("the manifest accepts a command timeoutMs from 1 to 3600000 and rejects oth
   }
 });
 
+test("the manifest accepts an instruction of 1 to 400 characters on one line and rejects other values", t => {
+  const { root, call } = setup(t);
+  const plugin = (id, instruction) => fixture(root, id, { instruction });
+  call(["plugin", "check", plugin("one-character", "a")]);
+  call(["plugin", "check", plugin("exactly-400", "a".repeat(400))]);
+  call(["plugin", "check", plugin("padded", "  " + "a".repeat(400) + "  ")]);
+  for (const [id, value, rule] of [
+    ["empty", "", /instruction must be a non-empty string/],
+    ["blank", "   ", /instruction must be a non-empty string/],
+    ["too-long", "a".repeat(401), /instruction must be at most 400 characters/],
+    ["line-feed", "a\nb", /instruction must be a single line/],
+    ["carriage-return", "a\rb", /instruction must be a single line/],
+    ["comment-open", "a <!-- b", /instruction must not contain <!-- or -->/],
+    ["comment-close", "a --> b", /instruction must not contain <!-- or -->/],
+    ["number", 5, /instruction must be a non-empty string/],
+  ]) {
+    assert.match(call(["plugin", "check", plugin(id, value)], { code: 1 }).stderr, rule, id);
+  }
+});
+
 test("a command timeoutMs replaces T3_BRIDGE_TIMEOUT_MS and the default; commands without it keep the default", t => {
   const { root, call } = setup(t);
   const sleeper = `#!/bin/sh\nsleep 3\nprintf '{"ok":true}'\n`;

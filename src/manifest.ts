@@ -14,6 +14,7 @@ export interface Manifest {
   activation: Activation;
   skills: { name: string; path: string }[];
   entrySkill?: string;
+  instruction?: string;
   commands: Record<string, { run: string; description: string; timeoutMs?: number }>;
   hooks: Record<string, string>;
   schedule: { cron: string; run: string }[];
@@ -23,6 +24,7 @@ export interface Manifest {
 export const identifier = /^[a-z0-9][a-z0-9-]*$/;
 export const eventName = /^[a-z0-9][a-z0-9_.-]*$/;
 export const maxCommandTimeoutMs = 3_600_000;
+export const maxInstructionLength = 400;
 export const builtinMoments = new Set(["plugin.enabled", "plugin.disabled", "run.finished", "input.needed", "schedule"]);
 
 export function activation(value: unknown, fail: () => never): Activation {
@@ -59,7 +61,7 @@ export function loadManifest(directory: string): Manifest {
 
   const value = object(json(filename), "manifest");
   for (const field of Object.keys(value)) {
-    if (!["apiVersion", "id", "version", "description", "activation", "skills", "entrySkill", "commands", "hooks", "config"].includes(field)) {
+    if (!["apiVersion", "id", "version", "description", "activation", "skills", "entrySkill", "instruction", "commands", "hooks", "config"].includes(field)) {
       fail(field, "is not supported");
     }
   }
@@ -82,6 +84,12 @@ export function loadManifest(directory: string): Manifest {
   const entrySkill = value.entrySkill === undefined ? undefined : string(value.entrySkill, "entrySkill");
   if ((entrySkill !== undefined || (skillRoot && mode !== "auto")) && !skills.some(skill => skill.name === entrySkill)) {
     fail("entrySkill", "must name a declared skill directory");
+  }
+  const instruction = value.instruction === undefined ? undefined : string(value.instruction, "instruction").trim();
+  if (instruction !== undefined) {
+    if (instruction.length > maxInstructionLength) fail("instruction", "must be at most " + maxInstructionLength + " characters");
+    if (/[\n\r]/.test(instruction)) fail("instruction", "must be a single line");
+    if (instruction.includes("<!--") || instruction.includes("-->")) fail("instruction", "must not contain <!-- or -->");
   }
 
   const commands: Manifest["commands"] = Object.create(null);
@@ -129,7 +137,7 @@ export function loadManifest(directory: string): Manifest {
     if ("default" in setting && typeof setting.default !== type) fail(field + ".default", "must be a " + type);
     config[name] = { type, description, default: setting.default as Setting | undefined };
   }
-  return { dir, id, version, description, activation: mode, skills, entrySkill, commands, hooks, schedule, config };
+  return { dir, id, version, description, activation: mode, skills, entrySkill, instruction, commands, hooks, schedule, config };
 }
 
 export function configuration(plugin: Manifest, settings: Record<string, Setting> = {}) {
