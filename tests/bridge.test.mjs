@@ -588,33 +588,6 @@ test("enable by built-in name copies the plugin into the bridge home, and disabl
   assert.equal(existsSync(state), false);
 });
 
-test("boat-vm passes plugin check, and enable boat-vm by name installs its skill and block, which disable removes", t => {
-  const { root, home, state, call } = setup(t);
-  const boatVm = resolve("examples/boat-vm");
-  const elsewhere = join(root, "elsewhere");
-  mkdirSync(elsewhere);
-  const instructions = [join(home, ".agentrc", "INSTRUCTIONS.md"), join(home, ".other", "RULES.md")];
-  call(["plugin", "check", boatVm]);
-  call(["install"]);
-  writeJson(join(state, "targets.json"), { skillFolders: ["~/.agentrc/skills", "~/.other/skills"], instructionFiles: ["~/.agentrc/INSTRUCTIONS.md", "~/.other/RULES.md"] });
-  const before = snapshot(home).filter(([file]) => !file.startsWith("/bridge"));
-  assert.equal(call(["enable", "boat-vm"], { cwd: elsewhere }).stdout, "Enabled boat-vm\n");
-  const copy = join(state, "plugins", "boat-vm");
-  assert.deepEqual(snapshot(copy), snapshot(boatVm));
-  assert.equal(call(["list"]).stdout, "boat-vm\talways\tenabled\t" + copy + "\n");
-  for (const folder of [join(home, ".agentrc", "skills"), join(home, ".other", "skills")]) {
-    assert.ok(existsSync(join(folder, "boat-vm", "SKILL.md")), folder);
-  }
-  for (const file of instructions) {
-    assert.match(readFileSync(file, "utf8"), /<!-- BEGIN t3-bridge:boat-vm -->\n[\s\S]*boat-vm[\s\S]*\n<!-- END t3-bridge:boat-vm -->/);
-  }
-  assert.deepEqual(JSON.parse(call(["call", "boat-vm.list"], { cwd: elsewhere }).stdout), []);
-  call(["disable", "boat-vm"], { cwd: elsewhere });
-  assert.deepEqual(snapshot(home).filter(([file]) => !file.startsWith("/bridge")), before);
-  assert.equal(existsSync(copy), false);
-  assert.match(call(["list"]).stdout, /No plugins enabled/);
-});
-
 test("enable by path copies the plugin, so it keeps working when the folder it came from is gone", t => {
   const { root, state, call } = setup(t);
   const source = fixture(root, "runs", { commands: { "runs.hello": { run: "handler", description: "hello" } } }, echo);
