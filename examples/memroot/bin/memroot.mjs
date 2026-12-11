@@ -9,7 +9,7 @@ import { login } from "../lib/login.mjs";
 import { toolOutput, withConnection } from "../lib/mcp.mjs";
 import { endpoints, Session } from "../lib/oauth.mjs";
 import { listProjects, nameOf, noProjectError, repositoryKey, resolveProject, useProject } from "../lib/project.mjs";
-import { idempotencyKey, memoryRequest, retrievalRequest, saveInput, searchInput } from "../lib/requests.mjs";
+import { idempotencyKey, memoryRequest, RELOAD_HINT, retrievalRequest, saveInput, searchInput } from "../lib/requests.mjs";
 import { openStore } from "../lib/store.mjs";
 import { errorCode, recordUsage, usageEntry, usageStats } from "../lib/usage.mjs";
 
@@ -120,7 +120,11 @@ async function run(request) {
   }
   if (underPluginCheck(home)) return { check: true, message: name + " made no network call under plugin check" };
   const input = request.input ?? {};
-  if (!isObject(input)) throw Object.assign(new Error("Expected a JSON object as input"), { code: "invalid_input" });
+  if (!isObject(input)) {
+    // For the two short forms this is a validation error of their input, which ends with RELOAD_HINT.
+    const message = name === "memroot.search" || name === "memroot.save" ? "Expected a JSON object as input.\n" + RELOAD_HINT : "Expected a JSON object as input";
+    throw Object.assign(new Error(message), { code: "invalid_input" });
+  }
   const settings = settingsOf(request.plugin?.config ?? {});
   const ep = endpoints(settings.baseUrl);
   const store = openStore(home);

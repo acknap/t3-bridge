@@ -1072,6 +1072,7 @@ test("memroot: the usage line of a save records the chosen values, and memroot.s
 // Search again, report what was read, reload hint, per-thread stats (spec "agents reload skills after compaction", v1).
 
 const INSTRUCTION = "Search memroot again, not only at the start of a conversation: when a new request concerns something your earlier searches did not cover; after a command or test fails, before your first fix; before an action that cannot be undone. In your Memory line, name each memory you relied on and where it came from.";
+const RELOAD_SENTENCE = "If the memroot skill's text is not in front of you (for example after the conversation was compacted), load the memroot skill again before the next memroot command.";
 
 test("memroot: the manifest declares the standing instruction and version 0.3.0", async t => {
   const manifest = JSON.parse(readFileSync(join(plugin, "plugin.json"), "utf8"));
@@ -1080,4 +1081,33 @@ test("memroot: the manifest declares the standing instruction and version 0.3.0"
   const ctx = setup(t);
   const checked = ctx.run(["plugin", "check", plugin]);
   assert.equal(checked.status, 0, checked.stderr);
+});
+
+test("memroot: validation errors of search and save end with the sentence that tells the agent to load the skill again", async t => {
+  const ctx = setup(t);
+  const cases = [
+    ["unknown key of save", "memroot.save", { content: "x" }],
+    ["bad importance", "memroot.save", { title: "t", lesson: "l", kind: "fix", importance: "high", confidence: 0.5 }],
+    ["bad confidence", "memroot.save", { title: "t", lesson: "l", kind: "fix", importance: 2, confidence: "high" }],
+    ["unknown kind", "memroot.save", { title: "t", lesson: "l", kind: "gotcha", importance: 2, confidence: 0.5 }],
+    ["missing kind", "memroot.save", { title: "t", lesson: "l", importance: 2, confidence: 0.5 }],
+    ["unknown key of search", "memroot.search", { query: "q", bogus: 1 }],
+    ["missing query", "memroot.search", {}],
+    ["save input that is not an object", "memroot.save", [1]],
+    ["search input that is not an object", "memroot.search", [1]],
+  ];
+  for (const [label, name, input] of cases) {
+    const result = await ctx.call(name, input);
+    assert.equal(result.ok, false, label);
+    assert.ok(result.message.trimEnd().endsWith(RELOAD_SENTENCE), label + ": " + result.message);
+    assert.equal(usageLines(ctx).at(-1).error, "invalid_input", label);
+  }
+  // The scale and the list of kinds still come before the sentence.
+  const scale = await ctx.call("memroot.save", cases[1][2]);
+  for (const line of IMPORTANCE_SCALE) assert.ok(scale.message.includes(line), line);
+  // An error that is not about the input keeps its message without the sentence.
+  const notLoggedIn = await ctx.call("memroot.search", { query: "q" });
+  assert.equal(notLoggedIn.ok, false);
+  assert.match(notLoggedIn.message, /memroot\.login/);
+  assert.ok(!notLoggedIn.message.includes(RELOAD_SENTENCE), notLoggedIn.message);
 });
