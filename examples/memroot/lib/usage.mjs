@@ -2,7 +2,8 @@
 // the time, the command, ok, the error code, the number of memories a search returned, the kind,
 // importance and confidence a successful save chose (with user_asked and supersedes when they
 // apply) and the T3 thread id. Query text, memory content, paths and memory ids are never written.
-// The file keeps the newest 10 000 lines and is private to the user (0600). memroot.stats summarizes it.
+// The file keeps the newest 10 000 lines and is private to the user (0600). memroot.stats summarizes it,
+// including how many threads searched successfully at least once and at least twice.
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -70,6 +71,8 @@ const hasSaveValues = entry => entry.command === "memroot.save" && entry.ok === 
 /**
  * memroot.stats: calls per command and per day (UTC), the search hit share, saves, distinct threads,
  * and in save_values the kinds, importances and confidences (rounded to one decimal) saves chose.
+ * searches.threads counts the distinct threads with at least one successful search, and
+ * searches.repeat_threads those with at least two; lines without a thread are not counted.
  */
 export function usageStats(bridgeHome) {
   const file = usageFile(bridgeHome);
@@ -85,6 +88,7 @@ export function usageStats(bridgeHome) {
   const byCommand = {};
   const byDay = {};
   const threads = new Set();
+  const searchesByThread = new Map();
   const searches = { calls: 0, succeeded: 0, with_hits: 0 };
   const saveValues = { by_kind: {}, by_importance: {}, by_confidence: {}, user_asked: 0, supersedes: 0 };
   let saves = 0;
@@ -100,6 +104,7 @@ export function usageStats(bridgeHome) {
       if (entry.ok === true) {
         searches.succeeded++;
         if (entry.hits > 0) searches.with_hits++;
+        if (typeof entry.thread === "string") searchesByThread.set(entry.thread, (searchesByThread.get(entry.thread) ?? 0) + 1);
       }
     }
     if (entry.command === "memroot.save") entry.ok === true ? saves++ : savesFailed++;
@@ -112,6 +117,7 @@ export function usageStats(bridgeHome) {
     }
   }
   const times = entries.map(entry => entry.time).sort();
+  const searchCounts = [...searchesByThread.values()];
   return {
     log: file,
     calls: entries.length,
@@ -121,7 +127,13 @@ export function usageStats(bridgeHome) {
     by_command: byCommand,
     by_day: byDay,
     // hit_share: the share of successful searches that returned at least one memory.
-    searches: { ...searches, hit_share: searches.succeeded ? Math.round(searches.with_hits / searches.succeeded * 1000) / 1000 : null },
+    // threads and repeat_threads: the threads with at least one, and at least two, successful searches.
+    searches: {
+      ...searches,
+      hit_share: searches.succeeded ? Math.round(searches.with_hits / searches.succeeded * 1000) / 1000 : null,
+      threads: searchCounts.length,
+      repeat_threads: searchCounts.filter(count => count >= 2).length,
+    },
     saves,
     saves_failed: savesFailed,
     threads: threads.size,

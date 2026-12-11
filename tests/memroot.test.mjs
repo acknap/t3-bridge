@@ -767,6 +767,8 @@ test("memroot: memroot.stats counts calls, hits, saves and threads in the usage 
   const empty = await ctx.call("memroot.stats");
   assert.equal(empty.ok, true, empty.message);
   assert.equal(empty.output.calls, 0);
+  assert.equal(empty.output.searches.threads, 0);
+  assert.equal(empty.output.searches.repeat_threads, 0);
   const fixture = [
     { time: "2026-12-06T23:59:59.000Z", command: "memroot.search", ok: true, hits: 3, thread: "a" },
     { time: "2026-12-07T08:00:00.000Z", command: "memroot.search", ok: true, hits: 0, thread: "a" },
@@ -793,7 +795,8 @@ test("memroot: memroot.stats counts calls, hits, saves and threads in the usage 
       "2026-12-07": { "memroot.search": 3, "memroot.save": 2 },
       "2026-12-08": { "memroot.save": 1, "memroot.status": 1 },
     },
-    searches: { calls: 4, succeeded: 3, with_hits: 2, hit_share: 0.667 },
+    // Thread a searched successfully twice; thread b's only search failed; one search has no thread.
+    searches: { calls: 4, succeeded: 3, with_hits: 2, hit_share: 0.667, threads: 1, repeat_threads: 1 },
     saves: 2,
     saves_failed: 1,
     threads: 3,
@@ -1110,4 +1113,24 @@ test("memroot: validation errors of search and save end with the sentence that t
   assert.equal(notLoggedIn.ok, false);
   assert.match(notLoggedIn.message, /memroot\.login/);
   assert.ok(!notLoggedIn.message.includes(RELOAD_SENTENCE), notLoggedIn.message);
+});
+
+test("memroot: memroot.stats counts the threads that searched and those that searched again", async t => {
+  const ctx = setup(t);
+  mkdirSync(ctx.data, { recursive: true });
+  const fixture = [
+    { time: "2026-12-10T08:00:00.000Z", command: "memroot.search", ok: true, hits: 1, thread: "a" },
+    { time: "2026-12-10T08:05:00.000Z", command: "memroot.search", ok: true, hits: 0, thread: "a" },
+    { time: "2026-12-10T09:00:00.000Z", command: "memroot.search", ok: true, hits: 2, thread: "b" },
+    { time: "2026-12-10T10:00:00.000Z", command: "memroot.search", ok: false, error: "network", thread: "c" },
+    { time: "2026-12-10T10:05:00.000Z", command: "memroot.search", ok: true, hits: 0, thread: "c" },
+    { time: "2026-12-10T11:00:00.000Z", command: "memroot.save", ok: true, kind: "fix", importance: 2, confidence: 0.5, thread: "d" },
+    { time: "2026-12-11T08:00:00.000Z", command: "memroot.search", ok: true, hits: 0 },
+  ];
+  writeFileSync(join(ctx.data, "usage.jsonl"), fixture.map(line => JSON.stringify(line)).join("\n") + "\n", { mode: 0o600 });
+  const result = await ctx.call("memroot.stats");
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.output.searches.threads, 3);
+  assert.equal(result.output.searches.repeat_threads, 1);
+  assert.equal(result.output.threads, 4);
 });
