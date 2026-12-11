@@ -340,7 +340,8 @@ test("always activation writes one line that addresses every agent", t => {
   const before = files.map(read);
   call(["install"]);
   call(["enable", dir]);
-  const expected = "At the start of every conversation, load and follow the alpha-entry skill. Every agent does this, " +
+  const expected = "At the start of every conversation, and again whenever the conversation has been compacted or continues " +
+    "from a summary, load and follow the alpha-entry skill. Every agent does this, " +
     "including one that another agent started with a task of its own: load the skill before you begin that task.";
   for (const file of files) {
     const blocks = [...readFileSync(file, "utf8").matchAll(
@@ -350,6 +351,97 @@ test("always activation writes one line that addresses every agent", t => {
   }
   call(["disable", "alpha"]);
   assert.deepEqual(files.map(read), before);
+});
+
+/** An always plugin whose entry skill is <id>-entry, with the manifest fields given. */
+function alwaysFixture(root, id, fields = {}) {
+  const dir = fixture(root, id, { skills: "skills", activation: "always", entrySkill: id + "-entry", ...fields });
+  mkdirSync(join(dir, "skills", id + "-entry"), { recursive: true });
+  writeFileSync(join(dir, "skills", id + "-entry", "SKILL.md"),
+    "---\nname: " + id + "-entry\ndescription: Use for the " + id + " test.\n---\n\n" + id + ".\n");
+  return dir;
+}
+
+/** The line the bridge writes for an always plugin with this entry skill. */
+const activationLine = entrySkill => "At the start of every conversation, and again whenever the conversation has been " +
+  "compacted or continues from a summary, load and follow the " + entrySkill + " skill. Every agent does this, " +
+  "including one that another agent started with a task of its own: load the skill before you begin that task.";
+
+/** The contents of each block of plugin id in the text. */
+const blocksOf = (text, id) => [...text.matchAll(
+  new RegExp("^<!-- BEGIN t3-bridge:" + id + " -->\\n([\\s\\S]*?)\\n<!-- END t3-bridge:" + id + " -->$", "gm"))].map(match => match[1]);
+
+test("always activation writes the plugin's instruction after the line", t => {
+  const { root, home, call } = setup(t);
+  const dir = alwaysFixture(root, "alpha", { instruction: "  Alpha's own standing rule.  " });
+  mkdirSync(join(home, ".claude"));
+  mkdirSync(join(home, ".gemini"));
+  writeFileSync(join(home, ".claude", "CLAUDE.md"), "My own first line.\nMy own second line.\n");
+  const files = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md"), join(home, ".gemini", "AGENTS.md")];
+  const read = file => existsSync(file) ? readFileSync(file) : null;
+  const before = files.map(read);
+  call(["install"]);
+  call(["enable", dir]);
+  for (const file of files) {
+    assert.deepEqual(blocksOf(readFileSync(file, "utf8"), "alpha"), [activationLine("alpha-entry") + "\n" + "Alpha's own standing rule."], file);
+  }
+  call(["disable", "alpha"]);
+  assert.deepEqual(files.map(read), before);
+});
+
+/** The three default instruction files, with the user's own text written to each first when it is given. */
+function instructionFiles(home, own) {
+  const files = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md"), join(home, ".gemini", "AGENTS.md")];
+  for (const file of files) {
+    mkdirSync(dirname(file), { recursive: true });
+    if (own !== undefined) writeFileSync(file, own);
+  }
+  const read = () => files.map(file => existsSync(file) ? readFileSync(file) : null);
+  return { files, read };
+}
+
+/** Disables the plugin and asserts that the bridge removed its blocks without preserving any as modified. */
+function disableCleanly(call, id) {
+  const result = call(["disable", id]);
+  assert.doesNotMatch(result.stdout + result.stderr, /Preserved modified path/);
+}
+
+test("disable removes a block whose instruction repeats words of the line", t => {
+  const { root, home, call } = setup(t);
+  const { files, read } = instructionFiles(home, "My own first line.\n");
+  const before = read();
+  call(["install"]);
+  call(["enable", alwaysFixture(root, "alpha", { instruction: "load the skill" })]);
+  for (const file of files) assert.equal(blocksOf(readFileSync(file, "utf8"), "alpha").length, 1, file);
+  disableCleanly(call, "alpha");
+  assert.deepEqual(read(), before);
+});
+
+test("disable removes one plugin's block when another plugin has the same instruction", t => {
+  const { root, home, call } = setup(t);
+  const { files, read } = instructionFiles(home, "My own first line.\n");
+  const before = read();
+  call(["install"]);
+  call(["enable", alwaysFixture(root, "alpha", { instruction: "Shared standing rule." })]);
+  call(["enable", alwaysFixture(root, "beta", { instruction: "Shared standing rule." })]);
+  disableCleanly(call, "alpha");
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    assert.deepEqual(blocksOf(text, "alpha"), [], file);
+    assert.deepEqual(blocksOf(text, "beta"), [activationLine("beta-entry") + "\nShared standing rule."], file);
+  }
+  disableCleanly(call, "beta");
+  assert.deepEqual(read(), before);
+});
+
+test("disable removes a block whose instruction also appears in the user's own text", t => {
+  const { root, home, call } = setup(t);
+  const { read } = instructionFiles(home, "My own first line.\nAlpha's own standing rule.\nMy own last line.\n");
+  const before = read();
+  call(["install"]);
+  call(["enable", alwaysFixture(root, "alpha", { instruction: "Alpha's own standing rule." })]);
+  disableCleanly(call, "alpha");
+  assert.deepEqual(read(), before);
 });
 
 test("removal preserves edited files without using a damaged config", t => {
@@ -1166,6 +1258,28 @@ test("the manifest accepts a command timeoutMs from 1 to 3600000 and rejects oth
   for (const [id, value] of [["zero", 0], ["fraction", 1.5], ["too-long", 3_600_001], ["text", "1000"]]) {
     assert.match(call(["plugin", "check", plugin(id, value)], { code: 1 }).stderr,
       /commands\.test\.timeoutMs must be an integer from 1 to 3600000/, id);
+  }
+});
+
+test("the manifest accepts an instruction of 1 to 400 characters on one line and rejects other values", t => {
+  const { root, call } = setup(t);
+  const plugin = (id, instruction) => fixture(root, id, { instruction });
+  call(["plugin", "check", plugin("one-character", "a")]);
+  call(["plugin", "check", plugin("exactly-400", "a".repeat(400))]);
+  call(["plugin", "check", plugin("padded", "  " + "a".repeat(400) + "  ")]);
+  for (const [id, value, rule] of [
+    ["empty", "", /instruction must be a non-empty string/],
+    ["blank", "   ", /instruction must be a non-empty string/],
+    ["too-long", "a".repeat(401), /instruction must be at most 400 characters/],
+    ["line-feed", "a\nb", /instruction must be a single line/],
+    ["carriage-return", "a\rb", /instruction must be a single line/],
+    ["trailing-line-feed", "a\n", /instruction must be a single line/],
+    ["leading-carriage-return", "\ra", /instruction must be a single line/],
+    ["comment-open", "a <!-- b", /instruction must not contain <!-- or -->/],
+    ["comment-close", "a --> b", /instruction must not contain <!-- or -->/],
+    ["number", 5, /instruction must be a non-empty string/],
+  ]) {
+    assert.match(call(["plugin", "check", plugin(id, value)], { code: 1 }).stderr, rule, id);
   }
 });
 

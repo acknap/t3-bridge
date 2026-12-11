@@ -266,8 +266,10 @@ function activationPlan(plugin: Manifest, mode: Activation, warn: (message: stri
   }
   if (mode === "always") {
     const text = "\n\n<!-- BEGIN t3-bridge:" + plugin.id + " -->\n" +
-      "At the start of every conversation, load and follow the " + plugin.entrySkill + " skill. Every agent does this, " +
+      "At the start of every conversation, and again whenever the conversation has been compacted or continues from a summary, " +
+      "load and follow the " + plugin.entrySkill + " skill. Every agent does this, " +
       "including one that another agent started with a task of its own: load the skill before you begin that task.\n" +
+      (plugin.instruction === undefined ? "" : plugin.instruction + "\n") +
       "<!-- END t3-bridge:" + plugin.id + " -->\n";
     for (const entry of paths.instructions.unresolved) skipped(entry.path, entry.reason, warn);
     for (const target of applicable(paths.instructions.list)) {
@@ -318,7 +320,11 @@ function remove(item: Artifact, warn: (message: string) => void): boolean {
     }
     if (item.kind === "block") {
       const block = item.text.slice(2);
-      const [, , begin, , end] = item.text.split("\n");
+      // The stored block is "\n\n" BEGIN "\n" one or more content lines "\n" END "\n": the markers are its third line and
+      // its last line, however many content lines lie between them.
+      const lines = item.text.split("\n");
+      const begin = lines[2];
+      const end = lines[lines.length - 2];
       const marker = bytes.indexOf(begin);
       if (marker < 0 && !bytes.includes(end)) return true;
       if (marker >= 0 && (marker === 0 || bytes[marker - 1] === 10) &&
