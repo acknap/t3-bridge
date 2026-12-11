@@ -11,6 +11,7 @@
     "build": "tsc",
     "check": "tsc --noEmit",
     "test": "npm run build && node --test tests/*.test.mjs",
+    "test:examples": "npm run build && node --test examples/*/tests/*.test.mjs",
     "prepack": "npm run build",
     "lint:names": "git grep -niE 'claude|codex|anthropic|openai|gemini|antigravity|grok|opencode' -- src examples docs ':(exclude,glob)examples/*/tests/**'; test $? -eq 1"
   },
