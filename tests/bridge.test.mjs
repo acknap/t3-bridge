@@ -340,7 +340,8 @@ test("always activation writes one line that addresses every agent", t => {
   const before = files.map(read);
   call(["install"]);
   call(["enable", dir]);
-  const expected = "At the start of every conversation, load and follow the alpha-entry skill. Every agent does this, " +
+  const expected = "At the start of every conversation, and again whenever the conversation has been compacted or continues " +
+    "from a summary, load and follow the alpha-entry skill. Every agent does this, " +
     "including one that another agent started with a task of its own: load the skill before you begin that task.";
   for (const file of files) {
     const blocks = [...readFileSync(file, "utf8").matchAll(

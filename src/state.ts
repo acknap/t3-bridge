@@ -266,7 +266,8 @@ function activationPlan(plugin: Manifest, mode: Activation, warn: (message: stri
   }
   if (mode === "always") {
     const text = "\n\n<!-- BEGIN t3-bridge:" + plugin.id + " -->\n" +
-      "At the start of every conversation, load and follow the " + plugin.entrySkill + " skill. Every agent does this, " +
+      "At the start of every conversation, and again whenever the conversation has been compacted or continues from a summary, " +
+      "load and follow the " + plugin.entrySkill + " skill. Every agent does this, " +
       "including one that another agent started with a task of its own: load the skill before you begin that task.\n" +
       "<!-- END t3-bridge:" + plugin.id + " -->\n";
     for (const entry of paths.instructions.unresolved) skipped(entry.path, entry.reason, warn);
