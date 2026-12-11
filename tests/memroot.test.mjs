@@ -1068,3 +1068,16 @@ test("memroot: the usage line of a save records the chosen values, and memroot.s
   assert.equal(stats.output.saves_failed, 1);
   assert.equal(stats.output.by_command["memroot.save"], 7);
 });
+
+// Search again, report what was read, reload hint, per-thread stats (spec "agents reload skills after compaction", v1).
+
+const INSTRUCTION = "Search memroot again, not only at the start of a conversation: when a new request concerns something your earlier searches did not cover; after a command or test fails, before your first fix; before an action that cannot be undone. In your Memory line, name each memory you relied on and where it came from.";
+
+test("memroot: the manifest declares the standing instruction and version 0.3.0", async t => {
+  const manifest = JSON.parse(readFileSync(join(plugin, "plugin.json"), "utf8"));
+  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.instruction, INSTRUCTION);
+  const ctx = setup(t);
+  const checked = ctx.run(["plugin", "check", plugin]);
+  assert.equal(checked.status, 0, checked.stderr);
+});
