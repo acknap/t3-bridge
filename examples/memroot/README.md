@@ -258,3 +258,15 @@ Set these in `$T3_BRIDGE_HOME/config.json`, for example `{"plugins":{"memroot":{
 | `usage.jsonl` | The [usage log](#usage-log-and-stats) |
 
 All five are in `$T3_BRIDGE_HOME/data/memroot/`, which only your user can open; the files have mode 0600.
+
+## Tests
+
+The plugin's tests are in `tests/` in this folder. Run them from the root of the repository: the tests take the bridge's CLI from `dist/cli.js` and the plugin from `examples/memroot`, both relative to the folder they run from.
+
+    npm run test:examples
+
+builds the bridge and runs the tests of every example plugin that has a `tests` folder, this one included. To run only this plugin's tests:
+
+    npm run build && node --test examples/memroot/tests/*.test.mjs
+
+The tests need the built bridge, `git` (several tests create small repositories), and the `script` program: the tests that log in run `memroot.login` in a terminal that `script` provides, and they are skipped where `script` is missing. They never reach memroot.dev: they run against a local stand-in for it, `tests/memroot-fake-server.mjs`, which checks the arguments of search and save against the request schemas recorded from memroot in `tests/memroot-schemas.json`.
