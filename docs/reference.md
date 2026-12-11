@@ -31,6 +31,8 @@ The first four fields are required. IDs and skill directory names contain lowerc
 
 Each command requires `run` and `description`. `timeoutMs` is optional: an integer from 1 to 3600000 (one hour), for example `"greeter.hello": { "run": "bin/hello.mjs", "description": "Return a greeting", "timeoutMs": 600000 }`. When a command sets it, `t3-bridge call` and `plugin check` use it as that command's timeout, and it takes precedence over `T3_BRIDGE_TIMEOUT_MS` and the 30-second default. Other values make the manifest invalid.
 
+`instruction` is optional: a short standing rule of the plugin, for example `"instruction": "Greet in the language of the conversation."`. It is a string of 1 to 400 characters after leading and trailing spaces are trimmed, on a single line (it contains neither a line feed `\n` nor a carriage return `\r`), that contains neither `<!--` nor `-->`. Any other value makes the manifest invalid, and `plugin check` and `enable` print a message that names `instruction` and the rule it breaks. The bridge writes the trimmed text into the plugin's block in each instruction file, on the line after the activation line, and only when it writes that block: when the plugin is enabled as `always` (see [Skills and activation](#skills-and-activation)). In the other modes the field has no effect.
+
 Config accepts `string`, `number` and `boolean` values. Set overrides per plugin ID in `$T3_BRIDGE_HOME/config.json`, for example `{"plugins":{"greeter":{"greeting":"Hi"}}}`. Executables receive the merged values as `plugin.config`. Keep long-lived plugin data under `$T3_BRIDGE_HOME/data/<plugin-id>` and choose what data the plugin should retain.
 
 ## Skills and activation
@@ -40,16 +42,18 @@ A skill is a folder under the declared `skills` directory, with a `SKILL.md` fil
 | Mode | Behavior |
 | --- | --- |
 | `auto` | Installs skill folders. The agent decides when to use a skill. This is the default. |
-| `always` | Installs skill folders and adds an instruction that tells every agent, including one started by another agent, to load the entry skill at the start of each chat. |
+| `always` | Installs skill folders and adds an instruction that tells every agent, including one started by another agent, to load the entry skill at the start of each chat and again after the chat was compacted or continues from a summary. The manifest's `instruction`, if any, follows on the next line. |
 | `manual` | Leaves the installed skill folders and instruction files untouched. Run a thread with the entry skill and task in the first message. |
 
 Use `entrySkill` to name the entry skill directory. It is required for `always` and `manual` when the plugin declares skills. To override a manifest's mode, use `t3-bridge enable ./greeter --activation always`. To change the mode of an enabled plugin, disable it first.
 
-For an `always` plugin, `enable` adds one marked block to each instruction file. The block holds one line:
+For an `always` plugin, `enable` adds one marked block to each instruction file. The block holds this line, with `<entrySkill>` replaced by the plugin's `entrySkill`:
 
-    At the start of every conversation, load and follow the <entrySkill> skill. Every agent does this, including one that another agent started with a task of its own: load the skill before you begin that task.
+    At the start of every conversation, and again whenever the conversation has been compacted or continues from a summary, load and follow the <entrySkill> skill. Every agent does this, including one that another agent started with a task of its own: load the skill before you begin that task.
 
-The line addresses every agent, including one that another agent started with a task of its own, so such an agent loads the skill before it begins that task. A plugin enabled by an earlier version of t3-bridge keeps the line that version wrote, and `disable` still removes it. To get the current line, run `t3-bridge disable <id>`, then `t3-bridge enable <id>`.
+When the manifest has `instruction`, the block holds the trimmed `instruction` text on the next line, after the line above. `disable` removes the whole block, whatever number of lines it holds.
+
+The line addresses every agent, including one that another agent started with a task of its own, so such an agent loads the skill before it begins that task. It also asks the agent to load the skill again when its conversation has been compacted or continues from a summary, since the skill's text may then no longer be in front of it. A plugin enabled by an earlier version of t3-bridge keeps the line that version wrote, and `disable` still removes it. To get the current line, run `t3-bridge disable <id>`, then `t3-bridge enable <id>`.
 
 Choose a provider instance ID and model slug available on your T3 server, then set `T3_PROVIDER` and `T3_MODEL` to those values. From a registered project directory with the greeter plugin enabled:
 

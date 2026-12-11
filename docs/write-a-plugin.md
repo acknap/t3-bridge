@@ -32,3 +32,11 @@ Disable the plugin when you're done:
     t3-bridge disable greeter
 
 Use `t3-bridge enable greeter` to reactivate the same local plugin by ID.
+
+## Load the skill in every chat
+
+To have every agent load the skill without being asked, set `"activation": "always"` and `"entrySkill": "greeter"` in `plugin.json`, then run `t3-bridge disable greeter` and `t3-bridge enable ./greeter`. `enable` then adds a marked block to each instruction file the agents read. The block holds this line, with `<entrySkill>` replaced by `greeter`:
+
+    At the start of every conversation, and again whenever the conversation has been compacted or continues from a summary, load and follow the <entrySkill> skill. Every agent does this, including one that another agent started with a task of its own: load the skill before you begin that task.
+
+The skill is loaded once, and a long conversation can lose it. For a short rule that should stay in front of the agent for the whole conversation, add `instruction` to `plugin.json`, for example `"instruction": "Greet in the language of the conversation."`. It is a string of 1 to 400 characters after leading and trailing spaces are trimmed, on a single line (it contains neither a line feed `\n` nor a carriage return `\r`), that contains neither `<!--` nor `-->`; `plugin check` rejects any other value with a message that names `instruction` and the rule it breaks. The bridge writes the trimmed text in the block on the line after the line above, and only for an `always` plugin. `disable` removes the whole block. The [reference](reference.md#skills-and-activation) has the details.
