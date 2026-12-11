@@ -127,6 +127,18 @@ The model is the target the lead passes to `start`. With mini-coding-team, chang
 
 This removes the skill and the instruction block. Its `plugin.disabled` hook returns at once and starts, in the background, `boat-vm.stop` for every run whose VM is not deleted yet; it logs to `~/.t3-bridge/data/boat-vm/release.log`. The run records and the disabled `boat-<vm>` instances in T3's settings stay.
 
+## Tests
+
+The plugin's tests are in `tests/` in this folder. Run them from the root of the repository: the tests take the bridge's CLI from `dist/cli.js` and the plugin from `examples/boat-vm`, both relative to the folder they run from.
+
+    npm run test:examples
+
+builds the bridge and runs the tests of every example plugin that has a `tests` folder, this one included. To run only this plugin's tests:
+
+    npm run build && node --test examples/boat-vm/tests/*.test.mjs
+
+The tests need the built bridge and `sh`. They never reach Boat or a real T3: they run against the stand-ins in `tests/boat-vm-fakes.mjs`, a Boat command whose VMs are local folders, a `t3` command, a provider command for the VMs, and a T3 server. Each test works in its own temporary folder, which it removes when it ends.
+
 ## Known limitations
 
 - Linux and T3 0.1.14 only.
