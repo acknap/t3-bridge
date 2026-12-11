@@ -78,3 +78,15 @@ Ask the lead in any chat, for example "change the reviewer's model". It proposes
     t3-bridge disable mini-coding-team
 
 This removes the skill folders and the instruction block that `enable` added. The saved models stay in `$T3_BRIDGE_HOME/data/mini-coding-team/`, and are used again if you enable the plugin later.
+
+## Tests
+
+The plugin's tests are in `tests/` in this folder. Run them from the root of the repository: the tests take the bridge's CLI from `dist/cli.js` and the plugin from `examples/mini-coding-team`, both relative to the folder they run from.
+
+    npm run test:examples
+
+builds the bridge and runs the tests of every example plugin that has a `tests` folder, this one included. To run only this plugin's tests:
+
+    npm run build && node --test examples/mini-coding-team/tests/*.test.mjs
+
+The tests need only the built bridge. They check the plugin with `t3-bridge plugin check`, then enable it in a temporary home and save models with `mini-coding-team.set-models`.
