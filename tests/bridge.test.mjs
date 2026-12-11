@@ -1273,6 +1273,8 @@ test("the manifest accepts an instruction of 1 to 400 characters on one line and
     ["too-long", "a".repeat(401), /instruction must be at most 400 characters/],
     ["line-feed", "a\nb", /instruction must be a single line/],
     ["carriage-return", "a\rb", /instruction must be a single line/],
+    ["trailing-line-feed", "a\n", /instruction must be a single line/],
+    ["leading-carriage-return", "\ra", /instruction must be a single line/],
     ["comment-open", "a <!-- b", /instruction must not contain <!-- or -->/],
     ["comment-close", "a --> b", /instruction must not contain <!-- or -->/],
     ["number", 5, /instruction must be a non-empty string/],

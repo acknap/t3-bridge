@@ -85,10 +85,11 @@ export function loadManifest(directory: string): Manifest {
   if ((entrySkill !== undefined || (skillRoot && mode !== "auto")) && !skills.some(skill => skill.name === entrySkill)) {
     fail("entrySkill", "must name a declared skill directory");
   }
-  const instruction = value.instruction === undefined ? undefined : string(value.instruction, "instruction").trim();
+  const raw = value.instruction === undefined ? undefined : string(value.instruction, "instruction");
+  if (raw !== undefined && /[\n\r]/.test(raw)) fail("instruction", "must be a single line");
+  const instruction = raw?.trim();
   if (instruction !== undefined) {
     if (instruction.length > maxInstructionLength) fail("instruction", "must be at most " + maxInstructionLength + " characters");
-    if (/[\n\r]/.test(instruction)) fail("instruction", "must be a single line");
     if (instruction.includes("<!--") || instruction.includes("-->")) fail("instruction", "must not contain <!-- or -->");
   }
 
