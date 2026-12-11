@@ -10,3 +10,5 @@
 5. Disable the plugin and confirm its commands and skills disappear. For a rollback test, use a temporary home and compare the agent instruction files before enabling and after disabling.
 
 The bridge's integration fixtures use `npm test`. They cover CLI calls, activation, hook isolation, OAuth and a fake T3 MCP server. The fake server makes event assertions reproducible. Live smoke tests additionally need a running T3 server, an approved read-only MCP session and configured agents.
+
+An example plugin keeps its own tests in a `tests` folder inside its folder. `npm run test:examples` runs the tests of every example that has one; `npm test` runs only the bridge's own tests.

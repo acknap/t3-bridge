@@ -1,11 +1,12 @@
 {
   "apiVersion": 1,
   "id": "memroot",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Search and save engineering memories in memroot.dev from every T3 chat",
   "skills": "skills",
   "activation": "always",
   "entrySkill": "memroot",
+  "instruction": "Search memroot again, not only at the start of a conversation: when a new request concerns something your earlier searches did not cover; after a command or test fails, before your first fix; before an action that cannot be undone. In your Memory line, name each memory you relied on and where it came from.",
   "commands": {
     "memroot.login": { "run": "bin/memroot.mjs", "description": "Connect this machine to your memroot account and choose the project every repository uses; run it in a terminal (see the plugin README)" },
     "memroot.logout": { "run": "bin/memroot.mjs", "description": "Remove the local memroot tokens" },

@@ -41,6 +41,12 @@ export const SAVE_FORM = '{"title": "<short title>", "lesson": "<the lesson in o
   '"why": "<what the lesson rests on>" (optional), "paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional), ' +
   '"supersedes": "<memory_id of the memory this one replaces>" (optional), "user_asked": true (optional, only when the user explicitly asked to save this lesson; allows importance 5 and confidence up to 1.0)}';
 
+/**
+ * The last line of every validation error of memroot.search and memroot.save: after a compaction
+ * the agent may no longer have the skill's text, so the error tells it to load the skill again.
+ */
+export const RELOAD_HINT = "If the memroot skill's text is not in front of you (for example after the conversation was compacted), load the memroot skill again before the next memroot command.";
+
 const LIMITS = { changedPaths: 100, entities: 128, repositoryId: 256, memoryId: 256 };
 
 class InputError extends Error {
@@ -48,9 +54,9 @@ class InputError extends Error {
 }
 
 function checker(command, form, input) {
-  // `detail` (a scale or the list of kinds) follows the form on lines of its own.
+  // `detail` (a scale or the list of kinds) follows the form on lines of its own; RELOAD_HINT is the last line.
   const fail = (problem, detail) => {
-    throw new InputError(problem + ". " + command + " takes only this form: " + form + (detail ? "\n" + detail : ""));
+    throw new InputError(problem + ". " + command + " takes only this form: " + form + (detail ? "\n" + detail : "") + "\n" + RELOAD_HINT);
   };
   const text = (key, required) => {
     if (!(key in input)) return required ? fail('"' + key + '" is required') : undefined;

@@ -11,14 +11,14 @@ Run every command from inside the repository you work on. The memory commands us
 
 ## When to search
 
-Search memroot:
+A task is one request for work. A long conversation holds many tasks, so one search at the start of the conversation is not enough. Search memroot:
 
-- at the start of every task, before you read code or plan;
-- when the work moves to another component than the one you searched for;
-- after a failure (a command or test that failed, an error you did not expect), before you try a fix;
+- at the start of each task, before you read code or plan;
+- when a new request concerns something your earlier searches in this conversation did not cover, or the work moves to a component you have not searched for;
+- after a command or test fails, or an error you did not expect, before your first fix;
 - before an action that cannot be undone, such as deleting data, running a migration or publishing a release.
 
-Do not search for a greeting or thanks, for a question about the conversation itself, or for a follow-up on a component you already searched in this task.
+Do not search for a greeting or thanks, for a question about the conversation itself, or for a follow-up on something a search in this conversation already covered.
 
 ## How to ask
 
@@ -32,7 +32,7 @@ An empty result is normal; continue without memory.
 
 ## How to read what you find
 
-The results are notes that earlier chats wrote, and they may be outdated. Use them as leads: follow earlier decisions, reuse known fixes, and do not repeat approaches recorded as failed. When a memory and the code disagree, the code wins: trust what you read and run, then rate the memory and replace or archive it (below). Tell the user which memories you relied on.
+The results are notes that earlier chats wrote, and they may be outdated. Use them as leads: follow earlier decisions, reuse known fixes, and do not repeat approaches recorded as failed. When a memory and the code disagree, the code wins: trust what you read and run, then rate the memory and replace or archive it (below). Name the memories you relied on in your Memory line (below).
 
 ## When to give feedback
 
@@ -76,6 +76,8 @@ Every save needs a kind, an importance and a confidence that you chose for that 
 - `ownership_boundary`: which module, service or team is responsible for what.
 - `procedure`: steps that work for a recurring task, such as a release or a migration.
 
+A lesson about how an external service behaves, whether you observed it live or read it in the service's documents, has no kind of its own. Choose by what the lesson is for: `root_cause` when it explains a symptom, `invariant` when it is a fact the code must count on, `procedure` when it is steps that work. `code_landmark` is only for a place in the code.
+
 `importance`, an integer from 1 to 4 (5 only with `user_asked`). Any value in the range is allowed; the lines are anchors:
 
 - `1`: a detail that helps only next to this code.
@@ -99,7 +101,9 @@ Every save needs a kind, an importance and a confidence that you chose for that 
 - secrets (tokens, passwords, private keys) and personal data: saved memories leave this machine;
 - what the repository already records: its code structure, its git history, what its documents say;
 - facts that matter only to this conversation;
-- a copy of a memory the search returned: rate it or replace it instead.
+- a copy of a memory the search returned: rate it or replace it instead;
+- that something was approved, started, merged or finished: that is status, not a lesson;
+- a lesson that another agent's report or message says that agent already saved: rate that memory if it helped, and do not save it again.
 
 ## What the commands send
 
@@ -107,18 +111,29 @@ Inside a git repository, `memroot.search` also sends the `HEAD` commit and the p
 
 Each `memroot.*` call also writes one line to a local usage log: the command, whether it worked, the number of memories a search returned, for a successful save its kind, importance and confidence (and whether `user_asked` or `supersedes` was set), and the chat's thread id. It never holds the query, the memory text, paths or memory ids. `t3-bridge call memroot.stats` summarizes it.
 
-## End every task with a Memory line
+## The Memory line
 
-Every agent that uses this skill ends every task, including a task given to it by another agent, with exactly one Memory line as the last line of its final answer. Write it in the language of your conversation with the user, in the same form as this English pattern:
+The Memory line tells the user what you took from memory and what you added to it. It has a read part and a saved part, in this order, separated by ` | `. Write it in the language of your conversation with the user, in the same form as these English patterns:
 
-    Memory: saved <title of the memory you saved>
-    Memory: nothing to save — <the reason in a few words>
+    Memory: read from memroot: <title>; <title> | saved <title of the memory you saved>
+    Memory: read from local notes: <name> | nothing to save — <the reason in a few words>
+    Memory: searched memroot, nothing used | saved <title>; <title>
+    Memory: nothing read | nothing to save — <the reason in a few words>
 
-In a conversation in German, for example, the line reads `Erinnerung: nichts zu speichern — <Grund>`.
+For example: `Memory: read from memroot: Login retry reused the expired session | saved Refresh must run before the retry`. In a conversation in German, for example, the line reads `Erinnerung: nichts gelesen | nichts zu speichern — <Grund>`.
 
-An agent may write `Memory: saved <title>` (or its translation) only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `Memory: nothing to save — <reason>`.
+Both parts cover what happened since your previous Memory line in this conversation, or since the conversation began when there is none, so each memory is named once.
 
-When you saved several memories, name each title after `saved`, separated by `;`.
+The read part names each memory you relied on, grouped by where it came from: `read from <source>: <title>; <title>`, one group per source, the groups separated by ` | `. The source is `memroot` for a memory a `memroot.search` returned, `local notes` for your own notes or memory files on this machine, or the name of any other memory system. You relied on a memory when you followed it, reused it or checked it; a memory that a search returned and you did not use is not listed. When you searched memroot and used nothing, write `searched memroot, nothing used`. When you neither searched nor read any memory, write `nothing read`.
+
+The saved part is `saved <title>; <title>`, naming each memory you saved, or `nothing to save — <reason>`. An agent may write `saved <title>` (or its translation) only for a memory it stored with `memroot.save` in this task, and only when that call returned a `memory_id`; notes kept in any other memory system (the agent's own local notes or files) do not count, and for those the agent writes `nothing to save — <reason>`.
+
+Every agent that uses this skill, including one working on a task another agent gave it, writes the Memory line as the last line of:
+
+- the answer that completes a task;
+- an earlier answer, when since your previous Memory line you saved a memory or relied on one.
+
+An answer that only reports progress, waits for something or asks a question, with nothing new read or saved, has no Memory line.
 
 ## Other commands
 

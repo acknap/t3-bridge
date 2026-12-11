@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { normalizeRemote } from "../examples/memroot/lib/project.mjs";
+import { normalizeRemote } from "../lib/project.mjs";
 import { startFakeMemroot } from "./memroot-fake-server.mjs";
 
 const cli = resolve("dist/cli.js");
@@ -767,6 +767,8 @@ test("memroot: memroot.stats counts calls, hits, saves and threads in the usage 
   const empty = await ctx.call("memroot.stats");
   assert.equal(empty.ok, true, empty.message);
   assert.equal(empty.output.calls, 0);
+  assert.equal(empty.output.searches.threads, 0);
+  assert.equal(empty.output.searches.repeat_threads, 0);
   const fixture = [
     { time: "2026-12-06T23:59:59.000Z", command: "memroot.search", ok: true, hits: 3, thread: "a" },
     { time: "2026-12-07T08:00:00.000Z", command: "memroot.search", ok: true, hits: 0, thread: "a" },
@@ -793,7 +795,8 @@ test("memroot: memroot.stats counts calls, hits, saves and threads in the usage 
       "2026-12-07": { "memroot.search": 3, "memroot.save": 2 },
       "2026-12-08": { "memroot.save": 1, "memroot.status": 1 },
     },
-    searches: { calls: 4, succeeded: 3, with_hits: 2, hit_share: 0.667 },
+    // Thread a searched successfully twice; thread b's only search failed; one search has no thread.
+    searches: { calls: 4, succeeded: 3, with_hits: 2, hit_share: 0.667, threads: 1, repeat_threads: 1 },
     saves: 2,
     saves_failed: 1,
     threads: 3,
@@ -1067,4 +1070,67 @@ test("memroot: the usage line of a save records the chosen values, and memroot.s
   assert.equal(stats.output.saves, 6);
   assert.equal(stats.output.saves_failed, 1);
   assert.equal(stats.output.by_command["memroot.save"], 7);
+});
+
+// Search again, report what was read, reload hint, per-thread stats (spec "agents reload skills after compaction", v1).
+
+const INSTRUCTION = "Search memroot again, not only at the start of a conversation: when a new request concerns something your earlier searches did not cover; after a command or test fails, before your first fix; before an action that cannot be undone. In your Memory line, name each memory you relied on and where it came from.";
+const RELOAD_SENTENCE = "If the memroot skill's text is not in front of you (for example after the conversation was compacted), load the memroot skill again before the next memroot command.";
+
+test("memroot: the manifest declares the standing instruction and version 0.3.0", async t => {
+  const manifest = JSON.parse(readFileSync(join(plugin, "plugin.json"), "utf8"));
+  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.instruction, INSTRUCTION);
+  const ctx = setup(t);
+  const checked = ctx.run(["plugin", "check", plugin]);
+  assert.equal(checked.status, 0, checked.stderr);
+});
+
+test("memroot: validation errors of search and save end with the sentence that tells the agent to load the skill again", async t => {
+  const ctx = setup(t);
+  const cases = [
+    ["unknown key of save", "memroot.save", { content: "x" }],
+    ["bad importance", "memroot.save", { title: "t", lesson: "l", kind: "fix", importance: "high", confidence: 0.5 }],
+    ["bad confidence", "memroot.save", { title: "t", lesson: "l", kind: "fix", importance: 2, confidence: "high" }],
+    ["unknown kind", "memroot.save", { title: "t", lesson: "l", kind: "gotcha", importance: 2, confidence: 0.5 }],
+    ["missing kind", "memroot.save", { title: "t", lesson: "l", importance: 2, confidence: 0.5 }],
+    ["unknown key of search", "memroot.search", { query: "q", bogus: 1 }],
+    ["missing query", "memroot.search", {}],
+    ["save input that is not an object", "memroot.save", [1]],
+    ["search input that is not an object", "memroot.search", [1]],
+  ];
+  for (const [label, name, input] of cases) {
+    const result = await ctx.call(name, input);
+    assert.equal(result.ok, false, label);
+    assert.ok(result.message.trimEnd().endsWith(RELOAD_SENTENCE), label + ": " + result.message);
+    assert.equal(usageLines(ctx).at(-1).error, "invalid_input", label);
+  }
+  // The scale and the list of kinds still come before the sentence.
+  const scale = await ctx.call("memroot.save", cases[1][2]);
+  for (const line of IMPORTANCE_SCALE) assert.ok(scale.message.includes(line), line);
+  // An error that is not about the input keeps its message without the sentence.
+  const notLoggedIn = await ctx.call("memroot.search", { query: "q" });
+  assert.equal(notLoggedIn.ok, false);
+  assert.match(notLoggedIn.message, /memroot\.login/);
+  assert.ok(!notLoggedIn.message.includes(RELOAD_SENTENCE), notLoggedIn.message);
+});
+
+test("memroot: memroot.stats counts the threads that searched and those that searched again", async t => {
+  const ctx = setup(t);
+  mkdirSync(ctx.data, { recursive: true });
+  const fixture = [
+    { time: "2026-12-10T08:00:00.000Z", command: "memroot.search", ok: true, hits: 1, thread: "a" },
+    { time: "2026-12-10T08:05:00.000Z", command: "memroot.search", ok: true, hits: 0, thread: "a" },
+    { time: "2026-12-10T09:00:00.000Z", command: "memroot.search", ok: true, hits: 2, thread: "b" },
+    { time: "2026-12-10T10:00:00.000Z", command: "memroot.search", ok: false, error: "network", thread: "c" },
+    { time: "2026-12-10T10:05:00.000Z", command: "memroot.search", ok: true, hits: 0, thread: "c" },
+    { time: "2026-12-10T11:00:00.000Z", command: "memroot.save", ok: true, kind: "fix", importance: 2, confidence: 0.5, thread: "d" },
+    { time: "2026-12-11T08:00:00.000Z", command: "memroot.search", ok: true, hits: 0 },
+  ];
+  writeFileSync(join(ctx.data, "usage.jsonl"), fixture.map(line => JSON.stringify(line)).join("\n") + "\n", { mode: 0o600 });
+  const result = await ctx.call("memroot.stats");
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.output.searches.threads, 3);
+  assert.equal(result.output.searches.repeat_threads, 1);
+  assert.equal(result.output.threads, 4);
 });
