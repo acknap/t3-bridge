@@ -320,7 +320,11 @@ function remove(item: Artifact, warn: (message: string) => void): boolean {
     }
     if (item.kind === "block") {
       const block = item.text.slice(2);
-      const [, , begin, , end] = item.text.split("\n");
+      // The stored block is "\n\n" BEGIN "\n" one or more content lines "\n" END "\n": the markers are its third line and
+      // its last line, however many content lines lie between them.
+      const lines = item.text.split("\n");
+      const begin = lines[2];
+      const end = lines[lines.length - 2];
       const marker = bytes.indexOf(begin);
       if (marker < 0 && !bytes.includes(end)) return true;
       if (marker >= 0 && (marker === 0 || bytes[marker - 1] === 10) &&

@@ -389,6 +389,61 @@ test("always activation writes the plugin's instruction after the line", t => {
   assert.deepEqual(files.map(read), before);
 });
 
+/** The three default instruction files, with the user's own text written to each first when it is given. */
+function instructionFiles(home, own) {
+  const files = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md"), join(home, ".gemini", "AGENTS.md")];
+  for (const file of files) {
+    mkdirSync(dirname(file), { recursive: true });
+    if (own !== undefined) writeFileSync(file, own);
+  }
+  const read = () => files.map(file => existsSync(file) ? readFileSync(file) : null);
+  return { files, read };
+}
+
+/** Disables the plugin and asserts that the bridge removed its blocks without preserving any as modified. */
+function disableCleanly(call, id) {
+  const result = call(["disable", id]);
+  assert.doesNotMatch(result.stdout + result.stderr, /Preserved modified path/);
+}
+
+test("disable removes a block whose instruction repeats words of the line", t => {
+  const { root, home, call } = setup(t);
+  const { files, read } = instructionFiles(home, "My own first line.\n");
+  const before = read();
+  call(["install"]);
+  call(["enable", alwaysFixture(root, "alpha", { instruction: "load the skill" })]);
+  for (const file of files) assert.equal(blocksOf(readFileSync(file, "utf8"), "alpha").length, 1, file);
+  disableCleanly(call, "alpha");
+  assert.deepEqual(read(), before);
+});
+
+test("disable removes one plugin's block when another plugin has the same instruction", t => {
+  const { root, home, call } = setup(t);
+  const { files, read } = instructionFiles(home, "My own first line.\n");
+  const before = read();
+  call(["install"]);
+  call(["enable", alwaysFixture(root, "alpha", { instruction: "Shared standing rule." })]);
+  call(["enable", alwaysFixture(root, "beta", { instruction: "Shared standing rule." })]);
+  disableCleanly(call, "alpha");
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    assert.deepEqual(blocksOf(text, "alpha"), [], file);
+    assert.deepEqual(blocksOf(text, "beta"), [activationLine("beta-entry") + "\nShared standing rule."], file);
+  }
+  disableCleanly(call, "beta");
+  assert.deepEqual(read(), before);
+});
+
+test("disable removes a block whose instruction also appears in the user's own text", t => {
+  const { root, home, call } = setup(t);
+  const { read } = instructionFiles(home, "My own first line.\nAlpha's own standing rule.\nMy own last line.\n");
+  const before = read();
+  call(["install"]);
+  call(["enable", alwaysFixture(root, "alpha", { instruction: "Alpha's own standing rule." })]);
+  disableCleanly(call, "alpha");
+  assert.deepEqual(read(), before);
+});
+
 test("removal preserves edited files without using a damaged config", t => {
   const { root, home, state, call } = setup(t);
   const a = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
