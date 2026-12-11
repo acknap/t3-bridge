@@ -353,6 +353,42 @@ test("always activation writes one line that addresses every agent", t => {
   assert.deepEqual(files.map(read), before);
 });
 
+/** An always plugin whose entry skill is <id>-entry, with the manifest fields given. */
+function alwaysFixture(root, id, fields = {}) {
+  const dir = fixture(root, id, { skills: "skills", activation: "always", entrySkill: id + "-entry", ...fields });
+  mkdirSync(join(dir, "skills", id + "-entry"), { recursive: true });
+  writeFileSync(join(dir, "skills", id + "-entry", "SKILL.md"),
+    "---\nname: " + id + "-entry\ndescription: Use for the " + id + " test.\n---\n\n" + id + ".\n");
+  return dir;
+}
+
+/** The line the bridge writes for an always plugin with this entry skill. */
+const activationLine = entrySkill => "At the start of every conversation, and again whenever the conversation has been " +
+  "compacted or continues from a summary, load and follow the " + entrySkill + " skill. Every agent does this, " +
+  "including one that another agent started with a task of its own: load the skill before you begin that task.";
+
+/** The contents of each block of plugin id in the text. */
+const blocksOf = (text, id) => [...text.matchAll(
+  new RegExp("^<!-- BEGIN t3-bridge:" + id + " -->\\n([\\s\\S]*?)\\n<!-- END t3-bridge:" + id + " -->$", "gm"))].map(match => match[1]);
+
+test("always activation writes the plugin's instruction after the line", t => {
+  const { root, home, call } = setup(t);
+  const dir = alwaysFixture(root, "alpha", { instruction: "  Alpha's own standing rule.  " });
+  mkdirSync(join(home, ".claude"));
+  mkdirSync(join(home, ".gemini"));
+  writeFileSync(join(home, ".claude", "CLAUDE.md"), "My own first line.\nMy own second line.\n");
+  const files = [join(home, ".claude", "CLAUDE.md"), join(home, "alt", "AGENTS.md"), join(home, ".gemini", "AGENTS.md")];
+  const read = file => existsSync(file) ? readFileSync(file) : null;
+  const before = files.map(read);
+  call(["install"]);
+  call(["enable", dir]);
+  for (const file of files) {
+    assert.deepEqual(blocksOf(readFileSync(file, "utf8"), "alpha"), [activationLine("alpha-entry") + "\n" + "Alpha's own standing rule."], file);
+  }
+  call(["disable", "alpha"]);
+  assert.deepEqual(files.map(read), before);
+});
+
 test("removal preserves edited files without using a damaged config", t => {
   const { root, home, state, call } = setup(t);
   const a = call(["plugin", "new", "alpha", "--dir", root]).stdout.trim();
