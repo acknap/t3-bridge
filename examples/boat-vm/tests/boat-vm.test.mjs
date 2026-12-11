@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { boatCalls, FakeT3, failBoat, installFakes, t3Calls, vmPath } from "./boat-vm-fakes.mjs";
-import { withoutOwnBlock } from "../examples/boat-vm/lib/bootstrap.mjs";
+import { withoutOwnBlock } from "../lib/bootstrap.mjs";
 
 const plugin = resolve("examples/boat-vm");
 const writeJson = (file, value) => { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, JSON.stringify(value, null, 2)); };
@@ -60,7 +60,10 @@ async function harness(t, { settings } = {}) {
     child.stdin.end(JSON.stringify({ apiVersion: 1, type: "command", name, plugin: { id: "boat-vm", dir: plugin, config: { ...config, ...overrides } }, targets: h.targets, input }) + "\n");
   });
 
+  // Provider processes a test started end first: they may still write into the folder removed below.
+  const closers = [];
   t.after(async () => {
+    for (const close of closers) await close();
     for (const vm of existsSync(join(bridge, "data", "boat-vm", "runs")) ? readdirSync(join(bridge, "data", "boat-vm", "runs")) : []) {
       try { process.kill(readJson(join(bridge, "data", "boat-vm", "runs", vm, "relay.pid")).pid, "SIGKILL"); } catch {}
     }
@@ -72,7 +75,7 @@ async function harness(t, { settings } = {}) {
     await t3.close();
     rmSync(root, { recursive: true, force: true });
   });
-  const h = { root, home, bridge, t3home, settingsPath, tools, boatRoot, t3Root, t3, env, config, command, providersFile, sessionToken, targets };
+  const h = { root, home, bridge, t3home, settingsPath, tools, boatRoot, t3Root, t3, env, config, command, providersFile, sessionToken, targets, closers };
   return h;
 }
 
@@ -489,7 +492,7 @@ test("the wrapper hands the VM the relay URL and an opaque credential, never T3'
 async function liveFrame(t, h, vm, frame) {
   const before = cliLog(h, vm).filter(entry => entry.line).length;
   const { child, done } = wrapper(h, vm, ["--serve"], { lines: [JSON.stringify(frame)], open: true });
-  t.after(() => { child.stdin.end(); return done; });
+  h.closers.push(() => { child.stdin.end(); return done; });
   for (let i = 0; i < 100; i++) {
     const line = cliLog(h, vm).filter(entry => entry.line)[before];
     if (line) return { sent: JSON.parse(line.line), child, done };
@@ -588,7 +591,7 @@ async function liveProvider(t, h, vm, thread) {
   const token = h.t3.issue(thread);
   const frame = { id: 1, method: "start", params: { mcp: { url: "http://127.0.0.1:" + h.t3.port + "/mcp", headers: { authorization: "Bearer " + token } } } };
   const { child, done } = wrapper(h, vm, ["--serve"], { lines: [JSON.stringify(frame)], open: true });
-  t.after(() => { child.stdin.end(); return done; });
+  h.closers.push(() => { child.stdin.end(); return done; });
   for (let i = 0; i < 100; i++) {
     const line = cliLog(h, vm).find(entry => entry.line);
     if (line) return { token, credential: JSON.parse(line.line).params.mcp.headers.authorization.slice(7), child, done };
@@ -771,7 +774,7 @@ const relayLog = (h, vm) => readFileSync(join(h.bridge, "data", "boat-vm", "runs
 async function liveCaller(t, h, vm, { cwd = h.home, thread } = {}) {
   const before = cliLog(h, vm).filter(entry => entry.call).length;
   const { child, done } = wrapper(h, vm, ["--serve"], { cwd, env: thread === undefined ? {} : { T3CODE_THREAD_ID: thread }, open: true });
-  t.after(() => { child.stdin.end(); return done; });
+  h.closers.push(() => { child.stdin.end(); return done; });
   for (let i = 0; i < 100; i++) {
     const entry = cliLog(h, vm).filter(entry => entry.call)[before];
     if (entry) return { ...entry.call, child, done };
