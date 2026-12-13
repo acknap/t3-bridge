@@ -37,8 +37,9 @@ The plugin is enabled as `always`: every new chat starts as the lead. `auto` als
 `enable` writes outside the plugin and outside your project:
 
 - it copies the plugin into `~/.t3-bridge/plugins/mini-coding-team`, from where t3-bridge runs it;
-- it copies the plugin's seven skill folders into every skill folder listed in `config/targets.default.json`;
-- with `always`, the default, it adds one marked instruction block, which tells the agent to load the team skill at the start of every conversation, to every instruction file listed there, and creates the files that do not exist yet.
+- it copies the plugin's seven skill folders into the skill folders listed in `config/targets.default.json`;
+- with `always`, the default, it adds one marked instruction block, which tells the agent to load the team skill at the start of every conversation, to the instruction files listed there, and creates a listed file that does not exist yet;
+- a conditional entry of that list is written only when its agent's folder or file exists, so nothing is created for an agent that is not installed.
 
 `config/targets.default.json` is read from the installed t3-bridge package. A `$T3_BRIDGE_HOME/targets.json` overrides that list (see the [reference](../../docs/reference.md)). These folders and files belong to your user account, not to a project, so the change reaches every agent and every project on the machine. Agent sessions that are already open are affected too, not only new ones. `disable` removes the skill folders, the block, the files it created and the copy again.
 
