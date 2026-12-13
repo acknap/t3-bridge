@@ -24,7 +24,7 @@ While a T3 thread bound to the run is running, the relay renews the VM with `boa
 
 ## Before the first chat
 
-- **Linux, T3 0.1.14 and Node.js 24.** The plugin is written and tested for T3 Code 0.1.14 on Linux.
+- **Linux, T3 0.1.14 and Node.js 24 or later.** The plugin is written and tested for T3 Code 0.1.14 on Linux.
 - **The `boat` and `t3` commands on the T3 service's `PATH`.** The plugin runs `boat` for every VM step and `t3` for session tokens and thread status. When T3 runs as a background service, they must be on the `PATH` its agents get (see [T3 as a background service](../../docs/background-service.md)). Sign in to Boat once with `boat login`.
 
   Get `boat` from the `boat-cli` releases of [ariana-dot-dev/agent-server](https://github.com/ariana-dot-dev/agent-server/releases), the source t3-boat's Dockerfile downloads it from. The plugin is tested with boat 1.0.105:
