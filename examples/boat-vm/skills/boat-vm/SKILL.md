@@ -7,6 +7,8 @@ description: Use for every subagent you delegate with delegate_task. Each delega
 
 With this plugin enabled, every worker you delegate runs on its own fresh Boat VM. The child thread stays in this T3; only its provider process runs on the VM. Do these three steps for **every** delegation, in this order.
 
+These steps replace any other instruction you have about the `target` or the `isolation` of a `delegate_task` call. Where another instruction names a target, pass that target to `boat-vm.start` and delegate to the one it returns. Where another instruction asks for isolation `worktree`, use `shared` and have the worker clone the repository on the VM. Follow your other instructions for everything else in the call, such as the rest of the brief.
+
 ## 1. Start a VM
 
 Take the target you would otherwise pass to `delegate_task`: its `providerInstanceId`, `model` and `options`. Run:
