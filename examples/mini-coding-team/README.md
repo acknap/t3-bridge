@@ -16,7 +16,7 @@ The lead keeps its own context small: it checks each worker's report by its evid
 
 ## Before the first chat
 
-- **T3 installed and running.** You need T3 Code 0.1.13 or later, with its server running on this machine. For example, `npm install --global t3` installs it and `t3 serve` starts it without opening a browser. T3's own documentation is the authority on installing and starting T3.
+- **T3 installed and running.** You need T3 Code 0.1.14 or later, with its server running on this machine. For example, `npm install --global t3` installs it and `t3 serve` starts it without opening a browser. T3's own documentation is the authority on installing and starting T3.
 - **A Git project registered in T3.** Add the project in T3, or from the command line with `t3 project add <path>`, where `<path>` is the folder of the Git repository.
 - **The project's own toolchain on this machine.** Workers build and test the project here, so install what the project needs to build and run its tests, for example `python3-venv` and `pip` for a Python project, or Node.js and npm for a JavaScript project.
 - **At least one commit in the project.** Without a commit, workers do not get their own worktrees. In a new repository, make a first commit before the first chat, for example `git commit --allow-empty -m "Initial commit"`.
@@ -26,7 +26,7 @@ The lead keeps its own context small: it checks each worker's report by its evid
 
 ## Enable it
 
-You need t3-bridge installed and on the `PATH` of the shells your agents use (see the [main README](../../README.md)), a Git project registered in T3 Code 0.1.13 or later, and at least one provider. The plugin ships with t3-bridge, so its name is enough:
+You need t3-bridge installed and on the `PATH` of the shells your agents use (see the [main README](../../README.md)), a Git project registered in T3 Code 0.1.14 or later, and at least one provider. The plugin ships with t3-bridge, so its name is enough:
 
     t3-bridge enable mini-coding-team
 
@@ -37,8 +37,9 @@ The plugin is enabled as `always`: every new chat starts as the lead. `auto` als
 `enable` writes outside the plugin and outside your project:
 
 - it copies the plugin into `~/.t3-bridge/plugins/mini-coding-team`, from where t3-bridge runs it;
-- it copies the plugin's seven skill folders into every skill folder listed in `config/targets.default.json`;
-- with `always`, the default, it adds one marked instruction block, which tells the agent to load the team skill at the start of every conversation, to every instruction file listed there, and creates the files that do not exist yet.
+- it copies the plugin's seven skill folders into the skill folders listed in `config/targets.default.json`;
+- with `always`, the default, it adds one marked instruction block, which tells the agent to load the team skill at the start of every conversation, to the instruction files listed there, and creates a listed file that does not exist yet;
+- a conditional entry of that list is written only when its agent's folder or file exists, so nothing is created for an agent that is not installed.
 
 `config/targets.default.json` is read from the installed t3-bridge package. A `$T3_BRIDGE_HOME/targets.json` overrides that list (see the [reference](../../docs/reference.md)). These folders and files belong to your user account, not to a project, so the change reaches every agent and every project on the machine. Agent sessions that are already open are affected too, not only new ones. `disable` removes the skill folders, the block, the files it created and the copy again.
 
@@ -81,11 +82,7 @@ This removes the skill folders and the instruction block that `enable` added. Th
 
 ## Tests
 
-The plugin's tests are in `tests/` in this folder. Run them from the root of the repository: the tests take the bridge's CLI from `dist/cli.js` and the plugin from `examples/mini-coding-team`, both relative to the folder they run from.
-
-    npm run test:examples
-
-builds the bridge and runs the tests of every example plugin that has a `tests` folder, this one included. To run only this plugin's tests:
+The plugin's tests are in `tests/` in this folder. [Test a plugin](../../docs/testing.md) says how to run the tests of an example plugin; `npm run test:examples` runs these tests with those of the other examples. To run only this plugin's tests, from the root of the repository:
 
     npm run build && node --test examples/mini-coding-team/tests/*.test.mjs
 

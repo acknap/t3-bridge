@@ -54,6 +54,7 @@ say "installed $bridge from $commit"
 if (exec </dev/tty) 2>/dev/null; then "$bridge" setup "$@" </dev/tty; else "$bridge" setup "$@" </dev/null; fi
 
 echo
-echo "Next, enable a plugin, for example:"
-echo "  t3-bridge enable mini-coding-team"
+echo "Next, enable a plugin:"
+echo "  t3-bridge enable <plugin>"
+echo "<plugin> is the name of a plugin that ships with t3-bridge or the path of a plugin's folder; the README lists the plugins: https://github.com/acknap/t3-bridge#readme"
 echo "If t3-bridge is not found, run it by its full path: $bridge"

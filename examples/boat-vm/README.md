@@ -2,9 +2,9 @@
 
 ## What it is
 
-With this plugin enabled, every subagent the lead in a T3 chat delegates runs its provider process on its own fresh Boat VM. The child thread stays in this machine's T3, with its transcript, its MCP tools and its history; only the provider CLI runs on the VM. After the result, the VM is deleted.
+With this plugin enabled, every subagent delegated in a T3 chat runs its provider process on its own fresh Boat VM. The child thread stays in this machine's T3, with its transcript, its MCP tools and its history; only the provider CLI runs on the VM. After the result, the VM is deleted.
 
-For each delegation the lead:
+For each delegation the agent that delegates:
 
 1. runs `t3-bridge call boat-vm.start` with the target it would otherwise use. The plugin creates a VM, copies this machine's skills and instructions to it, adds a T3 provider instance `boat-<vm>` that runs the provider's command on the VM, and waits until T3 has checked that instance, which shows whether the command works and is logged in. It returns the target to delegate to;
 2. calls `delegate_task` with that target, isolation `shared`, and a brief that tells the worker to clone the repository on the VM;
@@ -24,7 +24,7 @@ While a T3 thread bound to the run is running, the relay renews the VM with `boa
 
 ## Before the first chat
 
-- **Linux, T3 0.1.14 and Node.js 24.** The plugin is written and tested for T3 Code 0.1.14 on Linux.
+- **Linux, T3 0.1.14 and Node.js 24 or later.** The plugin is written and tested for T3 Code 0.1.14 on Linux.
 - **The `boat` and `t3` commands on the T3 service's `PATH`.** The plugin runs `boat` for every VM step and `t3` for session tokens and thread status. When T3 runs as a background service, they must be on the `PATH` its agents get (see [T3 as a background service](../../docs/background-service.md)). Sign in to Boat once with `boat login`.
 
   Get `boat` from the `boat-cli` releases of [ariana-dot-dev/agent-server](https://github.com/ariana-dot-dev/agent-server/releases), the source t3-boat's Dockerfile downloads it from. The plugin is tested with boat 1.0.105:
@@ -63,11 +63,11 @@ Then set the Boat environment, and T3's port if it is not 3773, in t3-bridge's c
 | `t3Port` | The loopback port of this machine's T3. Default `3773` |
 | `passEnv` | Optional. Names of environment variables of T3's provider process that are also passed to the command on the VM, separated by commas or spaces, for example `"<VARIABLE>, <OTHER_VARIABLE>"`. Default `""`. `T3CODE_THREAD_ID` is always passed. `start` fails, before it creates a VM, when a name is not a valid variable name |
 
- The plugin is enabled as `always`: every chat loads its skill, so the lead uses it for every delegation.
+ The plugin is enabled as `always`: every chat loads its skill, so the delegating agent uses it for every delegation. The skill's steps replace any other instruction the delegating agent has about the `target` or the `isolation` of a `delegate_task` call: it passes a target that another instruction names to `boat-vm.start`, and uses isolation `shared` where another instruction asks for `worktree`.
 
 ## What enabling changes
 
-Like every plugin, `enable` copies the plugin into `~/.t3-bridge/plugins/boat-vm`, its skill folder into every skill folder of `config/targets.default.json`, and adds one marked block to every instruction file listed there; a conditional entry is written only when its agent's folder or file exists (see the [mini-coding-team README](../mini-coding-team/README.md#what-enabling-changes) and the [reference](../../docs/reference.md#skills-and-activation) for the details).
+Like every plugin, `enable` copies the plugin into `~/.t3-bridge/plugins/boat-vm`, its skill folder into every skill folder of `config/targets.default.json`, and adds one marked block to every instruction file listed there; a conditional entry is written only when its agent's folder or file exists (see the [reference](../../docs/reference.md#skills-and-activation) for the details).
 
 Each `start` then changes, outside the plugin:
 
@@ -80,13 +80,14 @@ A `start` that fails at any step deletes its VM and removes its instance before 
 
 ## Set up the models
 
-The plugin chooses no model. The worker on the VM uses the provider instance's driver, the model and the options of the target the lead passes to `start`. `start` waits until T3 lists `boat-<vm>` with that model, so the provider CLI on the VM must offer it.
+The plugin chooses no model. The worker on the VM uses the provider instance's driver, the model and the options of the target the delegating agent passes to `start`. `start` waits until T3 lists `boat-<vm>` with that model, so the provider CLI on the VM must offer it.
 
 ## How a chat behaves
 
-- Every delegation runs on a VM. The lead starts the VM, delegates to the returned target with isolation `shared`, and stops the VM after copying the result. A `start` takes about 30 seconds: 25 to 29 seconds were observed in live and manual runs.
-- If `start` fails, the lead tells you its message and does not fall back to a worker on this machine.
+- Every delegation runs on a VM. The delegating agent starts the VM, delegates to the returned target with isolation `shared`, and stops the VM after copying the result. A `start` takes about 30 seconds: 25 to 29 seconds were observed in live and manual runs.
+- If `start` fails, the delegating agent tells you its message and does not fall back to a worker on this machine.
 - The worker starts in an empty folder on the VM and clones the repository the brief names.
+- Workers clone the repository on their VM instead of using a worktree on this machine, so each project must be on a host the VM's `gh` can reach.
 
 ### Calling plugin commands from the VM
 
@@ -113,13 +114,9 @@ Limitations of calls from the VM:
 
 Hooks do not run on the VM. T3's events for a worker's thread happen in this machine's T3, where `t3-bridge serve` handles them as for any thread.
 
-### Working with mini-coding-team
-
-With both plugins enabled, the [mini-coding-team](../mini-coding-team) lead runs its workers on VMs: for each worker it calls `boat-vm.start` with the role's saved target and delegates to the returned one. Workers then clone the repository on their VM instead of using a worktree on this machine, so each project must be on a host the VM's `gh` can reach.
-
 ## Change the models
 
-The model is the target the lead passes to `start`. With mini-coding-team, change it as that plugin's README says.
+The model is the target the delegating agent passes to `start`.
 
 ## Disable it
 
@@ -129,11 +126,7 @@ This removes the skill and the instruction block. Its `plugin.disabled` hook ret
 
 ## Tests
 
-The plugin's tests are in `tests/` in this folder. Run them from the root of the repository: the tests take the bridge's CLI from `dist/cli.js` and the plugin from `examples/boat-vm`, both relative to the folder they run from.
-
-    npm run test:examples
-
-builds the bridge and runs the tests of every example plugin that has a `tests` folder, this one included. To run only this plugin's tests:
+The plugin's tests are in `tests/` in this folder. [Test a plugin](../../docs/testing.md) says how to run the tests of an example plugin; `npm run test:examples` runs these tests with those of the other examples. To run only this plugin's tests, from the root of the repository:
 
     npm run build && node --test examples/boat-vm/tests/*.test.mjs
 
@@ -148,5 +141,5 @@ The tests need the built bridge and `sh`. They never reach Boat or a real T3: th
 - No VM snapshots and no VM reuse: every delegation gets a new VM.
 - A driver that T3 does not run through its `binaryPath` setting cannot run on a VM: T3 would not start the plugin's wrapper for it.
 - A driver whose logged-out state T3 reports as authenticated passes `start`: the missing login shows only at the worker's first turn, which then fails.
-- A worker on a VM reaches only the T3 tools `request_secret` and `send_to_user`. Other T3 tools are unavailable there, for example `t3_background_wait` and the thread tools. So workers must run their commands in the foreground and must not wait on background tasks through T3 tools. The `boat-vm` skill tells the lead to say this in every worker's brief.
+- A worker on a VM reaches only the T3 tools `request_secret` and `send_to_user`. Other T3 tools are unavailable there, for example `t3_background_wait` and the thread tools. So workers must run their commands in the foreground and must not wait on background tasks through T3 tools. The `boat-vm` skill tells the delegating agent to say this in every worker's brief.
 - `t3-bridge call` on the VM runs the command on this machine: the command sees this machine's folder, not the worker's clone; a command that needs a terminal or a browser fails; boat-vm's own commands are refused; the VM needs `curl`. No other `t3-bridge` subcommand works on the VM.

@@ -11,4 +11,4 @@
 
 The bridge's integration fixtures use `npm test`. They cover CLI calls, activation, hook isolation, OAuth and a fake T3 MCP server. The fake server makes event assertions reproducible. Live smoke tests additionally need a running T3 server, an approved read-only MCP session and configured agents.
 
-An example plugin keeps its own tests in a `tests` folder inside its folder. `npm run test:examples` runs the tests of every example that has one; `npm test` runs only the bridge's own tests.
+An example plugin keeps its own tests in a `tests` folder inside its folder. Run them from the root of the repository: the tests take the bridge's CLI from `dist/cli.js` and the plugin from its folder under `examples`, both relative to the folder they run from. `npm run test:examples` builds the bridge and runs the tests of every example that has a `tests` folder. `npm test` runs only the bridge's own tests.

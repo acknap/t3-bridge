@@ -26,7 +26,15 @@ It does what `install.sh` does after installing: see [the README](../README.md#i
 
 **4. Enable a plugin**, by its name if it ships with t3-bridge, or by its folder:
 
-    ~/.local/bin/t3-bridge plugin check ./examples/mini-coding-team
-    ~/.local/bin/t3-bridge enable ./examples/mini-coding-team
+    ~/.local/bin/t3-bridge plugin check ./examples/<plugin>
+    ~/.local/bin/t3-bridge enable ./examples/<plugin>
 
 To update, pull the clone and repeat step 1.
+
+## Install another branch, tag or commit
+
+`install.sh` installs the branch `main` by default. To install another branch, a tag or a commit, set `T3_BRIDGE_REF` for the `sh` that runs the script:
+
+    curl -fsSL https://raw.githubusercontent.com/acknap/t3-bridge/main/install.sh | T3_BRIDGE_REF=<branch-tag-or-commit> sh
+
+The variable must be set on `sh`, not on `curl`, because the script reads it. For a commit, give its full SHA.

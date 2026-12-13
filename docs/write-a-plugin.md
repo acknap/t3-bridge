@@ -1,11 +1,13 @@
 # Write your first plugin
 
-Use Node.js 24+ and the bridge CLI from the [installation instructions](../README.md). Run these commands in a directory where you want to keep the plugin. `enable` copies the plugin's directory into `$T3_BRIDGE_HOME/plugins` (by default `~/.t3-bridge/plugins`), and the bridge runs the plugin from that copy.
+Use Node.js 24 or later and the bridge CLI from the [installation instructions](../README.md). Run these commands in a directory where you want to keep the plugin. `enable` copies the plugin's directory into `$T3_BRIDGE_HOME/plugins` (by default `~/.t3-bridge/plugins`), and the bridge runs the plugin from that copy.
 
     t3-bridge plugin new greeter
     t3-bridge plugin check ./greeter
     t3-bridge enable ./greeter
     t3-bridge call greeter.hello
+
+`plugin new` creates the plugin's folder in the current directory. To create it in another folder, name that folder with `--dir`: `t3-bridge plugin new <id> --dir <parent>` creates `<parent>/<id>`. The folder `<parent>` must exist.
 
 The last command prints `Hello from greeter`. The scaffold gives you three files.
 

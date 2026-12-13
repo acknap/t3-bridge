@@ -273,11 +273,7 @@ All five are in `$T3_BRIDGE_HOME/data/memroot/`, which only your user can open; 
 
 ## Tests
 
-The plugin's tests are in `tests/` in this folder. Run them from the root of the repository: the tests take the bridge's CLI from `dist/cli.js` and the plugin from `examples/memroot`, both relative to the folder they run from.
-
-    npm run test:examples
-
-builds the bridge and runs the tests of every example plugin that has a `tests` folder, this one included. To run only this plugin's tests:
+The plugin's tests are in `tests/` in this folder. [Test a plugin](../../docs/testing.md) says how to run the tests of an example plugin; `npm run test:examples` runs these tests with those of the other examples. To run only this plugin's tests, from the root of the repository:
 
     npm run build && node --test examples/memroot/tests/*.test.mjs
 
