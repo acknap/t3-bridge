@@ -1078,9 +1078,9 @@ test("memroot: the usage line of a save records the chosen values, and memroot.s
 const INSTRUCTION = "Search memroot again, not only at the start of a conversation: when a new request concerns something your earlier searches did not cover; after a command or test fails, before your first fix; before an action that cannot be undone. In your Memory line, name each memory you relied on and where it came from.";
 const RELOAD_SENTENCE = "If the memroot skill's text is not in front of you (for example after the conversation was compacted), load the memroot skill again before the next memroot command.";
 
-test("memroot: the manifest declares the standing instruction and version 0.3.0", async t => {
+test("memroot: the manifest declares the standing instruction and version 0.4.0", async t => {
   const manifest = JSON.parse(readFileSync(join(plugin, "plugin.json"), "utf8"));
-  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.version, "0.4.0");
   assert.equal(manifest.instruction, INSTRUCTION);
   const ctx = setup(t);
   const checked = ctx.run(["plugin", "check", plugin]);
@@ -1333,4 +1333,22 @@ test("memroot: every search output carries the reminder, with results and withou
   assert.equal(empty.ok, true, empty.message);
   assert.equal(empty.output.status, "no_relevant_memories", "the service's own fields stay");
   assert.equal(empty.output.reminder, REMINDER);
+});
+
+test("memroot: the skill and the README describe the search fields, limit, secret check and length limits", () => {
+  const skill = readFileSync(join(plugin, "skills", "memroot", "SKILL.md"), "utf8");
+  const readme = readFileSync(join(plugin, "README.md"), "utf8");
+  for (const [name, text] of [["skill", skill], ["README", readme]]) {
+    assert.match(text, /`memory_id`, `kind`, `title`, `lesson` and `why`/, name + ": the five fields");
+    assert.match(text, /`limit`[^\n]*1 to 20[^\n]*5/, name + ": limit and its default");
+    assert.match(text, /`reminder`/, name + ": the reminder");
+    assert.match(text, /secret/i, name);
+    assert.match(text, /nothing was sent/i, name + ": what a refusal means");
+    assert.match(text, /describe it in words/, name + ": what to do after a refusal");
+    for (const limit of ["120", "500", "300"]) assert.ok(text.includes(limit), name + ": the limit " + limit);
+  }
+  assert.match(skill, /one lesson or one decision per memory/i);
+  assert.match(skill, /addresses, host names, ports/);
+  assert.match(skill, /outdated or wrong[^\n]*`supersedes`[^\n]*archive[^\n]*`less_important`/);
+  assert.ok(readme.includes("vendor/gitleaks"), "README names the embedded rules");
 });
