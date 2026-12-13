@@ -4,7 +4,7 @@
 
 Enable a plugin that ships with t3-bridge by its name, and any other plugin by its folder:
 
-    t3-bridge enable mini-coding-team
+    t3-bridge enable <plugin>
     t3-bridge plugin check ./greeter
     t3-bridge enable ./greeter
     t3-bridge list
@@ -14,7 +14,7 @@ Enable a plugin that ships with t3-bridge by its name, and any other plugin by i
 
 Plugins enabled by path before t3-bridge copied plugins keep running from the folder they were enabled from, also after an update; `list` shows that folder. Keep it until you disable them.
 
-Plugins apply across all projects. A plugin's README says whether it needs more than `enable`: the [mini-coding-team](../examples/mini-coding-team) plugin needs nothing more, the [boat-vm](../examples/boat-vm) plugin needs the `boat` CLI and a Boat environment, as its README describes, and a plugin with T3 event hooks needs T3 events, below.
+Plugins apply across all projects. A plugin's README says whether it needs more than `enable`: some plugins need nothing more, others need a command-line tool or an account set up first, as their README describes, and a plugin with T3 event hooks needs T3 events, below.
 
 ## T3 events: auth and serve
 

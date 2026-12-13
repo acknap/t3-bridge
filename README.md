@@ -7,7 +7,7 @@ Unofficial. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets them call the plugin's commands as `t3-bridge call <name>`, and runs the plugin's hooks when T3 events happen. Three plugins come with it, and [Write your first plugin](docs/write-a-plugin.md) shows how to make your own:
 
 - [mini-coding-team](examples/mini-coding-team): every new chat gets a team lead that runs a small coding team of native T3 subagents.
-- [boat-vm](examples/boat-vm): each subagent the lead delegates runs its provider process on its own fresh Boat VM, which is deleted after the result; works with mini-coding-team. Linux and T3 0.1.14.
+- [boat-vm](examples/boat-vm): each subagent an agent delegates runs its provider process on its own fresh Boat VM, which is deleted after the result.
 - [memroot](examples/memroot): agents search and save engineering memories in [memroot.dev](https://memroot.dev), a hosted memory service; saved memories leave the machine. Also an example of a plugin that logs in to an external service with OAuth.
 
 ## Requirements
@@ -22,9 +22,11 @@ t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets the
 Run these two commands as the user that runs T3, without `sudo`:
 
     curl -fsSL https://raw.githubusercontent.com/acknap/t3-bridge/main/install.sh | sh
-    t3-bridge enable mini-coding-team
+    t3-bridge enable <plugin>
 
-If the second command says that `t3-bridge` is not found, run it by its full path instead: `~/.local/bin/t3-bridge enable mini-coding-team`.
+For `<plugin>`, put the name of a plugin that ships with t3-bridge, from the list above, or the path of a plugin's folder.
+
+If the second command says that `t3-bridge` is not found, run it by its full path instead: `~/.local/bin/t3-bridge enable <plugin>`.
 
 The first command checks the requirements above and names what to install if one is missing. It downloads t3-bridge from GitHub, installs the `t3-bridge` command into `~/.local/bin`, and runs `t3-bridge setup`, which:
 
@@ -35,7 +37,7 @@ The first command checks the requirements above and names what to install if one
 
 An agent in a T3 chat can run both commands for you. `setup` then sees that it runs inside T3 and does not restart the service, because the restart would stop that chat too: it prints the restart command, and you run it in a terminal outside T3 when no chat is working (`systemctl --user restart t3code.service` on Linux).
 
-The second command enables the [mini-coding-team](examples/mini-coding-team) plugin, which ships with t3-bridge. `enable` copies the plugin into `~/.t3-bridge/plugins`, copies its skills into the agents' skill folders and adds a short block to the agents' instruction files, the folders and files that [config/targets.default.json](config/targets.default.json) lists; it creates a listed file if it does not exist, and writes a conditional entry only when its agent's folder or file is there. The plugin's [README](examples/mini-coding-team/README.md#before-the-first-chat) lists what the machine and each project need before the first chat.
+The second command enables the plugin. `enable` copies the plugin into `~/.t3-bridge/plugins`, copies its skills into the agents' skill folders and adds a short block to the agents' instruction files, the folders and files that [config/targets.default.json](config/targets.default.json) lists; it creates a listed file if it does not exist, and writes a conditional entry only when its agent's folder or file is there. The plugin's README lists what the machine and each project need before the first chat.
 
 Then start a new chat and ask it to run `t3-bridge list`: it prints the enabled plugins.
 
