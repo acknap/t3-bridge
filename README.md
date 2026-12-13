@@ -15,7 +15,7 @@ t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets the
 - Linux or macOS. Windows is not supported.
 - Node.js 24 or later with npm, and Git.
 - The `flock` command: part of util-linux on Linux (most distributions include it); on macOS, `brew install flock`.
-- T3 Code 0.1.13 or later.
+- T3 Code 0.1.14 or later.
 
 ## Install
 

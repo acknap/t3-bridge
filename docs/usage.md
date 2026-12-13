@@ -23,7 +23,7 @@ Plugins with T3 hooks, such as the `run.finished` hook of a [new plugin's scaffo
     t3-bridge auth --t3-url http://127.0.0.1:3773
     t3-bridge serve --t3-url http://127.0.0.1:3773
 
-Approve read-only access in the browser when `auth` prints its link. On T3 0.1.13, that credential expires after 30 days and cannot be refreshed. Run `t3-bridge auth` again to renew access. Use your T3 server's address, then keep `serve` running and start a turn in T3. When the turn settles, the bridge runs the `run.finished` hooks of the enabled plugins.
+Approve read-only access in the browser when `auth` prints its link. On T3 0.1.14, that credential expires after 30 days and cannot be refreshed. Run `t3-bridge auth` again to renew access. Use your T3 server's address, then keep `serve` running and start a turn in T3. When the turn settles, the bridge runs the `run.finished` hooks of the enabled plugins.
 
 ~~~mermaid
 flowchart LR

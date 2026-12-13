@@ -114,7 +114,7 @@ Write exactly one JSON response to stdout, then exit 0. Success is `{"ok":true,"
 
 Start T3 before running `t3-bridge auth --t3-url <address>`. Open the printed link and approve read-only access. The callback binds to loopback. For a remote bridge, use `auth --callback-port <port>` with a local SSH tunnel forwarding that port, and use a T3 address reachable by both your browser and the bridge. The default base address is `http://127.0.0.1:3773`. You can set `T3_BRIDGE_T3_URL` instead of supplying the flag.
 
-The bridge stores the MCP OAuth credential in `$T3_BRIDGE_HOME/mcp.json`, readable by the current user. For an existing read-only outside MCP token, you can instead supply `T3_BRIDGE_MCP_TOKEN`. A regular `t3 auth session issue` token serves a different API. T3 0.1.13 issues the credential for 30 days and provides no refresh. Run `auth` again when it expires or is revoked. `serve` rereads the credential while polling. Use `serve --local` to run cron without an MCP connection.
+The bridge stores the MCP OAuth credential in `$T3_BRIDGE_HOME/mcp.json`, readable by the current user. For an existing read-only outside MCP token, you can instead supply `T3_BRIDGE_MCP_TOKEN`. A regular `t3 auth session issue` token serves a different API. T3 0.1.14 issues the credential for 30 days and provides no refresh. Run `auth` again when it expires or is revoked. `serve` rereads the credential while polling. Use `serve --local` to run cron without an MCP connection.
 
 The event receiver starts at the current position on first use and saves a cursor per event type to resume. T3 can truncate old events after a long interruption or restart. A crash during a hook can replay the last batch, so hooks that need deduplication can use the run or request ID.
 

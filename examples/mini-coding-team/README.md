@@ -16,7 +16,7 @@ The lead keeps its own context small: it checks each worker's report by its evid
 
 ## Before the first chat
 
-- **T3 installed and running.** You need T3 Code 0.1.13 or later, with its server running on this machine. For example, `npm install --global t3` installs it and `t3 serve` starts it without opening a browser. T3's own documentation is the authority on installing and starting T3.
+- **T3 installed and running.** You need T3 Code 0.1.14 or later, with its server running on this machine. For example, `npm install --global t3` installs it and `t3 serve` starts it without opening a browser. T3's own documentation is the authority on installing and starting T3.
 - **A Git project registered in T3.** Add the project in T3, or from the command line with `t3 project add <path>`, where `<path>` is the folder of the Git repository.
 - **The project's own toolchain on this machine.** Workers build and test the project here, so install what the project needs to build and run its tests, for example `python3-venv` and `pip` for a Python project, or Node.js and npm for a JavaScript project.
 - **At least one commit in the project.** Without a commit, workers do not get their own worktrees. In a new repository, make a first commit before the first chat, for example `git commit --allow-empty -m "Initial commit"`.
@@ -26,7 +26,7 @@ The lead keeps its own context small: it checks each worker's report by its evid
 
 ## Enable it
 
-You need t3-bridge installed and on the `PATH` of the shells your agents use (see the [main README](../../README.md)), a Git project registered in T3 Code 0.1.13 or later, and at least one provider. The plugin ships with t3-bridge, so its name is enough:
+You need t3-bridge installed and on the `PATH` of the shells your agents use (see the [main README](../../README.md)), a Git project registered in T3 Code 0.1.14 or later, and at least one provider. The plugin ships with t3-bridge, so its name is enough:
 
     t3-bridge enable mini-coding-team
 
