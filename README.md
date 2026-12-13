@@ -18,11 +18,24 @@ To make your own plugin, see [Write your first plugin](docs/write-a-plugin.md).
 
 ## Requirements
 
-- Linux or macOS. Windows is not supported.
-- Node.js 24 or later with npm, and Git.
-- `curl`, which the install command uses.
-- The `flock` command: part of util-linux on Linux (most distributions include it); on macOS, `brew install flock`.
-- T3 Code 0.1.14 or later.
+**Operating system**
+
+- Linux
+- macOS
+- Windows is not supported
+
+**T3 Code**
+
+- 0.1.14 or later
+
+**Tools**
+
+- Node.js 24 or later, with npm
+- Git
+- `curl`, which the install command uses
+- `flock`
+  - Linux: part of util-linux, which most distributions include
+  - macOS: `brew install flock`
 
 ## Install
 
