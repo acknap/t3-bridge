@@ -27,8 +27,9 @@ Do not search for a greeting or thanks, for a question about the conversation it
 - `query`: your own words, under 20 words, naming the symptom, the component and the code identifiers (functions, files, error codes). Never paste the user's message, code, logs or stack traces.
 - `task`: one sentence on what you are doing.
 - `paths` (optional): the repository-relative files you already know the work concerns.
+- `limit` (optional): the most memories to return, from 1 to 20; 5 when you leave it out.
 
-An empty result is normal; continue without memory.
+Each memory found has five fields: `memory_id`, `kind`, `title`, `lesson` and `why` (what the lesson rests on). The output also carries a `reminder` of when to search again. An empty result is normal; continue without memory.
 
 ## How to read what you find
 
@@ -42,6 +43,8 @@ Rate a memory with `memroot.feedback` when it helped the task (`helped`, or `ver
 
 ## Replace or archive
 
+When a memory proved outdated or wrong, replace it with `supersedes`, archive it, or rate it `less_important`:
+
 - When your new lesson replaces an older memory, save it with `"supersedes": "<memory_id of the older memory>"`; memroot then treats the older one as replaced.
 - When a memory is wrong and nothing replaces it, archive it:
 
@@ -49,11 +52,12 @@ Rate a memory with `memroot.feedback` when it helped the task (`helped`, or `ver
 
 ## What to save
 
-When the work produces a lesson a later chat should know, save it at once, one memory per lesson:
+When the work produces a lesson a later chat should know, save it at once. Save one lesson or one decision per memory, with a title that states it:
 
     t3-bridge call memroot.save '{"title": "Login retry reused the expired session", "lesson": "The login test failed because the retry reused the expired session; refreshSession must run before the retry.", "kind": "root_cause", "importance": 3, "confidence": 0.8, "why": "Reproduced with the expired-token fixture and traced in auth/session.ts.", "paths": ["auth/session.ts"]}'
 
 - `title`, `lesson`, `kind`, `importance` and `confidence` are required; the lesson is one or two sentences.
+- A `title` may have at most 120 characters, a `lesson` 500 and a `why` 300; a longer one is refused.
 - `why` (optional) says what the lesson rests on: what you saw, ran or read. `paths` (optional) lists the repository-relative files it concerns.
 - `supersedes` (optional) is the `memory_id` of an older memory this one replaces.
 - `user_asked` (optional) is `true` only when the user, in this chat, explicitly asked you to save that lesson. Never set it on your own judgment.
@@ -99,11 +103,16 @@ A lesson about how an external service behaves, whether you observed it live or 
 - plans, progress and status, and the goals of a task;
 - guesses that rest on nothing you read or ran;
 - secrets (tokens, passwords, private keys) and personal data: saved memories leave this machine;
+- how to reach a machine or a service (addresses, host names, ports, login steps), and the settings of the user's accounts;
 - what the repository already records: its code structure, its git history, what its documents say;
 - facts that matter only to this conversation;
 - a copy of a memory the search returned: rate it or replace it instead;
 - that something was approved, started, merged or finished: that is status, not a lesson;
 - a lesson that another agent's report or message says that agent already saved: rate that memory if it helped, and do not save it again.
+
+## When a command refuses a secret
+
+Before anything is sent, `memroot.save` checks its `title`, `lesson`, `why` and `paths`, and `memroot.search` its `query`, `task` and `paths`, for secrets such as keys, tokens, passwords in a URL or an `Authorization` header, and private keys. When the check finds one, the command fails, names the field and the kind of secret, and nothing was sent. Remove the value, describe it in words instead (for example "the deploy password of the staging database"), and run the command again. The check finds only secrets with a recognisable shape: it does not make a secret safe to save.
 
 ## What the commands send
 

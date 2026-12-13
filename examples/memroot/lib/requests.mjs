@@ -2,6 +2,7 @@
 // memory_retrieve's retrieval_request and memory_create's memory_request with its idempotency_key,
 // in the shapes memroot's tools/list and memory_request_schema give (schema_version 2).
 import { createHash } from "node:crypto";
+import { findSecret } from "./secrets.mjs";
 
 /** memroot's eleven memory kinds, under memroot's own names. */
 export const MEMROOT_KINDS = ["architecture_decision", "invariant", "convention", "bug", "root_cause", "fix", "failed_approach", "preference", "code_landmark", "ownership_boundary", "procedure"];
@@ -34,11 +35,12 @@ export const RANGES = {
 
 export const SEARCH_FORM = '{"query": "<one sentence naming the symptom, component and code identifiers>", ' +
   '"task": "<one sentence on the work you are doing>" (optional), ' +
-  '"paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional)}';
-export const SAVE_FORM = '{"title": "<short title>", "lesson": "<the lesson in one or two sentences>", ' +
+  '"paths": ["<repository-relative path>"] (optional), "limit": <integer 1 to 20: the most memories to return, 5 when omitted> (optional), ' +
+  '"project": "<project id>" (optional)}';
+export const SAVE_FORM = '{"title": "<short title, at most 120 characters>", "lesson": "<the lesson in one or two sentences, at most 500 characters>", ' +
   '"kind": one of ' + MEMROOT_KINDS.map(kind => '"' + kind + '"').join(" | ") + ' (or "decision" for architecture_decision), ' +
   '"importance": <integer 1 to 4>, "confidence": <number 0.1 to 0.8>, ' +
-  '"why": "<what the lesson rests on>" (optional), "paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional), ' +
+  '"why": "<what the lesson rests on, at most 300 characters>" (optional), "paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional), ' +
   '"supersedes": "<memory_id of the memory this one replaces>" (optional), "user_asked": true (optional, only when the user explicitly asked to save this lesson; allows importance 5 and confidence up to 1.0)}';
 
 /**
@@ -48,6 +50,32 @@ export const SAVE_FORM = '{"title": "<short title>", "lesson": "<the lesson in o
 export const RELOAD_HINT = "If the memroot skill's text is not in front of you (for example after the conversation was compacted), load the memroot skill again before the next memroot command.";
 
 const LIMITS = { changedPaths: 100, entities: 128, repositoryId: 256, memoryId: 256 };
+/** The longest title, lesson and why a save accepts, in Unicode code points. */
+export const TEXT_LIMITS = { title: 120, lesson: 500, why: 300 };
+
+/** Refuses a save whose title, lesson or why is longer than its limit. */
+function checkLengths(fail, save) {
+  for (const [field, limit] of Object.entries(TEXT_LIMITS)) {
+    const length = save[field] === undefined ? 0 : [...save[field]].length;
+    if (length > limit) fail('"' + field + '" is ' + length + " characters long; the limit is " + limit + " characters. Shorten it");
+  }
+}
+
+/**
+ * Refuses the command when one of `fields` ([name, text] pairs) holds a recognisable secret
+ * (lib/secrets.mjs). The message shows at most the first 4 characters of the secret.
+ */
+function checkSecrets(fail, fields) {
+  for (const [field, text] of fields) {
+    const found = findSecret(text);
+    if (!found) continue;
+    fail('"' + field + '" holds what looks like a secret (' + found.rule + ": " + found.description.replace(/\.$/, "") + '), starting with "' + found.start + '". ' +
+      "Nothing was sent to memroot. Remove the value and describe it in words instead, for example \"the deploy password of the staging database\"");
+  }
+}
+
+/** The [name, text] pairs of `paths` for checkSecrets: "paths[0]", "paths[1]", ... */
+const pathFields = paths => (paths ?? []).map((path, index) => ["paths[" + index + "]", path]);
 
 class InputError extends Error {
   code = "invalid_input";
@@ -76,11 +104,24 @@ function rejectUnknown(fail, input, allowed, nested) {
   for (const key of Object.keys(input)) if (!allowed.includes(key)) fail('Unknown key "' + key + '"');
 }
 
-/** The validated short form of memroot.search: { query, task?, paths?, project? }. */
+/** The number of memories a search asks memroot for: `limit`, or 5 without one. */
+export const SEARCH_LIMIT = { default: 5, min: 1, max: 20 };
+
+/** The validated short form of memroot.search: { query, task?, paths?, limit, project? }. */
 export function searchInput(input) {
   const { fail, text, paths } = checker("memroot.search", SEARCH_FORM, input);
-  rejectUnknown(fail, input, ["query", "task", "paths", "project"], "retrieval_request");
-  return { query: text("query", true), task: text("task", false), paths: paths(), project: text("project", false) };
+  rejectUnknown(fail, input, ["query", "task", "paths", "limit", "project"], "retrieval_request");
+  const search = { query: text("query", true), task: text("task", false), paths: paths(), limit: SEARCH_LIMIT.default, project: text("project", false) };
+  if ("limit" in input) {
+    const { limit } = input;
+    if (!Number.isInteger(limit) || limit < SEARCH_LIMIT.min || limit > SEARCH_LIMIT.max) {
+      fail('"limit" must be an integer from ' + SEARCH_LIMIT.min + " to " + SEARCH_LIMIT.max + ", not " + JSON.stringify(limit));
+    }
+    search.limit = limit;
+  }
+  // After the shape checks: the secret check, before anything is sent.
+  checkSecrets(fail, [["query", search.query], ["task", search.task], ...pathFields(search.paths)]);
+  return search;
 }
 
 const kindList = () => "The kinds: " + MEMROOT_KINDS.join(", ") + ' (and "decision" for architecture_decision).';
@@ -113,7 +154,7 @@ export function saveInput(input) {
   if ("supersedes" in input && (typeof supersedes !== "string" || supersedes.length < 1 || supersedes.length > LIMITS.memoryId)) {
     fail('"supersedes" must be the memory_id of the memory this one replaces: a string of 1 to ' + LIMITS.memoryId + " characters");
   }
-  return {
+  const save = {
     title,
     lesson,
     kind: KINDS[input.kind],
@@ -125,6 +166,10 @@ export function saveInput(input) {
     supersedes,
     userAsked,
   };
+  // After the shape checks above: the length limits, then the secret check, before anything is sent.
+  checkLengths(fail, save);
+  checkSecrets(fail, [["title", save.title], ["lesson", save.lesson], ["why", save.why], ...pathFields(save.paths)]);
+  return save;
 }
 
 /** memory_retrieve's retrieval_request; `git` is gitContext() and `key` the repository key. */
@@ -142,6 +187,7 @@ export function retrievalRequest(search, git, key) {
       changed_paths: git.changed.slice(0, LIMITS.changedPaths),
     };
   }
+  request.budget = { max_items: search.limit ?? SEARCH_LIMIT.default };
   return request;
 }
 

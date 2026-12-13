@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { normalizeRemote } from "../lib/project.mjs";
 import { startFakeMemroot } from "./memroot-fake-server.mjs";
+import { ordinaryTexts, secretSamples } from "./memroot-samples.mjs";
 
 const cli = resolve("dist/cli.js");
 const plugin = resolve("examples/memroot");
@@ -294,13 +295,13 @@ test("memroot: the other tool commands pass their input through and fill the def
   assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-42" })).output, { scope: "global", project: "p-42" });
   assert.deepEqual((await ctx.call("memroot.project-use")).output, { resolved_project: { id: "p-42", source: "global" }, repository: null, global: "p-42" });
   await ctx.call("memroot.search", { query: "q" });
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "p-42", retrieval_request: { schema_version: 1, query: "q" } });
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "p-42", retrieval_request: { schema_version: 1, query: "q", budget: { max_items: 5 } } });
   assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", ...CHOSEN })).ok, true);
   assert.equal(ctx.fake.state.calls.at(-1).arguments.project_id, "p-42");
   await ctx.call("memroot.feedback", { memory_id: "m1" });
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { memory_id: "m1", projectIds: ["p-42"] });
   await ctx.call("memroot.search", { query: "q", project: "other" });
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "other", retrieval_request: { schema_version: 1, query: "q" } });
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "other", retrieval_request: { schema_version: 1, query: "q", budget: { max_items: 5 } } });
   await ctx.call("memroot.schema");
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, {});
 
@@ -395,7 +396,8 @@ test("memroot: origin remote URLs normalize to host and path", () => {
     "https://github.com/acknap/t3-bridge.git",
     "https://github.com/acknap/t3-bridge",
     "https://github.com/acknap/t3-bridge/",
-    "https://user:secret-token@GitHub.COM/acknap/t3-bridge.git",
+    // Assembled at run time, so that this file holds no credential-shaped URL (lib/secrets.mjs).
+    "https://user:" + "secret-token" + "@GitHub.COM/acknap/t3-bridge.git",
     "http://user@github.com:8080/acknap/t3-bridge.git",
     "git@github.com:acknap/t3-bridge.git",
     "git@GITHUB.com:acknap/t3-bridge",
@@ -590,7 +592,7 @@ test("memroot: a short-form search sends memroot's retrieval_request with the qu
   // Outside any repository: no git context.
   assert.deepEqual(ctx.fake.state.calls.at(-1), {
     name: "memory_retrieve",
-    arguments: { project_id: PROJECT, retrieval_request: { schema_version: 1, query: "deploy order of the database migration", context: { paths: ["scripts/deploy.sh"] } } },
+    arguments: { project_id: PROJECT, retrieval_request: { schema_version: 1, query: "deploy order of the database migration", context: { paths: ["scripts/deploy.sh"] }, budget: { max_items: 5 } } },
   });
   assert.deepEqual(result.output.pack, []);
 });
@@ -673,7 +675,7 @@ test("memroot: outside a git repository no git context is sent", { skip: !hasScr
   mkdirSync(outside);
   writeFileSync(join(outside, "file.txt"), "x");
   assert.equal((await ctx.call("memroot.search", { query: "q", project: PROJECT }, outside)).ok, true);
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments.retrieval_request, { schema_version: 1, query: "q" });
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments.retrieval_request, { schema_version: 1, query: "q", budget: { max_items: 5 } });
   assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", project: PROJECT, ...CHOSEN }, outside)).ok, true);
   const request = ctx.fake.state.calls.at(-1).arguments.memory_request;
   assert.equal(request.entities, undefined);
@@ -1077,9 +1079,9 @@ test("memroot: the usage line of a save records the chosen values, and memroot.s
 const INSTRUCTION = "Search memroot again, not only at the start of a conversation: when a new request concerns something your earlier searches did not cover; after a command or test fails, before your first fix; before an action that cannot be undone. In your Memory line, name each memory you relied on and where it came from.";
 const RELOAD_SENTENCE = "If the memroot skill's text is not in front of you (for example after the conversation was compacted), load the memroot skill again before the next memroot command.";
 
-test("memroot: the manifest declares the standing instruction and version 0.3.0", async t => {
+test("memroot: the manifest declares the standing instruction and version 0.4.0", async t => {
   const manifest = JSON.parse(readFileSync(join(plugin, "plugin.json"), "utf8"));
-  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.version, "0.4.0");
   assert.equal(manifest.instruction, INSTRUCTION);
   const ctx = setup(t);
   const checked = ctx.run(["plugin", "check", plugin]);
@@ -1133,4 +1135,236 @@ test("memroot: memroot.stats counts the threads that searched and those that sea
   assert.equal(result.output.searches.threads, 3);
   assert.equal(result.output.searches.repeat_threads, 1);
   assert.equal(result.output.threads, 4);
+});
+
+// --- The checks before a save: length limits (decision 5) and the secret check (decision 4) ----
+
+const LENGTH_LIMITS = { title: 120, lesson: 500, why: 300 };
+const codePoints = text => [...text].length;
+
+/** Asserts the refusal of decision 4 for `field` and the sample's `value`. */
+function assertSecretRefusal(message, field, value, label) {
+  assert.ok(message.includes('"' + field + '"'), label + ": names the field " + field + ": " + message);
+  assert.match(message, /looks like a secret \([a-z0-9-]+: /, label + ": names the kind of secret");
+  assert.ok(!message.includes(value), label + ": the message does not hold the secret");
+  assert.match(message, /Nothing was sent to memroot/, label);
+  assert.match(message, /describe it in words/, label);
+  assert.ok(message.trimEnd().endsWith(RELOAD_SENTENCE), label + ": ends with the reload hint");
+}
+
+test("memroot: a save with a sample secret in title, lesson, why or paths is refused before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const samples = secretSamples();
+  assert.ok(new Set(samples.map(sample => sample.kind)).size >= 12);
+  const callsAfterLogin = ctx.fake.state.calls.length;
+  const fields = ["title", "lesson", "why", "paths"];
+  // Each sample goes into the next field in turn that its length allows.
+  const fieldFor = (text, index) => fields.map((_, offset) => fields[(index + offset) % fields.length])
+    .find(field => field === "paths" || codePoints(text) <= LENGTH_LIMITS[field]);
+  const used = new Set();
+  for (const [index, { kind, value, text }] of samples.entries()) {
+    const field = fieldFor(text, index);
+    used.add(field);
+    const input = { ...VALID_SAVE, [field]: field === "paths" ? ["src/app.ts", text] : text };
+    const message = await refusedSave(ctx, input);
+    assertSecretRefusal(message, field === "paths" ? "paths[1]" : field, value, kind);
+    // The start it shows is at most 4 characters of the value.
+    const shown = /starting with "([^"]*)"/.exec(message)?.[1];
+    assert.ok(shown !== undefined && codePoints(shown) <= 4 && value.startsWith(shown), kind + ": " + shown);
+  }
+  assert.deepEqual([...used].sort(), [...fields].sort(), "every field is checked");
+  assert.equal(ctx.fake.state.calls.length, callsAfterLogin, "the fake server received no call");
+  assert.equal(memoryCreates(ctx).length, 0);
+});
+
+test("memroot: a password in a URL with an empty user name is refused in lesson and in query before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const { value, text } = secretSamples().find(({ kind }) => kind === "credentials in a URL with an empty user name");
+  const calls = ctx.fake.state.calls.length;
+  const saved = await refusedSave(ctx, { ...VALID_SAVE, lesson: "The worker connects to " + text + " after the fix." });
+  assertSecretRefusal(saved, "lesson", value, "save");
+  assert.match(saved, /url-credentials/);
+  const search = await ctx.call("memroot.search", { query: "worker connects to " + text, project: PROJECT });
+  assert.equal(search.ok, false, search.message);
+  assertSecretRefusal(search.message, "query", value, "search");
+  assert.match(search.message, /url-credentials/);
+  assert.equal(ctx.fake.state.calls.length, calls, "the fake server received no call");
+  assert.equal(memoryCreates(ctx).length, 0);
+});
+
+test("memroot: ordinary texts with hashes, ids, paths, test names, error codes, URLs and secret words are saved", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const texts = ordinaryTexts();
+  assert.ok(texts.length >= 20);
+  for (const [index, text] of texts.entries()) {
+    const input = { ...VALID_SAVE, title: "Ordinary text " + index, lesson: text, why: text.slice(0, 300) };
+    if (!/\s/.test(text)) input.paths = [text];
+    if (codePoints(text) <= LENGTH_LIMITS.title) input.title = text;
+    const result = await ctx.call("memroot.save", input);
+    assert.equal(result.ok, true, text + ": " + result.message);
+  }
+  assert.equal(memoryCreates(ctx).length, texts.length);
+});
+
+test("memroot: title, lesson and why over their limits are refused with the field, its length and the limit; at the limit they are saved", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const [field, limit] of Object.entries(LENGTH_LIMITS)) {
+    // Counted in code points: an emoji is one character, two UTF-16 units.
+    const at = "\u{1F600}".repeat(10) + "x".repeat(limit - 10);
+    const saved = await ctx.call("memroot.save", { ...VALID_SAVE, [field]: at });
+    assert.equal(saved.ok, true, field + " at the limit: " + saved.message);
+    const message = await refusedSave(ctx, { ...VALID_SAVE, [field]: at + "y" });
+    assert.ok(message.includes('"' + field + '"'), message);
+    assert.ok(message.includes("" + (limit + 1)), field + ": the actual length: " + message);
+    assert.ok(message.includes("" + limit), field + ": the limit: " + message);
+    assert.ok(message.trimEnd().endsWith(RELOAD_SENTENCE), field);
+  }
+});
+
+test("memroot: the save checks run in order: shape, then length, then secrets", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const [sample] = secretSamples();
+  const shape = await refusedSave(ctx, { ...VALID_SAVE, kind: "gotcha", title: "x".repeat(200) + sample.value });
+  assert.match(shape, /"kind"/);
+  const length = await refusedSave(ctx, { ...VALID_SAVE, title: "x".repeat(200) + sample.value });
+  assert.match(length, /"title" is 2\d\d characters long/);
+  assert.ok(!length.includes(sample.value));
+  const secret = await refusedSave(ctx, { ...VALID_SAVE, title: sample.value });
+  assertSecretRefusal(secret, "title", sample.value, "secret");
+});
+
+test("memroot: a save refused for a secret leaves no part of it in the usage log", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const { value, text } of secretSamples()) {
+    await refusedSave(ctx, { ...VALID_SAVE, lesson: "Seen in the log: " + text });
+    assert.deepEqual((({ time, ...rest }) => rest)(usageLines(ctx).at(-1)), { command: "memroot.save", ok: false, error: "invalid_input" });
+    // The line holds only these four fields, so no part of the sample; and the file holds none of it.
+    const log = readFileSync(join(ctx.data, "usage.jsonl"), "utf8");
+    assert.ok(!log.includes(value), "the log holds the sample");
+  }
+});
+
+// --- memroot.search: limit, secret check, compact output and reminder (decisions 1 to 4) ------
+
+const REMINDER = "Search again after a command or test fails, when the work moves to another part of the code, and before an action that cannot be undone. Rate the memories you used with memroot.feedback.";
+
+/** A search result in the shape memroot returns. */
+function result(id, { summary, statements = [summary], evidence = [] }) {
+  return {
+    memory_id: id,
+    kind: "fix",
+    title: "Title of " + id,
+    summary,
+    assertions: statements.map((statement, index) => ({
+      statement,
+      predicate: "has_property",
+      confidence: 0.7,
+      evidence: (evidence[index] ?? []).map(text => ({ kind: "agent_initiated", summary: text })),
+    })),
+  };
+}
+
+test("memroot: a search asks for 5 results by default and for the given limit from 1 to 20", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const budget = () => ctx.fake.state.calls.at(-1).arguments.retrieval_request.budget;
+  assert.equal((await ctx.call("memroot.search", { query: "q", project: PROJECT })).ok, true);
+  assert.deepEqual(budget(), { max_items: 5 });
+  for (const limit of [1, 12, 20]) {
+    const search = await ctx.call("memroot.search", { query: "q", project: PROJECT, limit });
+    assert.equal(search.ok, true, limit + ": " + search.message);
+    assert.deepEqual(budget(), { max_items: limit });
+  }
+});
+
+test("memroot: a search with a limit that is not an integer from 1 to 20 is refused before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const limit of [0, 21, 2.5, "5", -1, null, true]) {
+    const calls = ctx.fake.state.calls.length;
+    const search = await ctx.call("memroot.search", { query: "q", project: PROJECT, limit });
+    assert.equal(search.ok, false, JSON.stringify(limit));
+    assert.match(search.message, /"limit" must be an integer from 1 to 20/, JSON.stringify(limit));
+    assert.ok(search.message.trimEnd().endsWith(RELOAD_SENTENCE));
+    assert.equal(ctx.fake.state.calls.length, calls, "nothing is sent for limit " + JSON.stringify(limit));
+  }
+});
+
+test("memroot: a search with a sample secret in query, task or paths is refused before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const samples = secretSamples();
+  for (const { kind, value, text } of samples) {
+    for (const field of ["query", "task", "paths"]) {
+      const input = { query: "deploy order", project: PROJECT, [field]: field === "paths" ? ["src/app.ts", text] : "Seen: " + text };
+      const calls = ctx.fake.state.calls.length;
+      const search = await ctx.call("memroot.search", input);
+      assert.equal(search.ok, false, kind + " in " + field);
+      assert.equal(ctx.fake.state.calls.length, calls, "nothing is sent for " + kind + " in " + field);
+      assertSecretRefusal(search.message, field === "paths" ? "paths[1]" : field, value, kind + " in " + field);
+      assert.match(search.message, /memroot\.search takes only this form/);
+    }
+  }
+});
+
+test("memroot: a search prints each memory once with memory_id, kind, title, lesson and why", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  ctx.fake.state.pack = [
+    // A memory saved by this plugin: the summary and the one statement are the same text.
+    result("m-same", { summary: "Run the migration before the deploy.", evidence: [["The deploy failed on a missing column. Files: scripts/deploy.sh."]] }),
+    // Statements that differ from the summary, one repeating it, and evidence repeated across them.
+    result("m-differ", {
+      summary: "Refresh the session before a retry.",
+      statements: ["Refresh the session before a retry.", "refreshSession must run before the login retry.", "The retry reused the expired token."],
+      evidence: [["Traced in auth/session.ts."], ["Traced in auth/session.ts.", "Reproduced with the expired-token fixture."], []],
+    }),
+    result("m-none", { summary: "A memory without evidence.", statements: [] }),
+  ];
+  const search = await ctx.call("memroot.search", { query: "deploy and retry", project: PROJECT });
+  assert.equal(search.ok, true, search.message);
+  assert.deepEqual(search.output.pack, [
+    { memory_id: "m-same", kind: "fix", title: "Title of m-same", lesson: "Run the migration before the deploy.", why: "The deploy failed on a missing column. Files: scripts/deploy.sh." },
+    {
+      memory_id: "m-differ", kind: "fix", title: "Title of m-differ",
+      lesson: "Refresh the session before a retry.\nrefreshSession must run before the login retry.\nThe retry reused the expired token.",
+      why: "Traced in auth/session.ts.\nReproduced with the expired-token fixture.",
+    },
+    { memory_id: "m-none", kind: "fix", title: "Title of m-none", lesson: "A memory without evidence.", why: "" },
+  ]);
+  for (const entry of search.output.pack) assert.deepEqual(Object.keys(entry), ["memory_id", "kind", "title", "lesson", "why"]);
+  // No text is printed twice.
+  const printed = JSON.stringify(search.output);
+  for (const text of ["Run the migration before the deploy.", "Refresh the session before a retry.", "Traced in auth/session.ts.", "The deploy failed on a missing column."]) {
+    assert.equal(printed.split(text).length - 1, 1, text);
+  }
+  assert.equal(search.output.reminder, REMINDER);
+  assert.deepEqual(usageLines(ctx).at(-1).hits, 3);
+});
+
+test("memroot: every search output carries the reminder, with results and without", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  ctx.fake.state.pack = [result("m1", { summary: "A lesson." })];
+  const found = await ctx.call("memroot.search", { query: "q", project: PROJECT });
+  assert.equal(found.ok, true, found.message);
+  assert.equal(found.output.reminder, REMINDER);
+  ctx.fake.state.pack = [];
+  const empty = await ctx.call("memroot.search", { query: "q", project: PROJECT });
+  assert.equal(empty.ok, true, empty.message);
+  assert.equal(empty.output.status, "no_relevant_memories", "the service's own fields stay");
+  assert.equal(empty.output.reminder, REMINDER);
+});
+
+test("memroot: the skill and the README describe the search fields, limit, secret check and length limits", () => {
+  const skill = readFileSync(join(plugin, "skills", "memroot", "SKILL.md"), "utf8");
+  const readme = readFileSync(join(plugin, "README.md"), "utf8");
+  for (const [name, text] of [["skill", skill], ["README", readme]]) {
+    assert.match(text, /`memory_id`, `kind`, `title`, `lesson` and `why`/, name + ": the five fields");
+    assert.match(text, /`limit`[^\n]*1 to 20[^\n]*5/, name + ": limit and its default");
+    assert.match(text, /`reminder`/, name + ": the reminder");
+    assert.match(text, /secret/i, name);
+    assert.match(text, /nothing was sent/i, name + ": what a refusal means");
+    assert.match(text, /describe it in words/, name + ": what to do after a refusal");
+    for (const limit of ["120", "500", "300"]) assert.ok(text.includes(limit), name + ": the limit " + limit);
+  }
+  assert.match(skill, /one lesson or one decision per memory/i);
+  assert.match(skill, /addresses, host names, ports/);
+  assert.match(skill, /outdated or wrong[^\n]*`supersedes`[^\n]*archive[^\n]*`less_important`/);
+  assert.ok(readme.includes("vendor/gitleaks"), "README names the embedded rules");
 });
