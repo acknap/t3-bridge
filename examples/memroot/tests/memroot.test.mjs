@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { normalizeRemote } from "../lib/project.mjs";
 import { startFakeMemroot } from "./memroot-fake-server.mjs";
+import { ordinaryTexts, secretSamples } from "./memroot-samples.mjs";
 
 const cli = resolve("dist/cli.js");
 const plugin = resolve("examples/memroot");
@@ -1133,4 +1134,96 @@ test("memroot: memroot.stats counts the threads that searched and those that sea
   assert.equal(result.output.searches.threads, 3);
   assert.equal(result.output.searches.repeat_threads, 1);
   assert.equal(result.output.threads, 4);
+});
+
+// --- The checks before a save: length limits (decision 5) and the secret check (decision 4) ----
+
+const LENGTH_LIMITS = { title: 120, lesson: 500, why: 300 };
+const codePoints = text => [...text].length;
+
+/** Asserts the refusal of decision 4 for `field` and the sample's `value`. */
+function assertSecretRefusal(message, field, value, label) {
+  assert.ok(message.includes('"' + field + '"'), label + ": names the field " + field + ": " + message);
+  assert.match(message, /looks like a secret \([a-z0-9-]+: /, label + ": names the kind of secret");
+  assert.ok(!message.includes(value), label + ": the message does not hold the secret");
+  assert.match(message, /Nothing was sent to memroot/, label);
+  assert.match(message, /describe it in words/, label);
+  assert.ok(message.trimEnd().endsWith(RELOAD_SENTENCE), label + ": ends with the reload hint");
+}
+
+test("memroot: a save with a sample secret in title, lesson, why or paths is refused before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const samples = secretSamples();
+  assert.ok(new Set(samples.map(sample => sample.kind)).size >= 12);
+  const callsAfterLogin = ctx.fake.state.calls.length;
+  const fields = ["title", "lesson", "why", "paths"];
+  // Each sample goes into the next field in turn that its length allows.
+  const fieldFor = (text, index) => fields.map((_, offset) => fields[(index + offset) % fields.length])
+    .find(field => field === "paths" || codePoints(text) <= LENGTH_LIMITS[field]);
+  const used = new Set();
+  for (const [index, { kind, value, text }] of samples.entries()) {
+    const field = fieldFor(text, index);
+    used.add(field);
+    const input = { ...VALID_SAVE, [field]: field === "paths" ? ["src/app.ts", text] : text };
+    const message = await refusedSave(ctx, input);
+    assertSecretRefusal(message, field === "paths" ? "paths[1]" : field, value, kind);
+    // The start it shows is at most 4 characters of the value.
+    const shown = /starting with "([^"]*)"/.exec(message)?.[1];
+    assert.ok(shown !== undefined && codePoints(shown) <= 4 && value.startsWith(shown), kind + ": " + shown);
+  }
+  assert.deepEqual([...used].sort(), [...fields].sort(), "every field is checked");
+  assert.equal(ctx.fake.state.calls.length, callsAfterLogin, "the fake server received no call");
+  assert.equal(memoryCreates(ctx).length, 0);
+});
+
+test("memroot: ordinary texts with hashes, ids, paths, test names, error codes, URLs and secret words are saved", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const texts = ordinaryTexts();
+  assert.ok(texts.length >= 20);
+  for (const [index, text] of texts.entries()) {
+    const input = { ...VALID_SAVE, title: "Ordinary text " + index, lesson: text, why: text.slice(0, 300) };
+    if (!/\s/.test(text)) input.paths = [text];
+    if (codePoints(text) <= LENGTH_LIMITS.title) input.title = text;
+    const result = await ctx.call("memroot.save", input);
+    assert.equal(result.ok, true, text + ": " + result.message);
+  }
+  assert.equal(memoryCreates(ctx).length, texts.length);
+});
+
+test("memroot: title, lesson and why over their limits are refused with the field, its length and the limit; at the limit they are saved", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const [field, limit] of Object.entries(LENGTH_LIMITS)) {
+    // Counted in code points: an emoji is one character, two UTF-16 units.
+    const at = "\u{1F600}".repeat(10) + "x".repeat(limit - 10);
+    const saved = await ctx.call("memroot.save", { ...VALID_SAVE, [field]: at });
+    assert.equal(saved.ok, true, field + " at the limit: " + saved.message);
+    const message = await refusedSave(ctx, { ...VALID_SAVE, [field]: at + "y" });
+    assert.ok(message.includes('"' + field + '"'), message);
+    assert.ok(message.includes("" + (limit + 1)), field + ": the actual length: " + message);
+    assert.ok(message.includes("" + limit), field + ": the limit: " + message);
+    assert.ok(message.trimEnd().endsWith(RELOAD_SENTENCE), field);
+  }
+});
+
+test("memroot: the save checks run in order: shape, then length, then secrets", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const [sample] = secretSamples();
+  const shape = await refusedSave(ctx, { ...VALID_SAVE, kind: "gotcha", title: "x".repeat(200) + sample.value });
+  assert.match(shape, /"kind"/);
+  const length = await refusedSave(ctx, { ...VALID_SAVE, title: "x".repeat(200) + sample.value });
+  assert.match(length, /"title" is 2\d\d characters long/);
+  assert.ok(!length.includes(sample.value));
+  const secret = await refusedSave(ctx, { ...VALID_SAVE, title: sample.value });
+  assertSecretRefusal(secret, "title", sample.value, "secret");
+});
+
+test("memroot: a save refused for a secret leaves no part of it in the usage log", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const { value, text } of secretSamples()) {
+    await refusedSave(ctx, { ...VALID_SAVE, lesson: "Seen in the log: " + text });
+    assert.deepEqual((({ time, ...rest }) => rest)(usageLines(ctx).at(-1)), { command: "memroot.save", ok: false, error: "invalid_input" });
+    // The line holds only these four fields, so no part of the sample; and the file holds none of it.
+    const log = readFileSync(join(ctx.data, "usage.jsonl"), "utf8");
+    assert.ok(!log.includes(value), "the log holds the sample");
+  }
 });
