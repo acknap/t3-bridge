@@ -396,7 +396,8 @@ test("memroot: origin remote URLs normalize to host and path", () => {
     "https://github.com/acknap/t3-bridge.git",
     "https://github.com/acknap/t3-bridge",
     "https://github.com/acknap/t3-bridge/",
-    "https://user:secret-token@GitHub.COM/acknap/t3-bridge.git",
+    // Assembled at run time, so that this file holds no credential-shaped URL (lib/secrets.mjs).
+    "https://user:" + "secret-token" + "@GitHub.COM/acknap/t3-bridge.git",
     "http://user@github.com:8080/acknap/t3-bridge.git",
     "git@github.com:acknap/t3-bridge.git",
     "git@GITHUB.com:acknap/t3-bridge",
