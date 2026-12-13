@@ -35,7 +35,8 @@ export const RANGES = {
 
 export const SEARCH_FORM = '{"query": "<one sentence naming the symptom, component and code identifiers>", ' +
   '"task": "<one sentence on the work you are doing>" (optional), ' +
-  '"paths": ["<repository-relative path>"] (optional), "project": "<project id>" (optional)}';
+  '"paths": ["<repository-relative path>"] (optional), "limit": <integer 1 to 20: the most memories to return, 5 when omitted> (optional), ' +
+  '"project": "<project id>" (optional)}';
 export const SAVE_FORM = '{"title": "<short title, at most 120 characters>", "lesson": "<the lesson in one or two sentences, at most 500 characters>", ' +
   '"kind": one of ' + MEMROOT_KINDS.map(kind => '"' + kind + '"').join(" | ") + ' (or "decision" for architecture_decision), ' +
   '"importance": <integer 1 to 4>, "confidence": <number 0.1 to 0.8>, ' +
@@ -103,11 +104,24 @@ function rejectUnknown(fail, input, allowed, nested) {
   for (const key of Object.keys(input)) if (!allowed.includes(key)) fail('Unknown key "' + key + '"');
 }
 
-/** The validated short form of memroot.search: { query, task?, paths?, project? }. */
+/** The number of memories a search asks memroot for: `limit`, or 5 without one. */
+export const SEARCH_LIMIT = { default: 5, min: 1, max: 20 };
+
+/** The validated short form of memroot.search: { query, task?, paths?, limit, project? }. */
 export function searchInput(input) {
   const { fail, text, paths } = checker("memroot.search", SEARCH_FORM, input);
-  rejectUnknown(fail, input, ["query", "task", "paths", "project"], "retrieval_request");
-  return { query: text("query", true), task: text("task", false), paths: paths(), project: text("project", false) };
+  rejectUnknown(fail, input, ["query", "task", "paths", "limit", "project"], "retrieval_request");
+  const search = { query: text("query", true), task: text("task", false), paths: paths(), limit: SEARCH_LIMIT.default, project: text("project", false) };
+  if ("limit" in input) {
+    const { limit } = input;
+    if (!Number.isInteger(limit) || limit < SEARCH_LIMIT.min || limit > SEARCH_LIMIT.max) {
+      fail('"limit" must be an integer from ' + SEARCH_LIMIT.min + " to " + SEARCH_LIMIT.max + ", not " + JSON.stringify(limit));
+    }
+    search.limit = limit;
+  }
+  // After the shape checks: the secret check, before anything is sent.
+  checkSecrets(fail, [["query", search.query], ["task", search.task], ...pathFields(search.paths)]);
+  return search;
 }
 
 const kindList = () => "The kinds: " + MEMROOT_KINDS.join(", ") + ' (and "decision" for architecture_decision).';
@@ -173,6 +187,7 @@ export function retrievalRequest(search, git, key) {
       changed_paths: git.changed.slice(0, LIMITS.changedPaths),
     };
   }
+  request.budget = { max_items: search.limit ?? SEARCH_LIMIT.default };
   return request;
 }
 

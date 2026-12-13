@@ -295,13 +295,13 @@ test("memroot: the other tool commands pass their input through and fill the def
   assert.deepEqual((await ctx.call("memroot.project-use", { project: "p-42" })).output, { scope: "global", project: "p-42" });
   assert.deepEqual((await ctx.call("memroot.project-use")).output, { resolved_project: { id: "p-42", source: "global" }, repository: null, global: "p-42" });
   await ctx.call("memroot.search", { query: "q" });
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "p-42", retrieval_request: { schema_version: 1, query: "q" } });
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "p-42", retrieval_request: { schema_version: 1, query: "q", budget: { max_items: 5 } } });
   assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", ...CHOSEN })).ok, true);
   assert.equal(ctx.fake.state.calls.at(-1).arguments.project_id, "p-42");
   await ctx.call("memroot.feedback", { memory_id: "m1" });
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { memory_id: "m1", projectIds: ["p-42"] });
   await ctx.call("memroot.search", { query: "q", project: "other" });
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "other", retrieval_request: { schema_version: 1, query: "q" } });
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, { project_id: "other", retrieval_request: { schema_version: 1, query: "q", budget: { max_items: 5 } } });
   await ctx.call("memroot.schema");
   assert.deepEqual(ctx.fake.state.calls.at(-1).arguments, {});
 
@@ -591,7 +591,7 @@ test("memroot: a short-form search sends memroot's retrieval_request with the qu
   // Outside any repository: no git context.
   assert.deepEqual(ctx.fake.state.calls.at(-1), {
     name: "memory_retrieve",
-    arguments: { project_id: PROJECT, retrieval_request: { schema_version: 1, query: "deploy order of the database migration", context: { paths: ["scripts/deploy.sh"] } } },
+    arguments: { project_id: PROJECT, retrieval_request: { schema_version: 1, query: "deploy order of the database migration", context: { paths: ["scripts/deploy.sh"] }, budget: { max_items: 5 } } },
   });
   assert.deepEqual(result.output.pack, []);
 });
@@ -674,7 +674,7 @@ test("memroot: outside a git repository no git context is sent", { skip: !hasScr
   mkdirSync(outside);
   writeFileSync(join(outside, "file.txt"), "x");
   assert.equal((await ctx.call("memroot.search", { query: "q", project: PROJECT }, outside)).ok, true);
-  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments.retrieval_request, { schema_version: 1, query: "q" });
+  assert.deepEqual(ctx.fake.state.calls.at(-1).arguments.retrieval_request, { schema_version: 1, query: "q", budget: { max_items: 5 } });
   assert.equal((await ctx.call("memroot.save", { title: "t", lesson: "l", project: PROJECT, ...CHOSEN }, outside)).ok, true);
   const request = ctx.fake.state.calls.at(-1).arguments.memory_request;
   assert.equal(request.entities, undefined);
@@ -1226,4 +1226,111 @@ test("memroot: a save refused for a secret leaves no part of it in the usage log
     const log = readFileSync(join(ctx.data, "usage.jsonl"), "utf8");
     assert.ok(!log.includes(value), "the log holds the sample");
   }
+});
+
+// --- memroot.search: limit, secret check, compact output and reminder (decisions 1 to 4) ------
+
+const REMINDER = "Search again after a command or test fails, when the work moves to another part of the code, and before an action that cannot be undone. Rate the memories you used with memroot.feedback.";
+
+/** A search result in the shape memroot returns. */
+function result(id, { summary, statements = [summary], evidence = [] }) {
+  return {
+    memory_id: id,
+    kind: "fix",
+    title: "Title of " + id,
+    summary,
+    assertions: statements.map((statement, index) => ({
+      statement,
+      predicate: "has_property",
+      confidence: 0.7,
+      evidence: (evidence[index] ?? []).map(text => ({ kind: "agent_initiated", summary: text })),
+    })),
+  };
+}
+
+test("memroot: a search asks for 5 results by default and for the given limit from 1 to 20", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const budget = () => ctx.fake.state.calls.at(-1).arguments.retrieval_request.budget;
+  assert.equal((await ctx.call("memroot.search", { query: "q", project: PROJECT })).ok, true);
+  assert.deepEqual(budget(), { max_items: 5 });
+  for (const limit of [1, 12, 20]) {
+    const search = await ctx.call("memroot.search", { query: "q", project: PROJECT, limit });
+    assert.equal(search.ok, true, limit + ": " + search.message);
+    assert.deepEqual(budget(), { max_items: limit });
+  }
+});
+
+test("memroot: a search with a limit that is not an integer from 1 to 20 is refused before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  for (const limit of [0, 21, 2.5, "5", -1, null, true]) {
+    const calls = ctx.fake.state.calls.length;
+    const search = await ctx.call("memroot.search", { query: "q", project: PROJECT, limit });
+    assert.equal(search.ok, false, JSON.stringify(limit));
+    assert.match(search.message, /"limit" must be an integer from 1 to 20/, JSON.stringify(limit));
+    assert.ok(search.message.trimEnd().endsWith(RELOAD_SENTENCE));
+    assert.equal(ctx.fake.state.calls.length, calls, "nothing is sent for limit " + JSON.stringify(limit));
+  }
+});
+
+test("memroot: a search with a sample secret in query, task or paths is refused before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const samples = secretSamples();
+  for (const { kind, value, text } of samples) {
+    for (const field of ["query", "task", "paths"]) {
+      const input = { query: "deploy order", project: PROJECT, [field]: field === "paths" ? ["src/app.ts", text] : "Seen: " + text };
+      const calls = ctx.fake.state.calls.length;
+      const search = await ctx.call("memroot.search", input);
+      assert.equal(search.ok, false, kind + " in " + field);
+      assert.equal(ctx.fake.state.calls.length, calls, "nothing is sent for " + kind + " in " + field);
+      assertSecretRefusal(search.message, field === "paths" ? "paths[1]" : field, value, kind + " in " + field);
+      assert.match(search.message, /memroot\.search takes only this form/);
+    }
+  }
+});
+
+test("memroot: a search prints each memory once with memory_id, kind, title, lesson and why", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  ctx.fake.state.pack = [
+    // A memory saved by this plugin: the summary and the one statement are the same text.
+    result("m-same", { summary: "Run the migration before the deploy.", evidence: [["The deploy failed on a missing column. Files: scripts/deploy.sh."]] }),
+    // Statements that differ from the summary, one repeating it, and evidence repeated across them.
+    result("m-differ", {
+      summary: "Refresh the session before a retry.",
+      statements: ["Refresh the session before a retry.", "refreshSession must run before the login retry.", "The retry reused the expired token."],
+      evidence: [["Traced in auth/session.ts."], ["Traced in auth/session.ts.", "Reproduced with the expired-token fixture."], []],
+    }),
+    result("m-none", { summary: "A memory without evidence.", statements: [] }),
+  ];
+  const search = await ctx.call("memroot.search", { query: "deploy and retry", project: PROJECT });
+  assert.equal(search.ok, true, search.message);
+  assert.deepEqual(search.output.pack, [
+    { memory_id: "m-same", kind: "fix", title: "Title of m-same", lesson: "Run the migration before the deploy.", why: "The deploy failed on a missing column. Files: scripts/deploy.sh." },
+    {
+      memory_id: "m-differ", kind: "fix", title: "Title of m-differ",
+      lesson: "Refresh the session before a retry.\nrefreshSession must run before the login retry.\nThe retry reused the expired token.",
+      why: "Traced in auth/session.ts.\nReproduced with the expired-token fixture.",
+    },
+    { memory_id: "m-none", kind: "fix", title: "Title of m-none", lesson: "A memory without evidence.", why: "" },
+  ]);
+  for (const entry of search.output.pack) assert.deepEqual(Object.keys(entry), ["memory_id", "kind", "title", "lesson", "why"]);
+  // No text is printed twice.
+  const printed = JSON.stringify(search.output);
+  for (const text of ["Run the migration before the deploy.", "Refresh the session before a retry.", "Traced in auth/session.ts.", "The deploy failed on a missing column."]) {
+    assert.equal(printed.split(text).length - 1, 1, text);
+  }
+  assert.equal(search.output.reminder, REMINDER);
+  assert.deepEqual(usageLines(ctx).at(-1).hits, 3);
+});
+
+test("memroot: every search output carries the reminder, with results and without", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  ctx.fake.state.pack = [result("m1", { summary: "A lesson." })];
+  const found = await ctx.call("memroot.search", { query: "q", project: PROJECT });
+  assert.equal(found.ok, true, found.message);
+  assert.equal(found.output.reminder, REMINDER);
+  ctx.fake.state.pack = [];
+  const empty = await ctx.call("memroot.search", { query: "q", project: PROJECT });
+  assert.equal(empty.ok, true, empty.message);
+  assert.equal(empty.output.status, "no_relevant_memories", "the service's own fields stay");
+  assert.equal(empty.output.reminder, REMINDER);
 });

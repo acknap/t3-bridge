@@ -10,6 +10,7 @@ import { toolOutput, withConnection } from "../lib/mcp.mjs";
 import { endpoints, Session } from "../lib/oauth.mjs";
 import { listProjects, nameOf, noProjectError, repositoryKey, resolveProject, useProject } from "../lib/project.mjs";
 import { idempotencyKey, memoryRequest, RELOAD_HINT, retrievalRequest, saveInput, searchInput } from "../lib/requests.mjs";
+import { searchOutput } from "../lib/results.mjs";
 import { openStore } from "../lib/store.mjs";
 import { errorCode, recordUsage, usageEntry, usageStats } from "../lib/usage.mjs";
 
@@ -70,13 +71,12 @@ async function callShortForm(ep, store, name, input) {
     const property = await projectPropertyOf(connection, tool);
     if (resolved.id === null) throw noProjectError(key);
     const project = property ? { [property.name]: property.array ? [resolved.id] : resolved.id } : {};
-    let args;
     if (name === "memroot.search") {
-      args = { ...project, retrieval_request: retrievalRequest(short, git, key) };
-    } else {
-      const request = memoryRequest(short, git, key);
-      args = { ...project, idempotency_key: idempotencyKey(resolved.id, request), memory_request: request };
+      const args = { ...project, retrieval_request: retrievalRequest(short, git, key) };
+      return searchOutput(toolOutput(await connection.request("tools/call", { name: tool, arguments: args })));
     }
+    const request = memoryRequest(short, git, key);
+    const args = { ...project, idempotency_key: idempotencyKey(resolved.id, request), memory_request: request };
     return toolOutput(await connection.request("tools/call", { name: tool, arguments: args }));
   });
 }
@@ -118,7 +118,10 @@ async function run(request) {
   if (request.type !== "command" || !(name in TOOLS || ["memroot.login", "memroot.logout", "memroot.project-use", "memroot.stats"].includes(name))) {
     throw new Error("Unsupported memroot invocation " + name);
   }
-  if (underPluginCheck(home)) return { check: true, message: name + " made no network call under plugin check" };
+  if (underPluginCheck(home)) {
+    const output = { check: true, message: name + " made no network call under plugin check" };
+    return name === "memroot.search" ? searchOutput(output) : output;
+  }
   const input = request.input ?? {};
   if (!isObject(input)) {
     // For the two short forms this is a validation error of their input, which ends with RELOAD_HINT.
