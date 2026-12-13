@@ -55,6 +55,9 @@ export function secretSamples() {
   add("password assignment", assigned, "pass" + "word = \"" + assigned + "\"");
   const apiKey = tail(LOWER + DIGITS, 32);
   add("generic API key assignment", apiKey, "api" + "_key: " + apiKey);
+  // A password with no user name before the colon, the usual form of a cache or broker URL.
+  const emptyUser = tail(ALNUM, 18);
+  add("credentials in a URL with an empty user name", emptyUser, "redis://:" + emptyUser + "@cache.example.com:6379/0");
   return samples.map(sample => ({ ...sample, text: sample.text ?? sample.value }));
 }
 
@@ -90,5 +93,9 @@ export function ordinaryTexts() {
     "Run npm run test:examples under a time limit; it takes a few minutes.",
     "The request failed with status 503 and error code upstream_timeout.",
     "Cache key derivation changed in v2.3.1; old entries are ignored.",
+    "The profile page is https://example.com:8443/users/@name and needs no login.",
+    "Search the team with https://example.com:8443/search?q=@team before you ask.",
+    "The health check answers on http://[2001:db8::1]:8080/health within a second.",
+    "Start the server and open http://localhost:3000/api/@me to see the session.",
   ];
 }

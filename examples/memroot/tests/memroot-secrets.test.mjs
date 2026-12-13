@@ -55,6 +55,16 @@ test("memroot secrets: each kind of sample secret is reported with its rule, and
   }
 });
 
+test("memroot secrets: a password in a URL with an empty user name is reported as url-credentials", () => {
+  const sample = secretSamples().find(({ kind }) => kind === "credentials in a URL with an empty user name");
+  assert.ok(sample, "the sample exists");
+  assert.match(sample.text, /^[a-z]+:\/\/:/, "the URL has no user name before the colon");
+  const found = findSecret(sample.text);
+  assert.equal(found?.rule, "url-credentials", JSON.stringify(found));
+  assert.ok(found.start.length <= 4 && sample.value.startsWith(found.start), found.start);
+  assert.equal(findSecret("We connect to " + sample.text + " after the fix.")?.rule, "url-credentials");
+});
+
 test("memroot secrets: ordinary texts are not reported", () => {
   const texts = ordinaryTexts();
   assert.ok(texts.length >= 20);

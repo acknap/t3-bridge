@@ -13,8 +13,9 @@ const OWN_RULES = [
   {
     id: "url-credentials",
     description: "a password in a URL (scheme://user:password@host)",
-    // The scheme, the user, then the password as group 1.
-    regex: "\\b[A-Za-z][A-Za-z0-9+.-]{1,30}://[^\\s:/?#@\"'<>]+:([^\\s/?#@\"'<>]+)@[^\\s/?#@\"'<>]+",
+    // The scheme, the user (which may be empty, as in scheme://:password@host), then the password
+    // as group 1.
+    regex: "\\b[A-Za-z][A-Za-z0-9+.-]{1,30}://[^\\s:/?#@\"'<>]*:([^\\s/?#@\"'<>]+)@[^\\s/?#@\"'<>]+",
     keywords: ["://"],
     // A word that names the value instead of holding it.
     allowlists: [{ regexes: ["^(?i:pass(?:word)?|passwd|pwd|secret|token|changeme|redacted)$"] }],

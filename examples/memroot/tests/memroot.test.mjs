@@ -1177,6 +1177,21 @@ test("memroot: a save with a sample secret in title, lesson, why or paths is ref
   assert.equal(memoryCreates(ctx).length, 0);
 });
 
+test("memroot: a password in a URL with an empty user name is refused in lesson and in query before any call", { skip: !hasScript }, async t => {
+  const ctx = await loggedIn(t);
+  const { value, text } = secretSamples().find(({ kind }) => kind === "credentials in a URL with an empty user name");
+  const calls = ctx.fake.state.calls.length;
+  const saved = await refusedSave(ctx, { ...VALID_SAVE, lesson: "The worker connects to " + text + " after the fix." });
+  assertSecretRefusal(saved, "lesson", value, "save");
+  assert.match(saved, /url-credentials/);
+  const search = await ctx.call("memroot.search", { query: "worker connects to " + text, project: PROJECT });
+  assert.equal(search.ok, false, search.message);
+  assertSecretRefusal(search.message, "query", value, "search");
+  assert.match(search.message, /url-credentials/);
+  assert.equal(ctx.fake.state.calls.length, calls, "the fake server received no call");
+  assert.equal(memoryCreates(ctx).length, 0);
+});
+
 test("memroot: ordinary texts with hashes, ids, paths, test names, error codes, URLs and secret words are saved", { skip: !hasScript }, async t => {
   const ctx = await loggedIn(t);
   const texts = ordinaryTexts();
