@@ -10,9 +10,9 @@ t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets the
 
 | Plugin | What it does |
 | --- | --- |
-| [mini-coding-team](examples/mini-coding-team) | Every new chat gets a team lead that runs a small coding team of native T3 subagents. |
-| [boat-vm](examples/boat-vm) | Each subagent an agent delegates runs its provider process on its own fresh Boat VM, which is deleted after the result. |
-| [memroot](examples/memroot) | Agents search and save engineering memories in [memroot.dev](https://memroot.dev), a hosted memory service; saved memories leave the machine. Also an example of a plugin that logs in to an external service with OAuth. |
+| **[mini-coding-team](examples/mini-coding-team)** | A team lead in every chat that runs a small coding team. |
+| **[boat-vm](examples/boat-vm)** | Runs each delegated subagent on its own fresh Boat VM. |
+| **[memroot](examples/memroot)** | Shared engineering memory in [memroot.dev](https://memroot.dev). |
 
 To make your own plugin, see [Write your first plugin](docs/write-a-plugin.md).
 
