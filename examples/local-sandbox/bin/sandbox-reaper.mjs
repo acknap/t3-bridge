@@ -44,7 +44,8 @@ const running = new Set(containers.filter(([, state]) => state === "running").ma
 const due = runs.map(record => [record.sandbox, reason(record, running)]).filter(([, why]) => why);
 await Promise.all(due.map(([id, why]) => act(id, why, () => stopRun({ sandbox: id }, home, LOCK_WAIT))));
 
-for (const [id] of containers.filter(([id]) => SANDBOX_ID.test(id))) {
+const handled = new Set(due.map(([id]) => id));
+for (const [id] of containers.filter(([id]) => SANDBOX_ID.test(id) && !handled.has(id))) {
   // Read now, not from the list above: a start may have recorded its run since.
   let known = true;
   try { known = !RELEASED.has(loadRun(id, home).state); }

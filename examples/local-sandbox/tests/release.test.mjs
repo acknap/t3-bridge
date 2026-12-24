@@ -161,7 +161,9 @@ test("the reaper releases a sandbox whose deadline passed, whose lease is missin
     assert.equal(h.record(id).state, "deleted", id);
     assertGone(h, id, id);
     if (id !== stuck) assert.equal(h.instances()["sandbox-" + id].enabled, false);
-    assert.match(result.stdout.toString("utf8").split("\n").find(line => line.includes(id)), why);
+    const lines = result.stdout.toString("utf8").split("\n").filter(line => line.includes(id));
+    assert.equal(lines.length, 1, "one line for each sandbox: " + lines.join(" / "));
+    assert.match(lines[0], why);
   }
   assert.deepEqual(containers(h).sort(), ["t3-sandbox-" + healthy, "t3-sandbox-" + starting, "unrelated"].sort());
   assert.equal(h.record(healthy).state, "active");
