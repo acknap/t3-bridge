@@ -186,7 +186,8 @@ test("the reaper finishes a release that failed, skips one that is under way, an
   // `held` is being released by a live process: this test.
   const stat = readFileSync("/proc/self/stat", "utf8");
   writeJson(join(h.data, "locks", held + ".release"), { pid: process.pid, start: Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]), boot: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), purpose: "test" });
-  await reap(h);
+  const beside = await reap(h);
+  assert.deepEqual([beside.code, beside.stderr], [0, ""], "a release under way elsewhere is no failure");
   assert.equal(h.record(failed).state, "deleted");
   assertGone(h, failed);
   assert.equal(h.record(held).state, "active");

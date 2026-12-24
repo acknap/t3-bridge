@@ -125,7 +125,7 @@ export function signalProcess(record, signal) {
 
 /**
  * Runs `fn` while holding the lock file `path`, created exclusively with the holder's identity. A lock whose holder no
- * longer runs is taken over. Waits at most `timeoutMs`, then throws naming `purpose` and the holder; nothing was done.
+ * longer runs is taken over. Waits at most `timeoutMs`, then throws an error with code LOCKED that names `purpose` and the holder; nothing was done.
  * When `fn` returns a promise, the lock is held until it settles.
  */
 export function withLock(path, purpose, timeoutMs, fn) {
@@ -150,7 +150,7 @@ export function withLock(path, purpose, timeoutMs, fn) {
       }
       if (Date.now() >= deadline) {
         const who = holder ? "PID " + holder.pid + " (" + String(holder.purpose).slice(0, 120) + ")" : "another process";
-        throw new Error(purpose + " did not happen: " + who + " has held " + path + " for more than " + timeoutMs + " ms, so nothing was changed. Retry once it has finished");
+        throw Object.assign(new Error(purpose + " did not happen: " + who + " has held " + path + " for more than " + timeoutMs + " ms, so nothing was changed. Retry once it has finished"), { code: "LOCKED" });
       }
       sleep(50);
     }
