@@ -25,7 +25,7 @@ export function loadRun(id, home) {
 }
 
 export function saveRun(record, home) {
-  ensureDir(runDir(record.sandbox, home));
+  ensureDir(runsDir(home));
   writeAtomic(recordPath(record.sandbox, home), JSON.stringify(record, null, 2) + "\n");
 }
 

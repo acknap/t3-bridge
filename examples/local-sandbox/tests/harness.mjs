@@ -121,6 +121,7 @@ export function prepare(h) {
   writeJson(join(h.hostRoot, "units.json"), { "t3-sandbox-reaper.timer": { enabled: true, active: true }, "t3-sandbox-firewall.service": { enabled: true, active: true } });
   writeJson(join(h.dockerRoot, "images.json"), ["t3-sandbox:latest"]);
   writeJson(join(h.dockerRoot, "networks.json"), ["t3-sandbox"]);
+  mkdirSync(h.data, { recursive: true, mode: 0o700 });
   mkdirSync(join(h.data, "template", ".config", "t3-sandbox"), { recursive: true });
   writeFileSync(join(h.data, "template", ".login"), "template login");
 }
