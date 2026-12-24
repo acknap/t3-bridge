@@ -142,7 +142,9 @@ switch (args[0]) {
     const name = args[at], command = args.slice(at + 1);
     if (!containers().includes(name)) fail("Error response from daemon: No such container: " + name);
     if (state(load(name)) !== "running") fail("Error response from daemon: container " + name + " is not running");
-    const child = spawn(command[0], command.slice(1).map(arg => mapped(name, arg)), { env: inside(name, passed), cwd: mapped(name, workdir), detached: true, stdio: [interactive ? "pipe" : "ignore", "inherit", "inherit"] });
+    // The pipe to a provider's server: the fake provider serves on a shifted port (see FAKE_CLI).
+    if (command[0] === "node" && /^\d+$/.test(command.at(-1))) command.push(String(Number(command.pop()) + Number(process.env.FAKE_PORT_SHIFT ?? 0)));
+    const child = spawn(mapped(name, command[0]), command.slice(1).map(arg => mapped(name, arg)), { env: inside(name, passed), cwd: mapped(name, workdir), detached: true, stdio: [interactive ? "pipe" : "ignore", "inherit", "inherit"] });
     child.on("error", () => fail("OCI runtime exec failed: exec: " + command[0] + ": executable file not found", 127));
     if (child.pid) appendFileSync(join(dir(name), "pids"), child.pid + "\n");
     if (interactive) {

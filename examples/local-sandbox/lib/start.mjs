@@ -5,9 +5,10 @@ import { basename, dirname, join } from "node:path";
 import { copySetup, copyTemplate } from "./bootstrap.mjs";
 import { bridgeHome, delay, ensureDir, exists, instanceId, isObject, isText, now, setting } from "./common.mjs";
 import { containerName, createArgs, LABEL, program, SOCKET_DIR } from "./container.mjs";
-import { dockerOk } from "./engine.mjs";
+import { docker, dockerOk } from "./engine.mjs";
 import { writeLease } from "./lease.mjs";
 import { requirePrerequisites, templateDir } from "./prereq.mjs";
+import { ensureRelay } from "./relay.mjs";
 import { rollBack } from "./release.mjs";
 import { ACTIVE, recordPath, runDir, saveRun, updateRun } from "./runs.mjs";
 import { readSettings, setInstance, settingsPath } from "./settings.mjs";
@@ -125,6 +126,8 @@ export async function start(input, config, pluginDir, targets) {
     dockerOk("Starting the container", ["start", container]);
     await copyTemplate(container, templateDir());
     copySetup(record, targets);
+    await ensureRelay(id);
+    await waitForRelay(record);
     updateRun(id, "activation of sandbox " + id, current => {
       if (!ACTIVE.has(current.state)) throw new Error("The sandbox " + id + " was ended while it started; nothing more is started for it");
       return { state: "active" };
@@ -136,6 +139,17 @@ export async function start(input, config, pluginDir, targets) {
     throw error;
   }
   return { sandbox: id, target: { ...target, providerInstanceId: record.instance } };
+}
+
+/** The sandbox reaches its relay: an unauthenticated /mcp request from inside is refused by the relay (403). */
+async function waitForRelay(record) {
+  const check = ["exec", containerName(record.sandbox), "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:" + record.port + "/mcp"];
+  const deadline = Date.now() + setting("TUNNEL_WAIT", 30_000);
+  do {
+    if (docker(check, { timeout: 30_000 }).stdout.trim() === "403") return;
+    await delay(200);
+  } while (Date.now() < deadline);
+  throw new Error("The sandbox " + record.sandbox + " cannot reach its relay");
 }
 
 const authStatus = row => isObject(row.auth) ? row.auth.status : undefined;

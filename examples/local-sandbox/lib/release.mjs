@@ -6,6 +6,7 @@ import { bridgeHome, checkId, isObject, now } from "./common.mjs";
 import { containerName, LABEL } from "./container.mjs";
 import { docker, dockerOk } from "./engine.mjs";
 import { removeLease } from "./lease.mjs";
+import { stopRelay } from "./relay.mjs";
 import { loadRun, releaseLock, RELEASED, runDir, updateRun } from "./runs.mjs";
 import { disableInstance, removeInstance } from "./settings.mjs";
 
@@ -24,6 +25,7 @@ export function removeContainer(id) {
 function steps(id, { remove, home }) {
   return {
     instance: record => (remove ? removeInstance : disableInstance)(record, home),
+    relay: () => stopRelay(id, home),
     container: () => removeContainer(id),
     data: () => {
       rmSync(runDir(id, home), { recursive: true, force: true });
@@ -42,7 +44,7 @@ async function release(id, options) {
   const problems = [];
   for (const [name, step] of Object.entries(steps(id, options))) {
     if (record.release?.[name]) continue;
-    if (name === "data" && ["container"].some(needed => !record.release?.[needed])) continue;
+    if (name === "data" && ["relay", "container"].some(needed => !record.release?.[needed])) continue;
     try { await step(record); }
     catch (error) { problems.push(error.message); continue; }
     record = updateRun(id, "release record of sandbox " + id, current => ({ release: { ...current.release, [name]: now() } }), home);
