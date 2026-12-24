@@ -125,7 +125,7 @@ This protects against what a worker or a dependency it installs does by mistake 
 
 ## The lease
 
-A sandbox lives for one hour. While a T3 thread bound to it is running, its relay renews it: when at most 15 minutes are left, it gets one hour again, and never more than 12 hours after its creation. The deadline is a file on this machine that the sandbox cannot see. Every minute the reaper deletes, exactly as `stop` does, each sandbox whose deadline has passed, whose deadline record is missing or whose container does not run any more. So a sandbox also goes when its worker crashed, when nobody stopped it, and after a restart of Docker or of the machine.
+A sandbox lives for one hour. While a T3 thread bound to it is running, its relay renews it: when at most 15 minutes are left, it gets one hour again. A renewal is not made when it would end more than 12 hours after the creation of the sandbox. The deadline is a file on this machine that the sandbox cannot see. Every minute the reaper deletes, exactly as `stop` does, each sandbox whose deadline has passed, whose deadline record is missing or whose container does not run any more. So a sandbox also goes when its worker crashed, when nobody stopped it, and after a restart of Docker or of the machine.
 
 `journalctl -u t3-sandbox-reaper.service` shows what the reaper did.
 

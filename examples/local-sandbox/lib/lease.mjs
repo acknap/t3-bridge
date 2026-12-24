@@ -33,16 +33,17 @@ export function removeLease(id, home) {
 function notDue(record, lease, now) {
   if (!ACTIVE.has(record.state)) return "the sandbox is not active";
   if (!lease) return "the lease record is missing";
-  const { renewBelowSeconds, maxLifetimeSeconds } = record.lease;
+  const { leaseSeconds, renewBelowSeconds, maxLifetimeSeconds } = record.lease;
   if (now >= lease.deadline) return "the deadline has passed";
   if (lease.deadline - now > renewBelowSeconds) return "not due";
-  if (lease.deadline >= lease.createdAt + maxLifetimeSeconds) return "the sandbox reached its maximum lifetime";
+  if (now + leaseSeconds > lease.createdAt + maxLifetimeSeconds) return "an extension would pass the maximum lifetime";
   return null;
 }
 
 /**
  * One renewal check of sandbox `id`: when renewBelowSeconds or less remain and a T3 thread bound to its instance is
- * running, the deadline becomes leaseSeconds from now, and never later than maxLifetimeSeconds after its creation.
+ * running, the deadline becomes leaseSeconds from now. A renewal is not made when it would end later than
+ * maxLifetimeSeconds after the sandbox's creation.
  * Returns {renewed, deadline} or {renewed: false, reason}.
  */
 export async function renewLease(id, { home, now = Date.now() / 1000 } = {}) {
@@ -56,7 +57,7 @@ export async function renewLease(id, { home, now = Date.now() / 1000 } = {}) {
     const lease = readLease(id, home);
     const late = notDue(loadRun(id, home), lease, now);
     if (late) return { renewed: false, reason: late };
-    const deadline = Math.min(now + record.lease.leaseSeconds, lease.createdAt + record.lease.maxLifetimeSeconds);
+    const deadline = now + record.lease.leaseSeconds;
     writeLease(id, { createdAt: lease.createdAt, deadline }, home);
     return { renewed: true, deadline };
   }, home);

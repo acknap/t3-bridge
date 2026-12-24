@@ -448,10 +448,12 @@ test("the lease is extended only at renewBelowSeconds left, only while a bound t
   assert.equal(await renew(due), true);
   assert.deepEqual(readJson(path), { createdAt: first.createdAt, deadline: due + 3600 });
 
-  // Near the maximum lifetime the deadline stops at it, and is not extended again.
+  // An extension that would pass the maximum lifetime is not made; one that ends exactly at it is, and none follows.
   const last = first.createdAt + 43200;
-  writeJson(path, { ...first, deadline: last - 1000 });
-  assert.equal(await renew(last - 1500), true);
+  writeJson(path, { ...first, deadline: last - 2700 });
+  assert.equal(await renew(last - 3599), false, "it would end 1 s past the maximum");
+  assert.equal(readJson(path).deadline, last - 2700);
+  assert.equal(await renew(last - 3600), true);
   assert.equal(readJson(path).deadline, last);
   assert.equal(await renew(last - 100), false);
   assert.equal(readJson(path).deadline, last);
@@ -464,7 +466,7 @@ test("the lease is extended only at renewBelowSeconds left, only while a bound t
 
 test("the relay renews the lease by itself, and a config value changes the durations", async t => {
   const h = await harness(t);
-  const id = await h.start({ leaseSeconds: 50, renewBelowSeconds: 50, maxLifetimeSeconds: 60 }, { LOCAL_SANDBOX_RENEW_INTERVAL_MS: "200" });
+  const id = await h.start({ leaseSeconds: 50, renewBelowSeconds: 50, maxLifetimeSeconds: 600 }, { LOCAL_SANDBOX_RENEW_INTERVAL_MS: "200" });
   const path = join(h.data, "leases", id + ".json");
   const first = readJson(path);
   assert.equal(first.deadline - first.createdAt, 50);
@@ -473,5 +475,5 @@ test("the relay renews the lease by itself, and a config value changes the durat
   h.t3.bind("sandbox-" + id, "session-1", ["thread-a"]);
   writeJson(join(h.t3Root, "threads.json"), { "thread-a": "running" });
   await until("the relay extends the lease", () => readJson(path).deadline > first.deadline);
-  assert.ok(readJson(path).deadline <= first.createdAt + 60);
+  assert.ok(readJson(path).deadline <= first.createdAt + 600);
 });
