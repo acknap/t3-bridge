@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { containerDir, dockerCalls, failDocker } from "./fakes.mjs";
+import { collect, entries, harness, plugin, readJson, SOURCE, until, writeJson } from "./harness.mjs";
+
+const alive = pid => { try { return !/\) Z /.test(readFileSync("/proc/" + pid + "/stat", "utf8")); } catch { return false; } };
+const relayPid = (h, id) => readJson(join(h.data, "runs", id, "relay.pid")).pid;
+const volumes = h => existsSync(join(h.dockerRoot, "volumes.json")) ? Object.keys(readJson(join(h.dockerRoot, "volumes.json"))) : [];
+const stop = (h, id, env) => h.command("local-sandbox.stop", { sandbox: id }, {}, env);
+const leases = (h, id) => join(h.data, "leases", id + ".json");
+const containers = h => entries(join(h.dockerRoot, "containers"));
+
+/** Whether nothing of the sandbox is left but its record: no container, volume, data folder, lease, lock or relay. */
+function assertGone(h, id, what = "") {
+  assert.equal(existsSync(containerDir(h.dockerRoot, id)), false, what + " container");
+  assert.equal(volumes(h).some(name => name.includes(id)), false, what + " volume");
+  assert.equal(existsSync(join(h.data, "runs", id)), false, what + " data folder");
+  assert.equal(existsSync(leases(h, id)), false, what + " lease");
+  assert.deepEqual(entries(join(h.data, "locks")).filter(name => name.includes(id)), [], what + " locks");
+}
+
+/** A live provider process of the sandbox, as T3 keeps one for a session. */
+async function provider(h, id) {
+  const child = spawn(process.execPath, [join(plugin, "bin", "sandbox-provider.mjs"), "--serve"], { cwd: h.home, env: { ...h.env, T3_SANDBOX_RUN: id }, stdio: ["pipe", "ignore", "ignore"] });
+  child.stdin.on("error", () => {});
+  const done = new Promise(resolvePromise => child.on("close", resolvePromise));
+  h.closers.push(() => { child.kill("SIGKILL"); return done; });
+  await until("the provider starts", () => existsSync(join(containerDir(h.dockerRoot, id), "home", "cli.log")));
+  return { child, done };
+}
+
+// stop and list ----------------------------------------------------------------------------------------------------
+
+test("stop deletes everything of the sandbox, disables its instance and leaves another sandbox alone; a second stop reports deleted", async t => {
+  const h = await harness(t);
+  const [id, other] = [await h.start(), await h.start()];
+  writeJson(join(h.dockerRoot, "volumes.json"), { ["v-" + id]: { "t3-bridge.local-sandbox": id }, ["v-" + other]: { "t3-bridge.local-sandbox": other }, unrelated: {} });
+  h.t3.bind("sandbox-" + id, "session-1", ["thread-1", "thread-2"]);
+  h.t3.bind("sandbox-" + id, "session-old", ["thread-3"], "stopped");
+  h.t3.bind("sandbox-" + other, "session-2", ["thread-9"]);
+  const running = await provider(h, id);
+  const relay = relayPid(h, id), entry = h.instances()["sandbox-" + id];
+  const response = await stop(h, id);
+  assert.equal(response.ok, true, JSON.stringify(response));
+  assert.deepEqual(response.output, { sandbox: id, state: "deleted" });
+  assertGone(h, id);
+  await running.done;
+  assert.equal(alive(relay), false, "the relay ended");
+  assert.deepEqual(h.instances()["sandbox-" + id], { ...entry, enabled: false });
+  const detached = h.t3.rpcs.filter(call => call.tag === "orchestration.dispatchCommand").map(({ payload }) => [payload.type, payload.threadId, payload.providerSessionId]);
+  assert.deepEqual(detached.sort(), [["provider-session.detach", "thread-1", "session-1"], ["provider-session.detach", "thread-2", "session-1"]]);
+
+  // The other sandbox still runs: its container, instance, relay, lease and volume are as they were.
+  assert.ok(alive(readJson(join(containerDir(h.dockerRoot, other), "container.json")).pid));
+  assert.equal(h.instances()["sandbox-" + other].enabled, true);
+  assert.ok(alive(relayPid(h, other)) && existsSync(leases(h, other)));
+  assert.deepEqual(volumes(h), ["v-" + other, "unrelated"]);
+  await provider(h, other);
+
+  const calls = dockerCalls(h.dockerRoot).length;
+  const again = await stop(h, id);
+  assert.equal(again.output.state, "deleted");
+  assert.equal(dockerCalls(h.dockerRoot).length, calls, "a released sandbox asks the engine nothing");
+  const list = (await h.command("local-sandbox.list")).output;
+  assert.deepEqual(list.map(run => [run.sandbox, run.state, run.providerInstanceId, run.model, run.created]).sort(),
+    [[id, "deleted", "sandbox-" + id, "model-a", h.record(id).created], [other, "active", "sandbox-" + other, "model-a", h.record(other).created]].sort());
+  assert.equal(Date.parse(list.find(run => run.sandbox === other).deadline) / 1000, readJson(leases(h, other)).deadline);
+  assert.equal(list.find(run => run.sandbox === id).deadline, null);
+  assert.match((await stop(h, "sb_unknown123")).error.message, /No sandbox sb_unknown123/);
+  assert.match((await h.command("local-sandbox.stop", {})).error.message, /"sandbox"/);
+});
+
+test("stop reports an engine error, and a second stop finishes what is left", async t => {
+  const h = await harness(t);
+  const id = await h.start();
+  failDocker(h.dockerRoot, [{ cmd: "rm", stderr: "Error response from daemon: removal failed" }]);
+  const first = await stop(h, id);
+  assert.equal(first.ok, false);
+  assert.match(first.error.message, /not fully released.*removal failed.*Run local-sandbox\.stop again/);
+  assert.equal(h.record(id).state, "ended");
+  assert.equal(h.instances()["sandbox-" + id].enabled, false);
+  assert.deepEqual((await h.command("local-sandbox.list")).output[0].problems.length, 1);
+  const second = await stop(h, id);
+  assert.deepEqual(second.output, { sandbox: id, state: "deleted" }, JSON.stringify(second));
+  assertGone(h, id);
+});
+
+test("with T3 unreachable stop still removes the container and reports an error, and a later stop finishes", async t => {
+  const h = await harness(t);
+  const id = await h.start();
+  h.t3.bind("sandbox-" + id, "session-1", ["thread-1"]);
+  await h.t3.close();
+  const first = await stop(h, id);
+  assert.equal(first.ok, false);
+  assert.match(first.error.message, /T3 at 127\.0\.0\.1:\d+ cannot be reached/);
+  assertGone(h, id);
+  assert.equal(h.record(id).state, "ended");
+  await h.t3.restart();
+  const second = await stop(h, id);
+  assert.equal(second.output?.state, "deleted", JSON.stringify(second));
+  assert.deepEqual(h.t3.bindings("sandbox-" + id), []);
+});
+
+test("disable returns at once and a detached release then stops every sandbox", async t => {
+  const h = await harness(t);
+  const cli = args => collect(process.execPath, [resolve("dist/cli.js"), ...args], { env: h.env });
+  assert.equal((await cli(["install"])).code, 0);
+  writeJson(join(h.bridge, "config.json"), { plugins: { "local-sandbox": { t3Port: h.t3.port } } });
+  writeJson(join(h.bridge, "targets.json"), { skillFolders: ["~/.agentrc/skills"], instructionFiles: ["~/.agentrc/INSTRUCTIONS.md"], providerCommands: { fakedriver: "fakecli" } });
+  assert.equal((await cli(["enable", "local-sandbox"])).code, 0);
+  const ids = [];
+  for (let i = 0; i < 2; i++) {
+    const started = await cli(["call", "local-sandbox.start", JSON.stringify({ target: SOURCE })]);
+    assert.equal(started.code, 0, started.stderr);
+    ids.push(JSON.parse(started.stdout).sandbox);
+  }
+  assert.equal(h.instances()["sandbox-" + ids[0]].config.binaryPath, join(h.bridge, "plugins", "local-sandbox", "bin", "sandbox-provider.mjs"));
+  const disabled = await cli(["disable", "local-sandbox"]);
+  assert.equal(disabled.code, 0, disabled.stderr);
+  assert.equal(existsSync(join(h.bridge, "plugins", "local-sandbox")), false);
+  await until("both sandboxes are released", () => ids.every(id => h.record(id).state === "deleted"));
+  for (const id of ids) {
+    assertGone(h, id);
+    assert.equal(h.instances()["sandbox-" + id].enabled, false);
+    assert.match(readFileSync(join(h.data, "release.log"), "utf8"), new RegExp(id + " deleted"));
+  }
+});
+
+// The reaper -------------------------------------------------------------------------------------------------------
+
+const reap = h => collect(process.execPath, [join(plugin, "bin", "sandbox-reaper.mjs")], { env: h.env });
+
+test("the reaper releases a sandbox whose deadline passed, whose lease is missing or whose container is not running, and an unknown container; it leaves the rest", async t => {
+  const h = await harness(t);
+  const [expired, unleased, killed, healthy] = [await h.start(), await h.start(), await h.start(), await h.start()];
+  const pid = id => readJson(join(containerDir(h.dockerRoot, id), "container.json")).pid;
+  const now = Math.floor(Date.now() / 1000);
+  writeJson(leases(h, expired), { createdAt: now - 3600, deadline: now - 1 });
+  rmSync(leases(h, unleased));
+  process.kill(pid(killed), "SIGKILL");
+  // A container with the label but without a record, and one of something else.
+  const unknown = "sb_norecord00", kept = readJson(join(containerDir(h.dockerRoot, healthy), "container.json"));
+  for (const [name, labels] of [["t3-sandbox-" + unknown, { "t3-bridge.local-sandbox": unknown }], ["unrelated", {}]]) {
+    mkdirSync(join(h.dockerRoot, "containers", name), { recursive: true });
+    writeJson(join(h.dockerRoot, "containers", name, "container.json"), { ...kept, pid: undefined, labels });
+  }
+  // A run that start is still creating: its container was made but does not run yet. Another whose start never went on.
+  const [starting, stuck] = ["sb_starting00", "sb_stuck00000"];
+  for (const [id, deadline] of [[starting, now + 3000], [stuck, now - 5]]) {
+    writeJson(join(h.data, "runs", id + ".json"), { ...h.record(healthy), sandbox: id, instance: "sandbox-" + id, state: "starting" });
+    writeJson(leases(h, id), { createdAt: now - 60, deadline });
+    mkdirSync(join(h.dockerRoot, "containers", "t3-sandbox-" + id), { recursive: true });
+    writeJson(join(containerDir(h.dockerRoot, id), "container.json"), { ...kept, pid: undefined, labels: { "t3-bridge.local-sandbox": id } });
+  }
+  const result = await reap(h);
+  assert.equal(result.code, 0, result.stderr);
+  for (const [id, why] of [[expired, /lease has expired/], [unleased, /lease record is missing/], [killed, /container is not running/], [stuck, /lease has expired/]]) {
+    assert.equal(h.record(id).state, "deleted", id);
+    assertGone(h, id, id);
+    if (id !== stuck) assert.equal(h.instances()["sandbox-" + id].enabled, false);
+    assert.match(result.stdout.toString("utf8").split("\n").find(line => line.includes(id)), why);
+  }
+  assert.deepEqual(containers(h).sort(), ["t3-sandbox-" + healthy, "t3-sandbox-" + starting, "unrelated"].sort());
+  assert.equal(h.record(healthy).state, "active");
+  assert.equal(h.record(starting).state, "starting");
+  assert.ok(alive(pid(healthy)) && existsSync(leases(h, healthy)) && existsSync(leases(h, starting)));
+  assert.equal(h.instances()["sandbox-" + healthy].enabled, true);
+  assert.equal((await reap(h)).stdout.length, 0, "a second run has nothing to do");
+});
+
+test("the reaper finishes a release that failed, skips one that is under way, and changes nothing while the engine is down", async t => {
+  const h = await harness(t);
+  const [failed, held] = [await h.start(), await h.start()];
+  failDocker(h.dockerRoot, [{ cmd: "rm" }]);
+  assert.equal((await stop(h, failed)).ok, false);
+  writeFileSync(join(h.dockerRoot, "down"), "");
+  rmSync(leases(h, held));
+  const down = await reap(h);
+  assert.notEqual(down.code, 0);
+  assert.match(down.stderr, /daemon/);
+  assert.equal(h.record(held).state, "active");
+  rmSync(join(h.dockerRoot, "down"));
+  // `held` is being released by a live process: this test.
+  const stat = readFileSync("/proc/self/stat", "utf8");
+  writeJson(join(h.data, "locks", held + ".release"), { pid: process.pid, start: Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]), boot: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), purpose: "test" });
+  await reap(h);
+  assert.equal(h.record(failed).state, "deleted");
+  assertGone(h, failed);
+  assert.equal(h.record(held).state, "active");
+  rmSync(join(h.data, "locks", held + ".release"));
+  await reap(h);
+  assert.equal(h.record(held).state, "deleted");
+});

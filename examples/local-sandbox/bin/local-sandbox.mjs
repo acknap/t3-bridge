@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { isPluginCheck } from "../lib/common.mjs";
 import { parseConfig } from "../lib/config.mjs";
 import { listRuns } from "../lib/list.mjs";
+import { stopRun } from "../lib/release.mjs";
+import { allRuns, RELEASED } from "../lib/runs.mjs";
 import { start } from "../lib/start.mjs";
 import { status } from "../lib/status.mjs";
 
@@ -16,10 +18,25 @@ async function run(request) {
   }
   if (name === "local-sandbox.list") return listRuns();
   if (isPluginCheck()) return { check: true, message: name + " did nothing under plugin check" };
+  if (name === "local-sandbox.stop") return stopRun(request.input);
   const config = parseConfig(request.plugin?.config);
   if (name === "local-sandbox.status") return status(config);
-  if (name === "local-sandbox.start") return start(request.input, config, request.plugin?.dir, request.targets);
-  throw new Error(name + " is not implemented yet");
+  return start(request.input, config, request.plugin?.dir, request.targets);
+}
+
+/** `local-sandbox.mjs release-all` (started by the plugin.disabled hook): stops every sandbox not yet released. */
+async function releaseAll() {
+  const line = message => process.stdout.write(new Date().toISOString() + " " + message + "\n");
+  const pending = allRuns().filter(record => !RELEASED.has(record.state));
+  for (const { sandbox } of pending) {
+    try { line(sandbox + " " + (await stopRun({ sandbox })).state); }
+    catch (error) { line(sandbox + " not released: " + error.message); }
+  }
+}
+
+if (process.argv[2] === "release-all") {
+  await releaseAll();
+  process.exit(0);
 }
 
 const respond = response => process.stdout.write(JSON.stringify(response) + "\n", () => process.exit(0));

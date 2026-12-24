@@ -348,6 +348,11 @@ export class FakeT3 {
     return new Promise(resolve => this.server.close(resolve));
   }
 
+  /** Listens again on the same port after close(). */
+  restart() {
+    return new Promise(resolve => this.server.listen(this.port, "127.0.0.1", resolve));
+  }
+
   db(fn) {
     const db = new DatabaseSync(this.dbPath);
     try { return fn(db); } finally { db.close(); }

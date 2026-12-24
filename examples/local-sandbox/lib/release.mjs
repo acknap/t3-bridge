@@ -2,12 +2,13 @@
 // recorded in the run record (`release`) once done; every step is tried even when an earlier one fails, and running the
 // release again does only what is left. The container goes whatever state T3 is in.
 import { rmSync } from "node:fs";
-import { bridgeHome, checkId, isObject, now } from "./common.mjs";
+import { bridgeHome, checkId, delay, isObject, now, setting, signalProcess } from "./common.mjs";
 import { containerName, LABEL } from "./container.mjs";
 import { docker, dockerOk } from "./engine.mjs";
 import { removeLease } from "./lease.mjs";
 import { stopRelay } from "./relay.mjs";
-import { loadRun, releaseLock, RELEASED, runDir, updateRun } from "./runs.mjs";
+import { loadRun, providers, releaseLock, RELEASED, runDir, updateRun } from "./runs.mjs";
+import { detachSessions } from "./sessions.mjs";
 import { disableInstance, removeInstance } from "./settings.mjs";
 
 /** Removes a sandbox's container with its volumes, and verifies that neither is left. */
@@ -21,10 +22,29 @@ export function removeContainer(id) {
   if (found.length) dockerOk("Removing the volumes of " + name, ["volume", "rm", ...found]);
 }
 
+/** Ends the sandbox's provider wrappers: they get a grace period to exit, then SIGTERM, then SIGKILL; verified. */
+async function stopProviders(id, home) {
+  const grace = setting("GRACE", 10_000);
+  for (const signal of [null, "SIGTERM", "SIGKILL"]) {
+    if (signal) for (const process of providers(id, home)) signalProcess(process, signal);
+    const deadline = Date.now() + (signal === "SIGKILL" ? 2000 : grace);
+    while (providers(id, home).length && Date.now() < deadline) await delay(100);
+    if (!providers(id, home).length) return;
+  }
+  throw new Error("provider processes of sandbox " + id + " are still running: PID " + providers(id, home).map(process => process.pid).join(", "));
+}
+
 /** The steps of a release, in order; `remove` (a failed start) removes the provider instance instead of disabling it. */
 function steps(id, { remove, home }) {
   return {
+    // Before the provider ends, so that T3 records no provider error on a thread whose turn completed. It is the one step
+    // that needs T3; a failed start handed its instance to no thread.
+    sessions: async record => {
+      if (remove) return;
+      for (const warning of await detachSessions(record)) process.stderr.write("Warning: " + warning + "\n");
+    },
     instance: record => (remove ? removeInstance : disableInstance)(record, home),
+    providers: () => stopProviders(id, home),
     relay: () => stopRelay(id, home),
     container: () => removeContainer(id),
     data: () => {
@@ -44,7 +64,7 @@ async function release(id, options) {
   const problems = [];
   for (const [name, step] of Object.entries(steps(id, options))) {
     if (record.release?.[name]) continue;
-    if (name === "data" && ["relay", "container"].some(needed => !record.release?.[needed])) continue;
+    if (name === "data" && ["providers", "relay", "container"].some(needed => !record.release?.[needed])) continue;
     try { await step(record); }
     catch (error) { problems.push(error.message); continue; }
     record = updateRun(id, "release record of sandbox " + id, current => ({ release: { ...current.release, [name]: now() } }), home);
