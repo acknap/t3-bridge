@@ -1,0 +1,39 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { plugin, readJson } from "./harness.mjs";
+
+const read = (...path) => readFileSync(join(plugin, ...path), "utf8");
+
+test("the README begins with the three commands of the first use, names every config key, and says for each driver whether it was verified live", () => {
+  const readme = read("README.md");
+  assert.deepEqual(readme.match(/(?:^ {4}\S.*\n)+/m)[0].trim().split(/\n\s*/), [
+    "t3-bridge enable local-sandbox",
+    "~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs install",
+    "~/.t3-bridge/plugins/local-sandbox/bin/template.mjs",
+  ]);
+  const manifest = readJson(join(plugin, "plugin.json"));
+  for (const [key, { default: value }] of Object.entries(manifest.config)) {
+    assert.ok(readme.includes("| `" + key + "` |"), key);
+    if (value !== "") assert.ok(readme.includes("`" + value + "`"), key + "'s default");
+  }
+  // The table names each driver by its place in providerCommands: the name lint forbids some of the ids.
+  const drivers = Object.values(readJson("config/targets.default.json").providerCommands);
+  const rows = [...readme.matchAll(/^\| (\d+) \|.*\| (verified live|not verified live) \|/gm)];
+  assert.deepEqual(rows.map(([, number]) => Number(number)), drivers.map((_, index) => index + 1));
+  assert.equal(drivers[rows.length - 1], "agy");
+});
+
+test("the skill gives the steps of a delegation, and no text of the plugin names another plugin", () => {
+  const skill = read("skills", "local-sandbox", "SKILL.md");
+  const places = ["local-sandbox.status", "local-sandbox.start '", "isolation `shared`", "clones the repository", "local-sandbox.stop '"].map(text => skill.indexOf(text, skill.indexOf("## 1.")));
+  assert.ok(places.every((at, index) => at > (places[index - 1] ?? 0)), String(places));
+  assert.match(skill, /only the T3 tools `request_secret` and `send_to_user`/);
+  const others = readdirSync("examples").filter(name => name !== "local-sandbox");
+  const row = readFileSync("README.md", "utf8").split("\n").find(line => line.includes("(examples/local-sandbox)"));
+  assert.ok(row?.startsWith("| **[local-sandbox](examples/local-sandbox)** | "), "the root README's table row");
+  const texts = readdirSync(plugin, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name));
+  for (const path of texts) for (const other of others) assert.equal(readFileSync(path, "utf8").includes(other), false, path + " names " + other);
+  for (const other of others) assert.equal(row.includes(other), false);
+});

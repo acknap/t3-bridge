@@ -478,13 +478,15 @@ async function handle(request, response) {
     if (request.method === "DELETE" && sessions.length && reply.statusCode < 300) entry.sessions.delete(sessions[0]);
     if (kinds.size) {
       const chunks = [];
-      for await (const chunk of reply) chunks.push(chunk);
+      // The worker may drop its request, or T3 end, before the answer is complete.
+      try { for await (const chunk of reply) chunks.push(chunk); } catch { return response.destroy(); }
       const data = await settleBody(Buffer.concat(chunks), reply.headers["content-type"] ?? "", kinds);
       response.writeHead(reply.statusCode, { ...kept, "content-length": data.length });
       return response.end(data);
     }
     if (reply.headers["content-length"] !== undefined) kept["content-length"] = reply.headers["content-length"];
     response.writeHead(reply.statusCode, kept);
+    reply.on("error", () => response.destroy());
     reply.pipe(response);
   });
   response.on("close", () => upstream.destroy());

@@ -397,6 +397,28 @@ test("the relay runs detached, and after it was killed a running provider's cred
   await until("a new relay answers T3's tools", async () => (await mcp(h.record(id), caller.credential, { jsonrpc: "2.0", id: 1, method: "ping" })).status === 200);
 });
 
+test("a worker that drops a request while T3 is still answering does not end the relay", async t => {
+  const h = await harness(t);
+  const id = await h.start();
+  const { credential } = await liveMcp(h, id, "thread-5");
+  const { pid } = readJson(join(h.data, "runs", id, "relay.pid"));
+  h.t3.hold = true;
+  const before = h.t3.received.length;
+  const abort = new AbortController();
+  const dropped = fetch("http://127.0.0.1:" + h.record(id).port + "/mcp", {
+    method: "POST", signal: abort.signal, headers: { "content-type": "application/json", authorization: "Bearer " + credential },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "request_secret", arguments: { label: "Key" } } }),
+  }).catch(() => {});
+  await until("the request reaches T3", () => h.t3.received.length > before);
+  await wait(200);
+  abort.abort();
+  await dropped;
+  await wait(500);
+  h.t3.hold = false;
+  assert.equal(alive(pid), true);
+  assert.equal((await mcp(h.record(id), credential, { jsonrpc: "2.0", id: 2, method: "ping" })).status, 200);
+});
+
 // The lease --------------------------------------------------------------------------------------------------------
 
 test("the lease is extended only at renewBelowSeconds left, only while a bound thread is running, and never past the maximum", async t => {

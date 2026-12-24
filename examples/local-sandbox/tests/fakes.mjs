@@ -442,6 +442,8 @@ export class FakeT3 {
       result = { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
     } else result = { content: [{ type: "text", text: "pong" }] };
     const data = JSON.stringify({ jsonrpc: "2.0", id: message.id, result });
+    // `hold`: the answer begins and never ends, as while T3 waits for the user.
+    if (this.hold) { response.writeHead(200, { "content-type": "text/event-stream" }); return response.write(": waiting\n\n"); }
     response.writeHead(200, { "content-type": "application/json", "mcp-session-id": "session-" + thread, "set-cookie": "t3=internal", "content-length": Buffer.byteLength(data) });
     response.end(data);
   }

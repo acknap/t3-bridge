@@ -1,0 +1,165 @@
+# Local sandbox
+
+Every subagent delegated in a T3 chat runs its provider process in its own Docker container on this machine. With Docker installed, three commands set it up:
+
+    t3-bridge enable local-sandbox
+    ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs install
+    ~/.t3-bridge/plugins/local-sandbox/bin/template.mjs
+
+The first enables the plugin. The second prepares the machine and builds the image of the sandboxes; it asks for your `sudo` password ([Host setup](#host-setup)). The third opens a shell in which you install your provider's command and log in to it and to `gh`; every sandbox starts with a copy of that home folder ([The template](#the-template)). Run them as the user that runs T3, without `sudo`.
+
+At any time, this prints one line for Docker, the host setup, the image and the template, each `ok` or with the exact command that fixes it:
+
+    ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs check
+
+If your bridge home is not `~/.t3-bridge`, use its path in these commands, and set `T3_BRIDGE_HOME` when you run the last two.
+
+## What it is
+
+The child thread stays in this machine's T3, with its transcript and its history; only the provider's command runs in the container. The container and every file in it are deleted when the work ends, or when its lease runs out, so dependencies, build output and caches of a worker do not stay on your disk.
+
+For each delegation the agent that delegates:
+
+1. reads `t3-bridge call local-sandbox.status` and decides whether there is room for another worker;
+2. runs `local-sandbox.start` with the target it would otherwise use. The plugin creates a container, fills its home folder, adds a T3 provider instance `sandbox-<id>` that runs the provider's command in the container, and waits until T3 has checked that instance, which shows whether the command works and is logged in;
+3. calls `delegate_task` with the returned target, isolation `shared`, and a brief that tells the worker to clone the repository in the sandbox;
+4. copies the result, then runs `local-sandbox.stop`.
+
+| Command | Does |
+| --- | --- |
+| `local-sandbox.status` | Prints the machine's total and available memory, free swap, 1-minute load, CPU count, total and free space of the disk that holds Docker's data, and the number of active sandboxes |
+| `local-sandbox.start` | Input `{"target": {"providerInstanceId", "model", "options"}}`. Creates a sandbox and returns `{"sandbox", "target"}`: the same target with `providerInstanceId` `sandbox-<id>` |
+| `local-sandbox.stop` | Input `{"sandbox"}`. Detaches the instance's T3 sessions, disables the instance, and deletes the container, its volumes and the sandbox's data. After an error, run it again: it does what is left, and is done when it reports state `deleted` |
+| `local-sandbox.list` | Every sandbox with its state, provider instance, model, creation time and deadline |
+
+## Requirements
+
+- Linux with systemd and cgroup v2, on which you can use `sudo`.
+- T3 Code 0.1.14 or later, and Node.js 24 or later.
+- Docker Engine from [Docker's own packages](https://docs.docker.com/engine/install/), with its default iptables firewall, and your user in the `docker` group. When something is missing, `host-setup.mjs check` prints the command that installs it or adds you. A new member of the group normally has to log in again; the plugin does not need that, nor a restart of T3.
+- The `docker` and `t3` commands on the T3 service's `PATH` (see [T3 as a background service](../../docs/background-service.md)).
+
+Members of the `docker` group can become root on this machine. That holds for you, not for a sandbox: no sandbox can reach Docker.
+
+## Host setup
+
+`host-setup.mjs` is a separate script, because it needs root and `enable` never does. It calls `sudo` itself. `install` can be run again at any time, for example after you moved Node.js, and changes this:
+
+| What | Where |
+| --- | --- |
+| The reaper: every 60 seconds, as your user, it deletes the sandboxes whose lease has run out | `t3-sandbox-reaper.timer` and `t3-sandbox-reaper.service` in `/etc/systemd/system` |
+| The slice all sandboxes share: `CPUWeight=10`, `IOWeight=10`, `MemoryHigh` at the larger of RAM − 6 GiB and half the RAM, `MemoryMax` at the larger of RAM − 4 GiB and three quarters of it | `t3-sandbox.slice`, and `t3.slice.d/t3-sandbox.conf`: systemd puts this slice below `t3.slice`, which needs the same weights for them to count |
+| The firewall rules, applied at boot and whenever Docker starts | `t3-sandbox-firewall.service` and `/usr/local/lib/t3-sandbox/firewall.sh` |
+| A Docker network of its own | `t3-sandbox`, on the bridge `br-t3sandbox` |
+| The default image, built from [image/Dockerfile](image/Dockerfile): Ubuntu 24.04 with git, `gh`, Node.js 24, a C and C++ toolchain, `make` and `rustup` | `t3-sandbox:latest` |
+
+## The template
+
+`template.mjs` opens a shell in a container that is as closed as a sandbox. Install and log in to what every worker needs, then type `exit`:
+
+    npm install -g <the package of your provider's command>
+    <your provider's login command>
+    gh auth login
+    gh auth setup-git
+
+Its home folder, without `.cache` and `.npm`, becomes the template, in `~/.t3-bridge/data/local-sandbox/template`. Each new sandbox gets a copy of it as its home folder, so no sandbox can change it. Run the command again to add or renew something: it starts from the template you have.
+
+- **Only what you log in to here reaches a sandbox.** The plugin never copies a login of this machine. Whatever is in the template can be read by every worker and by everything a worker runs, and the internet is open to them: use logins made for this purpose, with as few rights as the work needs.
+- **A login that is only an environment variable** goes into the file `~/.config/t3-sandbox/env` in the template, as lines `NAME=value`, without quotes. Every provider process in a sandbox gets these variables.
+- **Without a terminal**, the script runs the commands it reads from its input, for example `template.mjs < commands.sh`. It stops at the first command that fails, and then leaves the template as it was.
+- **Size.** Every `start` copies the template, so keep out what a worker can do without.
+
+System packages belong in the image, not in the template: there is no `sudo` in a sandbox. To add one, build an image `FROM t3-sandbox:latest` that installs it as `USER root` and ends with `USER agent`, and name it in the config key `image`. An image of your own needs a user `agent` with the home folder `/home/agent`, a folder `/workspace` this user may write, and `sh`, `tar`, `curl` and Node.js on its `PATH`.
+
+`rustup` comes without a toolchain. A repository's `rust-toolchain.toml` brings its own; otherwise a worker runs `rustup default stable`.
+
+## Drivers
+
+`start` takes the command from the source instance's `binaryPath` in T3's settings, when it has one, and otherwise from the `providerCommands` entry for its driver in t3-bridge's targets: the defaults in [config/targets.default.json](../../config/targets.default.json), or your `$T3_BRIDGE_HOME/targets.json`. The template must hold that command.
+
+This table lists the default entries in the order of that file:
+
+| Entry | Driver, or what is special about it | State |
+| --- | --- | --- |
+| 1 | | verified live |
+| 2 | | not verified live |
+| 3 | T3 starts it as a server with a port and talks to that port: the plugin makes the port reachable on this machine's loopback | not verified live |
+| 4 | `pi`. Gets T3's MCP endpoint as the variables `T3_MCP_URL` and `T3_MCP_BEARER_TOKEN`: the plugin passes both, with the token replaced | not verified live |
+| 5 | `fx` | not verified live |
+| 6 | `kiro` | not verified live |
+| 7 | `muse` | not verified live |
+| 8 | Its command is `agy` | not verified live |
+
+"Not verified live" means that the plugin's tests run the driver with a stand-in for its command, and nobody has run the real one in a sandbox yet. The folder T3 starts a provider in does not exist in a sandbox: where an argument or a message to the provider names exactly that folder, it is replaced by `/workspace`. A server that is told the folder over its port still gets this machine's path.
+
+The drivers `cursor` and `acpRegistry` are refused: T3 runs them inside its own process, not as a command. For a driver without an entry, `start` fails and names the line to add.
+
+## Config
+
+In `$T3_BRIDGE_HOME/config.json`, by default `~/.t3-bridge/config.json`:
+
+~~~json
+{ "plugins": { "local-sandbox": { "leaseSeconds": 3600 } } }
+~~~
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `image` | The Docker image of new sandboxes | `t3-sandbox:latest` |
+| `t3Port` | The loopback port of this machine's T3 | `3773` |
+| `passEnv` | Names of environment variables of T3's provider process that the command in the sandbox also gets, separated by commas or spaces. `T3CODE_THREAD_ID` is always passed | empty |
+| `leaseSeconds` | The lifetime of a new sandbox, and the lifetime a renewal gives it | `3600` |
+| `renewBelowSeconds` | A sandbox is renewed when at most this many seconds remain and its thread is running | `900` |
+| `maxLifetimeSeconds` | The longest life of a sandbox after its creation | `43200` |
+| `dns` | The public DNS servers of the sandboxes. A sandbox cannot use this machine's resolver, because it cannot reach this machine | `1.1.1.1,8.8.8.8` |
+
+A change applies to sandboxes started after it.
+
+## What a worker can reach
+
+- **Files.** The provider and everything it starts run as an ordinary user without any capability, and cannot gain rights. The container's only mount is a read-only folder with the socket of its relay. It sees no file of this machine, and no other sandbox.
+- **Network.** The public internet is open. This machine's own addresses, the private ranges `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`, the link-local range `169.254.0.0/16`, the other sandboxes and everything over IPv6 are not reachable.
+- **T3.** Only the tools `request_secret` and `send_to_user`, for its own thread. T3's bearer token stays on this machine: the sandbox gets an opaque value, and a relay process per sandbox replaces it here. A secret that `request_secret` delivers as a file is copied to the same path in the sandbox before the worker gets its answer.
+- **Plugin commands.** `t3-bridge call <command> [json]` works in a sandbox for the commands of the other plugins enabled on this machine. The command runs here, with this machine's logins and in the folder T3 gave the worker here, not in the worker's clone, and only its answer goes back. It gets the caller's folder and sandbox in `LOCAL_SANDBOX_CALLER_DIR` and `LOCAL_SANDBOX_CALLER`. This plugin's own commands are refused. So a plugin you enable is open to your workers: enable plugins you trust with what a worker may ask of them.
+
+This protects against what a worker or a dependency it installs does by mistake or on purpose, not against an attack on the Linux kernel or on Docker itself.
+
+## The lease
+
+A sandbox lives for one hour. While a T3 thread bound to it is running, its relay renews it: when at most 15 minutes are left, it gets one hour again, and never more than 12 hours after its creation. The deadline is a file on this machine that the sandbox cannot see. Every minute the reaper deletes, exactly as `stop` does, each sandbox whose deadline has passed, whose deadline record is missing or whose container does not run any more. So a sandbox also goes when its worker crashed, when nobody stopped it, and after a restart of Docker or of the machine.
+
+`journalctl -u t3-sandbox-reaper.service` shows what the reaper did.
+
+## What it changes
+
+Besides what `enable` does for every plugin and what [Host setup](#host-setup) lists:
+
+- T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: `start` adds the provider instance `sandbox-<id>`, which T3 applies without a restart. `stop` sets it to `enabled: false`; it stays in the file so that the child thread keeps its provider's name. A `start` that fails removes it again;
+- `~/.t3-bridge/data/local-sandbox/`: the template, one record per sandbox in `runs/`, which stays after `stop`, and the leases.
+
+The skill folders and instruction files of t3-bridge's targets that exist here are copied into each sandbox, without this plugin's own skill and block.
+
+## Limits
+
+- No limit applies to a single sandbox: one worker can take the memory and the processor time that all sandboxes share, and can fill the disk. When the sandboxes together reach the slice's memory limit, processes in them are ended first.
+- Sandboxes share no package cache: each one downloads its dependencies.
+- The rules know this machine's own addresses. If a router outside it forwards a public address back to this machine, a sandbox reaches it there as anyone on the internet does.
+- `request_secret` accepts only the arguments `label`, `reason`, `url`, `placeholder`, `delivery`, `value`, `timeoutMs` and `clientRequestId`.
+- A provider whose logged-out state T3 reports as logged in passes `start`; its first turn then fails.
+- Hooks do not run in a sandbox: T3's events for a worker's thread happen in this machine's T3.
+
+## Remove it
+
+Stop your sandboxes (`t3-bridge call local-sandbox.list` shows them), then:
+
+    ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs uninstall
+    t3-bridge disable local-sandbox
+
+`uninstall` removes the units, the slice, the firewall rules, the network and the default image, and leaves Docker installed; it refuses while a sandbox exists. `disable` removes the skill, the instruction block and the plugin's copy, and stops sandboxes that still run, in the background (`~/.t3-bridge/data/local-sandbox/release.log`). The template with its logins and the records stay in `~/.t3-bridge/data/local-sandbox`: delete that folder yourself.
+
+## Tests
+
+From the root of the repository:
+
+    npm run build && node --test examples/local-sandbox/tests/*.test.mjs
+
+They never reach Docker, systemd, `sudo` or a real T3: they run against the stand-ins in `tests/fakes.mjs`, in temporary folders.
