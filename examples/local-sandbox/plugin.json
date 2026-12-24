@@ -1,0 +1,27 @@
+{
+  "apiVersion": 1,
+  "id": "local-sandbox",
+  "version": "0.1.0",
+  "description": "Runs the provider process of each delegated subagent in its own Docker container on this machine; the child thread stays in this T3",
+  "skills": "skills",
+  "activation": "always",
+  "entrySkill": "local-sandbox",
+  "commands": {
+    "local-sandbox.start": { "run": "bin/local-sandbox.mjs", "description": "Create a sandbox for one delegation, given as {\"target\": {\"providerInstanceId\", \"model\", \"options\"}}; returns {sandbox, target} with the target to delegate to", "timeoutMs": 600000 },
+    "local-sandbox.stop": { "run": "bin/local-sandbox.mjs", "description": "Release a sandbox and delete everything in it, given as {\"sandbox\": \"<id>\"}; safe to run again until it reports state deleted", "timeoutMs": 600000 },
+    "local-sandbox.list": { "run": "bin/local-sandbox.mjs", "description": "List every sandbox run with its state, provider instance, model, creation time and deadline" },
+    "local-sandbox.status": { "run": "bin/local-sandbox.mjs", "description": "Print this machine's free memory, swap, load, CPU count and disk space, and the number of active sandboxes", "timeoutMs": 60000 }
+  },
+  "hooks": {
+    "plugin.disabled": "bin/local-sandbox-disabled.mjs"
+  },
+  "config": {
+    "image": { "type": "string", "description": "Docker image of new sandboxes; the host setup script builds the default one", "default": "t3-sandbox:latest" },
+    "t3Port": { "type": "number", "description": "Loopback port of this machine's T3 server", "default": 3773 },
+    "passEnv": { "type": "string", "description": "Names of this machine's environment variables the provider process in the sandbox also gets, separated by commas or spaces; T3CODE_THREAD_ID always passes", "default": "" },
+    "leaseSeconds": { "type": "number", "description": "Lifetime of a new sandbox, and the lifetime a renewal gives it, in seconds", "default": 3600 },
+    "renewBelowSeconds": { "type": "number", "description": "A sandbox whose thread is running is renewed when at most this many seconds remain", "default": 900 },
+    "maxLifetimeSeconds": { "type": "number", "description": "No renewal lets a sandbox live longer than this many seconds after its creation", "default": 43200 },
+    "dns": { "type": "string", "description": "Addresses of the public DNS servers sandboxes use, separated by commas or spaces", "default": "1.1.1.1,8.8.8.8" }
+  }
+}
