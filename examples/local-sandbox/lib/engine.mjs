@@ -51,12 +51,12 @@ export function dockerOk(what, args, options) {
 
 /**
  * Starts `docker args` as a child process. Through `sg`, the child is the leader of its own process group, so that
- * killDocker reaches the engine's client behind it.
+ * killDocker reaches the engine's client behind it; not with `foreground`, for a command that uses the terminal.
  */
-export function dockerSpawn(args, options = {}) {
+export function dockerSpawn(args, { foreground = false, ...options } = {}) {
   if (throughGroup === null) docker(["version", "--format", "{{.Server.Version}}"], { timeout: 30_000 });
   const [name, words] = command(args);
-  return spawn(name, words, { ...options, detached: throughGroup === true });
+  return spawn(name, words, { ...options, detached: throughGroup === true && !foreground });
 }
 
 export function killDocker(child, signal) {
