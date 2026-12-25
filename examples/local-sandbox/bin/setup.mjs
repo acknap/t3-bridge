@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { askBridge } from "../lib/bridge.mjs";
+import { bridgeTargets } from "../lib/bridge.mjs";
 import { readConfig } from "../lib/config.mjs";
 import { hostPrerequisites } from "../lib/prereq.mjs";
 import { checkSecret, listLogins, setUp } from "../lib/setup.mjs";
@@ -91,10 +91,10 @@ try {
     // `install` ends with status 0 once everything it installs is there.
     if (status !== 0) throw new Error("The host setup failed");
   }
-  const { targets, githubToken } = askBridge();
+  const targets = bridgeTargets();
   const list = listLogins(targets);
   if (!list.length) throw new Error("t3-bridge has no setup data (providerSetup in its targets); update t3-bridge");
-  const answers = await questions(list, githubToken);
+  const answers = await questions(list, targets.githubToken);
   // Ctrl-C from here on also ends the engine call that runs; without the handler the container with the secret would stay.
   process.on("SIGINT", () => { discard(); process.exit(130); });
   const result = await setUp(answers, config, targets);

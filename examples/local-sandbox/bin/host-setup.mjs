@@ -17,7 +17,7 @@ import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridgeHome, hostPath } from "../lib/common.mjs";
-import { askBridge } from "../lib/bridge.mjs";
+import { bridgeTargets } from "../lib/bridge.mjs";
 import { DEFAULT_IMAGE, readConfig } from "../lib/config.mjs";
 import { LABEL, NETWORK, SLICE } from "../lib/container.mjs";
 import { docker, dockerOk } from "../lib/engine.mjs";
@@ -102,7 +102,7 @@ async function install() {
 
 /** Prints the prerequisite lines; 0 when all are ok, else 1. */
 function check() {
-  const found = prerequisites(readConfig().image, () => driverCommands(askBridge().targets));
+  const found = prerequisites(readConfig().image, () => driverCommands(bridgeTargets()));
   for (const { line } of found) console.log(line);
   return found.every(item => item.ok) ? 0 : 1;
 }

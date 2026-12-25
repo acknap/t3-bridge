@@ -50,7 +50,7 @@ function defaultTargets({ home, env }) {
   const paths = entries => [...new Set(entries.map(entry => expand(typeof entry === "string" ? entry : entry.path)))];
   return {
     skillFolders: paths(defaults.skillFolders), instructionFiles: paths(defaults.instructionFiles),
-    providerCommands: defaults.providerCommands, providerSetup: defaults.providerSetup,
+    providerCommands: defaults.providerCommands, providerSetup: defaults.providerSetup, githubToken: defaults.githubToken,
   };
 }
 
@@ -852,7 +852,7 @@ test("commands and hooks receive the targets, expanded, with providerCommands; t
   for (const targets of received()) {
     assert.deepEqual(targets, {
       skillFolders: [join(home, ".agentrc", "skills")], instructionFiles: [join(home, ".agentrc", "INSTRUCTIONS.md")],
-      providerCommands: { fakedriver: "fakecli" }, providerSetup: defaults.providerSetup,
+      providerCommands: { fakedriver: "fakecli" }, providerSetup: defaults.providerSetup, githubToken: defaults.githubToken,
     });
   }
   // An override replaces only the keys it sets.
@@ -916,6 +916,29 @@ test("every driver with a command has setup data: an install command, and logins
       if (url !== undefined) assert.equal(new URL(url).protocol, "https:", name);
       assert.deepEqual(rest, {}, name);
     }
+  }
+});
+
+test("commands and hooks receive githubToken; a githubToken in targets.json replaces it", t => {
+  const { root, state, call } = setup(t);
+  const plugin = fixture(root, "probe", {
+    hooks: { "probe.event": "handler" }, commands: { "probe.request": { run: "handler", description: "probe" } },
+  }, echo);
+  call(["install"]);
+  call(["enable", plugin]);
+  const received = () => {
+    const command = JSON.parse(call(["call", "probe.request"]).stdout);
+    call(["emit", "probe.event", "{}"]);
+    return [command.targets.githubToken, records(state).filter(event => event.name === "probe.event").at(-1).targets.githubToken];
+  };
+  const { githubToken } = readJson(resolve("config/targets.default.json"));
+  assert.deepEqual(received(), [githubToken, githubToken]);
+  const own = { hint: "Ask Sam for a token.", url: "https://git.example/tokens" };
+  writeJson(join(state, "targets.json"), { githubToken: own });
+  assert.deepEqual(received(), [own, own]);
+  for (const invalid of [[own], "hint", null, {}, { hint: "", url: own.url }, { hint: own.hint }, { hint: own.hint, url: 3 }]) {
+    writeJson(join(state, "targets.json"), { githubToken: invalid });
+    assert.match(call(["call", "probe.request"], { code: 1 }).stderr, /Invalid target configuration: githubToken/, JSON.stringify(invalid));
   }
 });
 
@@ -1198,6 +1221,7 @@ test("an unconditional entry that does not expand to an absolute path is left ou
   const env = { REL_DIR: "rel/dir" };
   const unset = "T3_BRIDGE_TEST_UNSET_DIR";
   assert.equal(process.env[unset], undefined);
+  const { providerSetup, githubToken } = readJson(resolve("config/targets.default.json"));
   call(["install"]);
   call(["enable", alpha]);
   call(["enable", probe]);
@@ -1213,7 +1237,7 @@ test("an unconditional entry that does not expand to an absolute path is left ou
   assert.match(hello.stdout, /Hello from alpha/);
   const expected = {
     skillFolders: [join(home, ".always", "skills")], instructionFiles: [join(home, ".always", "RULES.md")],
-    providerCommands: { fakedriver: "fakecli" }, providerSetup: readJson(resolve("config/targets.default.json")).providerSetup,
+    providerCommands: { fakedriver: "fakecli" }, providerSetup, githubToken,
   };
   const command = call(["call", "probe.request"], { env, cwd });
   assert.equal(command.stderr, "");

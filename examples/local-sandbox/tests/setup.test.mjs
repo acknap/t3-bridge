@@ -17,7 +17,7 @@ const SETUP = {
   two: { install: installProvider("twocli", ".local/bin"), logins: [{ id: "stored", label: "Key of two", secret: { stdin: "twocli --login" }, hint: "Ask two for it.", check: "twocli --check stored" }] },
 };
 
-const GUIDANCE = readJson("config/targets.default.json").githubToken;
+const GUIDANCE = { hint: "Create a token on the page of the test.", url: "https://git.example/tokens" };
 
 /** A prepared fake machine whose bridge knows the two drivers; without a template unless `template`. */
 async function machine(t, { template = false } = {}) {
@@ -25,6 +25,7 @@ async function machine(t, { template = false } = {}) {
   if (!template) rmSync(join(h.data, "template"), { recursive: true });
   h.targets.providerCommands = { one: "onecli", two: "twocli" };
   h.targets.providerSetup = structuredClone(SETUP);
+  h.targets.githubToken = GUIDANCE;
   writeJson(h.env.FAKE_BRIDGE_TARGETS, h.targets);
   h.secrets = join(h.root, "secrets");
   mkdirSync(h.secrets);
@@ -58,9 +59,9 @@ test("logins lists each driver that has setup data, with its command, its logins
   const answer = await h.command("local-sandbox.logins");
   assert.deepEqual(Object.keys(answer.output), ["drivers", "githubToken"]);
   assert.deepEqual(answer.output.githubToken, GUIDANCE);
-  assert.ok(GUIDANCE.hint && GUIDANCE.url);
-  // An older bridge, whose targets file has no guidance.
-  assert.equal((await h.command("local-sandbox.logins", {}, {}, { T3_BRIDGE_CLI: join(h.root, "old", "dist", "cli.js") })).output.githubToken, undefined);
+  // It comes from the request alone, also when the bridge's CLI is known.
+  delete h.targets.githubToken;
+  assert.equal((await h.command("local-sandbox.logins")).output.githubToken, undefined);
   const list = async () => (await h.command("local-sandbox.logins")).output.drivers;
   assert.deepEqual(await list(), [{ driver: "one", command: "onecli", inTemplate: false, logins: logins.one }, { driver: "two", command: "twocli", inTemplate: false, logins: logins.two }]);
   addCommand(h, "twocli");
@@ -205,8 +206,7 @@ test("the commands and setup.mjs run without V8's background tasks, whose thread
     assert.equal(readFileSync(join(plugin, "bin", name), "utf8").split("\n")[0], "#!/usr/bin/env -S node --single-threaded", name);
   }
   // As the bridge runs a command: the file itself, so its first line counts.
-  const { T3_BRIDGE_CLI, ...env } = process.env;
-  const answer = spawnSync(join(plugin, "bin", "local-sandbox.mjs"), { env, input: '{"type":"command","name":"local-sandbox.logins","input":{},"targets":{}}', encoding: "utf8" });
+  const answer = spawnSync(join(plugin, "bin", "local-sandbox.mjs"), { input: '{"type":"command","name":"local-sandbox.logins","input":{},"targets":{}}', encoding: "utf8" });
   assert.deepEqual(JSON.parse(answer.stdout), { ok: true, output: { drivers: [] } }, answer.stderr);
 });
 

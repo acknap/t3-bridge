@@ -180,9 +180,14 @@ function targets(request = false) {
   if (!setups.every(setup => record(setup) && Object.values(setup).every(record))) {
     throw new Error("Invalid target configuration: providerSetup");
   }
+  const token = merged.githubToken;
+  if (token !== undefined && !(record(token) && text(token.hint) && text(token.url))) {
+    throw new Error("Invalid target configuration: githubToken");
+  }
   return {
     skills: entries("skillFolders"), instructions: entries("instructionFiles"), commands: { ...commands } as Record<string, string>,
     setup: Object.assign({}, ...setups) as Record<string, Record<string, unknown>>,
+    githubToken: token,
   };
 }
 
@@ -193,13 +198,14 @@ function applicable(list: Target[]) {
 
 /**
  * The targets every command and hook request carries: every path expanded, conditional or not, except entries that do not
- * resolve, the command each T3 driver runs, and how to install that command and log in to it.
+ * resolve, the command each T3 driver runs, how to install that command and log in to it, and how the user creates a
+ * GitHub token.
  */
 export function requestTargets() {
-  const { skills, instructions, commands, setup } = targets(true);
+  const { skills, instructions, commands, setup, githubToken } = targets(true);
   return {
     skillFolders: skills.list.map(target => target.path), instructionFiles: instructions.list.map(target => target.path),
-    providerCommands: commands, providerSetup: setup,
+    providerCommands: commands, providerSetup: setup, githubToken,
   };
 }
 

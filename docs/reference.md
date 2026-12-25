@@ -86,7 +86,7 @@ The same file holds `providerCommands`, an object that maps a T3 driver to the c
 
 `install` installs the command for a user without root, also over an earlier installation. Each login has an `id`, a `label` for people, and `secret`, which says how the pasted secret is stored: `{"env": "<NAME>"}` in an environment variable, or `{"stdin": "<shell command>"}` by a command that reads it from its standard input. `hint` says in one or two sentences where the user gets the secret, and the optional `url` is the page for it. A login can also have `env`, an object of further environment variables, and `files`, an object that maps a path starting with `~/` to its content: a string, or an object whose keys are set in that JSON file. `check` sends a request to the provider and exits 0 only when the login works. The defaults cover every driver of the default `providerCommands`. An entry in `$T3_BRIDGE_HOME/targets.json` replaces the default entry of that driver, or adds one, and the other drivers keep theirs. A `providerSetup` that is not an object of objects makes every command and hook fail with `Invalid target configuration: providerSetup`; the bridge does not check the entries further.
 
-Beside it, the default file holds `githubToken`, a `hint` and a `url` that say how the user creates a GitHub token with the rights a worker needs. It is a text for plugins that ask for such a token, not a target: requests do not carry it, and `targets.json` does not change it.
+`githubToken`, in the same file, is an object with a `hint` and a `url` that say how the user creates a GitHub token with the rights a worker needs, for plugins that ask for such a token. A `githubToken` in `$T3_BRIDGE_HOME/targets.json` replaces it. One that is not an object with both as non-empty strings makes every command and hook fail with `Invalid target configuration: githubToken`.
 
 ## Commands and hook protocol
 
@@ -105,13 +105,14 @@ Every executable receives one JSON request on stdin.
     "skillFolders": ["/home/sam/.agents/skills"],
     "instructionFiles": ["/home/sam/.agents/AGENTS.md"],
     "providerCommands": { "<driver>": "<command>" },
-    "providerSetup": { "<driver>": { "install": "<shell command>", "logins": [] } }
+    "providerSetup": { "<driver>": { "install": "<shell command>", "logins": [] } },
+    "githubToken": { "hint": "<text>", "url": "https://<page>" }
   },
   "input": { "recipient": "Sam" }
 }
 ~~~
 
-`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, each as a string, conditional or not, except an entry that does not expand to an absolute path, which is left out, `providerCommands` and `providerSetup` (each an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
+`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, each as a string, conditional or not, except an entry that does not expand to an absolute path, which is left out, `providerCommands` and `providerSetup` (each an empty object when neither file sets it), and `githubToken`. It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
 
 `plugin.dir` is the directory the plugin runs from, which is also the executable's working directory: its copy in `$T3_BRIDGE_HOME/plugins/<id>`, or, for a plugin enabled by path before t3-bridge copied plugins, the directory it was enabled from. Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
 
