@@ -184,6 +184,15 @@ test("a setup for a second driver, or a second login, keeps what the template ho
   assert.deepEqual(readJson(h.template(".one", "settings.json")), { mode: "key", kept: 1 });
 });
 
+test("the commands and setup.mjs run without V8's background tasks, whose threads can keep a finished Node process from ending", () => {
+  for (const name of ["local-sandbox.mjs", "setup.mjs"]) {
+    assert.equal(readFileSync(join(plugin, "bin", name), "utf8").split("\n")[0], "#!/usr/bin/env -S node --single-threaded", name);
+  }
+  // As the bridge runs a command: the file itself, so its first line counts.
+  const answer = spawnSync(join(plugin, "bin", "local-sandbox.mjs"), { input: '{"type":"command","name":"local-sandbox.logins","input":{},"targets":{}}', encoding: "utf8" });
+  assert.deepEqual(JSON.parse(answer.stdout), { ok: true, output: [] }, answer.stderr);
+});
+
 test("a missing default image is built by start and by setup; another missing image is not", async t => {
   const h = await machine(t, { template: true });
   const images = join(h.dockerRoot, "images.json");

@@ -1,7 +1,8 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --single-threaded
 // setup.mjs: the plugin's setup for a person at a terminal. It installs the host setup when that is missing, asks for a
 // driver, a login, the secret and a GitHub token, and then does what local-sandbox.setup does (lib/setup.mjs). The
 // secrets stay in this process until they go into the template container.
+// --single-threaded: see bin/local-sandbox.mjs.
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

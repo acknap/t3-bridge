@@ -1,5 +1,7 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --single-threaded
 // Every local-sandbox.* command: reads the bridge's JSON request on stdin, writes one JSON response line.
+// --single-threaded: at exit Node can wait forever for a V8 background thread (nodejs/node#54918, seen after `setup` had
+// already answered); with the flag there are no background tasks.
 import { readFileSync } from "node:fs";
 import { isPluginCheck } from "../lib/common.mjs";
 import { parseConfig } from "../lib/config.mjs";
