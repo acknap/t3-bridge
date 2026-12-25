@@ -9,6 +9,8 @@ export const SANDBOX_ID = /^sb_[a-z0-9]{10}$/;
 /** The environment variable that names a run in its T3 provider instance. */
 export const RUN_ENV = "T3_SANDBOX_RUN";
 export const isObject = value => typeof value === "object" && value !== null && !Array.isArray(value);
+/** A command of a provider: a plain file name. */
+export const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 export const isText = value => typeof value === "string" && value.trim() !== "";
 
 /** A timing setting in milliseconds: its default, or the LOCAL_SANDBOX_<NAME>_MS environment variable (tests shorten them). */

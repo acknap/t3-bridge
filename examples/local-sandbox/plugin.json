@@ -10,9 +10,12 @@
     "local-sandbox.start": { "run": "bin/local-sandbox.mjs", "description": "Create a sandbox for one delegation, given as {\"target\": {\"providerInstanceId\", \"model\", \"options\"}}; returns {sandbox, target} with the target to delegate to", "timeoutMs": 600000 },
     "local-sandbox.stop": { "run": "bin/local-sandbox.mjs", "description": "Release a sandbox and delete everything of it, given as {\"sandbox\": \"<id>\"}; after an error, run it again until it reports state deleted", "timeoutMs": 600000 },
     "local-sandbox.list": { "run": "bin/local-sandbox.mjs", "description": "List every sandbox that exists, with its state, provider instance, model, creation time and deadline" },
-    "local-sandbox.status": { "run": "bin/local-sandbox.mjs", "description": "Print this machine's free memory, swap, load, CPU count and disk space, and the number of active sandboxes", "timeoutMs": 60000 }
+    "local-sandbox.status": { "run": "bin/local-sandbox.mjs", "description": "Print this machine's free memory, swap, load, CPU count and disk space, and the number of active sandboxes", "timeoutMs": 60000 },
+    "local-sandbox.logins": { "run": "bin/local-sandbox.mjs", "description": "List what local-sandbox.setup can set up: each driver's command, its logins as {id, label, hint, url}, and whether the template already holds the command; and how the user creates the GitHub token" },
+    "local-sandbox.setup": { "run": "bin/local-sandbox.mjs", "description": "Install a driver's command in the template, store a login and check it with a real request, given as {\"driver\", \"login\", \"secretFile\"} and optionally {\"githubTokenFile\", \"gitName\", \"gitEmail\"}; the secrets are read from the files", "timeoutMs": 3600000 }
   },
   "hooks": {
+    "plugin.enabled": "bin/local-sandbox-enabled.mjs",
     "plugin.disabled": "bin/local-sandbox-disabled.mjs"
   },
   "config": {

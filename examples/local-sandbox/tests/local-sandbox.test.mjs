@@ -4,7 +4,7 @@ import { cpus } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { containerDir, dockerCalls, failDocker, hostCalls } from "./fakes.mjs";
-import { collect, entries, harness, MEMINFO, plugin, readJson, SOURCE, writeJson } from "./harness.mjs";
+import { addCommand, collect, entries, harness, MEMINFO, plugin, readJson, SOURCE, writeJson } from "./harness.mjs";
 
 // Prerequisites, engine and status --------------------------------------------------------------------------------
 
@@ -14,7 +14,7 @@ async function check(h) {
   return { code: result.code, lines: result.stdout.toString("utf8").trimEnd().split("\n"), stderr: result.stderr };
 }
 
-test("each missing prerequisite gives a line with the command that fixes it, and start fails with that same line", async t => {
+test("each missing prerequisite gives a line with the command that fixes it, and start fails with the line of Docker or the host setup", async t => {
   const h = await harness(t);
   const ok = await check(h);
   assert.deepEqual(ok.lines, ["Docker: ok", "Host setup: ok", "Image: ok", "Template: ok"], ok.stderr);
@@ -31,7 +31,7 @@ test("each missing prerequisite gives a line with the command that fixes it, and
     "the firewall is not active": [1, () => move(join(h.hostRoot, "units.json")), new RegExp("^Host setup: .* Run: " + install + "$")],
     "the network is missing": [1, () => move(join(h.dockerRoot, "networks.json")), new RegExp("^Host setup: .*network.* Run: " + install + "$")],
     "the image is missing": [2, () => move(join(h.dockerRoot, "images.json")), new RegExp("^Image: .*t3-sandbox:latest.* Run: " + install + "$")],
-    "the template is missing": [3, () => { rmSync(join(h.data, "template"), { recursive: true }); return () => { mkdirSync(join(h.data, "template")); writeFileSync(join(h.data, "template", "x"), ""); }; }, new RegExp("^Template: .* Run: " + join(plugin, "bin", "template.mjs") + "$")],
+    "the template is missing": [3, () => { rmSync(join(h.data, "template"), { recursive: true }); return () => addCommand(h, "fakecli"); }, new RegExp("^Template: .* Run: " + join(plugin, "bin", "setup.mjs") + "$")],
   };
   for (const [name, [index, prepare, pattern]] of Object.entries(cases)) {
     const undo = prepare();
@@ -39,13 +39,15 @@ test("each missing prerequisite gives a line with the command that fixes it, and
     // Without a docker anywhere: only the fake tools, which include Node, are on PATH.
     if (name === "Docker is not installed") h.env.PATH = h.tools;
     const { code, lines } = await check(h);
-    const response = await h.command("local-sandbox.start", { target: SOURCE });
+    // start builds a missing default image, and names its own driver's command: tests/setup.test.mjs.
+    const response = index < 2 ? await h.command("local-sandbox.start", { target: SOURCE }) : null;
     h.env.PATH = path;
     undo();
     assert.equal(code, 1, name);
     assert.equal(lines.length, 4, name + ": " + lines.join("\n"));
     assert.match(lines[index], pattern, name);
     for (const line of lines) assert.ok(/: ok$/.test(line) || / Run: \S/.test(line), name + ": " + line);
+    if (!response) continue;
     assert.equal(response.ok, false, name);
     assert.equal(response.error.message, lines.find(line => !line.endsWith(": ok")), name);
   }
@@ -266,6 +268,7 @@ test("start refuses the drivers T3 runs inside its own process and accepts every
   }
   assert.deepEqual(creates(h), []);
   const commands = { claudeAgent: "claude", codex: "codex", opencode: "opencode", pi: "pi", fx: "fx", kiro: "kiro-cli", muse: "muse", antigravity: "agy" };
+  for (const command of [...Object.values(commands), "customcli"]) addCommand(h, command);
   for (const [driver, command] of Object.entries(commands)) {
     settingsOf(h, undefined, driver);
     const id = await h.start();

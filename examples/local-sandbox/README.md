@@ -1,18 +1,19 @@
 # Local sandbox
 
-Every subagent delegated in a T3 chat runs its provider process in its own Docker container on this machine. With Docker installed, three commands set it up:
+Every subagent delegated in a T3 chat runs its provider process in its own Docker container on this machine. With Docker installed, two commands set it up:
 
     t3-bridge enable local-sandbox
-    ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs install
-    ~/.t3-bridge/plugins/local-sandbox/bin/template.mjs
+    ~/.t3-bridge/plugins/local-sandbox/bin/setup.mjs
 
-The first enables the plugin. The second prepares the machine and builds the image of the sandboxes; it asks for your `sudo` password ([Host setup](#host-setup)). The third opens a shell in which you install your provider's command and log in to it and to `gh`; every sandbox starts with a copy of that home folder ([The template](#the-template)). Run them as the user that runs T3, without `sudo`.
+The first enables the plugin. The second prepares the machine, for which it asks for your `sudo` password ([Host setup](#host-setup)), and then asks for your provider, its token or key, and a GitHub token. It installs the provider's command, checks the login with a real request and saves both for every sandbox ([The template](#the-template)). Run them as the user that runs T3, without `sudo`.
+
+Or enable the plugin and ask an agent in a T3 chat to set up local-sandbox: it runs the same steps and asks you only for the secrets.
 
 At any time, this prints one line for Docker, the host setup, the image and the template, each `ok` or with the exact command that fixes it:
 
     ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs check
 
-If your bridge home is not `~/.t3-bridge`, use its path in these commands, and set `T3_BRIDGE_HOME` when you run the last two.
+If your bridge home is not `~/.t3-bridge`, use its path in these commands, and set `T3_BRIDGE_HOME` when you run the programs in its folder.
 
 ## What it is
 
@@ -31,6 +32,10 @@ For each delegation the agent that delegates:
 | `local-sandbox.start` | Input `{"target": {"providerInstanceId", "model", "options"}}`. Creates a sandbox and returns `{"sandbox", "target"}`: the same target with `providerInstanceId` `sandbox-<id>` |
 | `local-sandbox.stop` | Input `{"sandbox"}`. Detaches the instance's T3 sessions and deletes everything of the sandbox: the container, its volumes, its data and lease, its provider instance in T3's settings and its record. After an error, run it again: it does what is left, and is done when it reports state `deleted`. After that, `stop` fails with `No sandbox <id> exists on this machine`: a sandbox whose `stop` finished is no longer listed |
 | `local-sandbox.list` | Every sandbox that exists, with its state, provider instance, model, creation time and deadline: one that is starting (`starting`) or running (`active`), and one whose release has not finished (`ended`) |
+| `local-sandbox.logins` | For each driver that can be set up: its command, whether the template holds the command (`inTemplate`), and its logins as `{"id", "label", "hint", "url"}`, where `hint` and `url` say where you get the secret. Also `githubToken`, the same for the GitHub token |
+| `local-sandbox.setup` | Input `{"driver", "login", "secretFile"}` and optionally `"githubTokenFile"`, `"gitName"`, `"gitEmail"`. Puts a driver's command and login into the template ([The template](#the-template)). Returns `{"driver", "login", "command", "version", "checked": true}` |
+
+When Docker, the host setup or the driver's command in the template is missing, `start` fails with the command to run. When only the default image is missing, `start` and `setup` build it again.
 
 ## Requirements
 
@@ -43,7 +48,7 @@ Members of the `docker` group can become root on this machine. That holds for yo
 
 ## Host setup
 
-`host-setup.mjs` is a separate script, because it needs root and `enable` never does. It calls `sudo` itself. `install` can be run again at any time, for example after you moved Node.js, and changes this:
+`host-setup.mjs` is a separate script, because it needs root and `enable` never does. It calls `sudo` itself. Where there is no terminal to ask for the password, `install` and `uninstall` take `--password-file <file>`, a file that holds it. `setup.mjs` runs `install` when it is missing. `install` can be run again at any time, for example after you moved Node.js, and changes this:
 
 | What | Where |
 | --- | --- |
@@ -55,14 +60,56 @@ Members of the `docker` group can become root on this machine. That holds for yo
 
 ## The template
 
-`template.mjs` opens a shell in a container that is as closed as a sandbox. Install and log in to what every worker needs, then type `exit`:
+The template is the home folder every sandbox starts with: the provider's command, its login, a login for `gh` and `git`, and your Git name and e-mail. It lies in `~/.t3-bridge/data/local-sandbox/template`. Each new sandbox gets a copy of it, so no sandbox can change it.
+
+`bin/setup.mjs` fills it from your answers and says before each question where you get the secret, and `local-sandbox.setup` from files that hold the secrets:
+
+    t3-bridge call local-sandbox.logins
+    t3-bridge call local-sandbox.setup '{"driver": "<driver>", "login": "<id>", "secretFile": "<file>", "githubTokenFile": "<file>"}'
+
+Both do this in a container that is as closed as a sandbox:
+
+1. install the driver's command;
+2. store the secret, in a variable or with the command's own login, as the driver's setup data says;
+3. with a GitHub token, log `gh` in and set it up for `git`;
+4. set the Git name and e-mail: those you gave, otherwise those of the GitHub account, with its `noreply` address when its e-mail is not public;
+5. send a real, short request to the provider, which uses a little of your quota or credit.
+
+Only when every step succeeded, the container's home folder, without `.cache` and `.npm`, becomes the template. Otherwise the template stays as it was, and the error names the step with the tool's own message. The secret appears in no output and no command-line argument, and the files that held it are left alone: delete them yourself.
+
+### The GitHub token
+
+With a GitHub token, workers can read your repositories and open pull requests. Create a fine-grained token on <https://github.com/settings/personal-access-tokens/new>. Select only the repositories the workers need, private ones included, and give it these repository permissions:
+
+| Permission | Access | For |
+| --- | --- | --- |
+| `Contents` | Read and write | Cloning, and pushing branches |
+| `Pull requests` | Read and write | Opening and updating pull requests |
+| `Metadata` | Read | Required by the others |
+| `Workflows` (optional) | Read and write | Changing workflow files |
+
+Every worker can read this token, so give it no more than that, and an expiry date.
+
+### More drivers and logins
+
+Run the setup once for each driver; it keeps what the template holds. The variables in the template reach every provider's command, so a key you store for one can also be used by another that reads the same variable; the setup prints a note when that is so.
+
+You are responsible for the terms of the provider whose login you store: check that they allow that kind of login for this use. The setup does not check it.
+
+### The manual way
+
+For a login that needs a browser or a device code, or for anything else every worker needs, open a shell in the same kind of container:
+
+    ~/.t3-bridge/plugins/local-sandbox/bin/template.mjs
+
+Install and log in to what is needed, then type `exit`:
 
     npm install -g <the package of your provider's command>
     <your provider's login command>
     gh auth login
     gh auth setup-git
 
-Its home folder, without `.cache` and `.npm`, becomes the template, in `~/.t3-bridge/data/local-sandbox/template`. Each new sandbox gets a copy of it as its home folder, so no sandbox can change it. Run the command again to add or renew something: it starts from the template you have.
+The home folder you leave becomes the template. Run the command again to add, renew or remove something: it starts from the template you have.
 
 - **Only what you log in to here reaches a sandbox.** The plugin never copies a login of this machine. Whatever is in the template can be read by every worker and by everything a worker runs, and the internet is open to them: use logins made for this purpose, with as few rights as the work needs.
 - **A login that is only an environment variable** goes into the file `~/.config/t3-sandbox/env` in the template, as lines `NAME=value`, without quotes. Every provider process in a sandbox gets these variables.
@@ -75,22 +122,24 @@ System packages belong in the image, not in the template: there is no `sudo` in 
 
 ## Drivers
 
-`start` takes the command from the source instance's `binaryPath` in T3's settings, when it has one, and otherwise from the `providerCommands` entry for its driver in t3-bridge's targets: the defaults in [config/targets.default.json](../../config/targets.default.json), or your `$T3_BRIDGE_HOME/targets.json`. The template must hold that command.
+`start` takes the command from the source instance's `binaryPath` in T3's settings, when it has one, and otherwise from the `providerCommands` entry for its driver in t3-bridge's targets: the defaults in [config/targets.default.json](../../config/targets.default.json), or your `$T3_BRIDGE_HOME/targets.json`. The template must hold that command, in `~/.local/bin` or in npm's global folder; `start` refuses otherwise.
+
+How `setup` installs a driver's command, its logins and their check come from the `providerSetup` entries of the same two files ([reference](../../docs/reference.md#skills-and-activation)). An entry in your own file adds a driver or replaces a default one.
 
 This table lists the default entries in the order of that file:
 
 | Entry | Driver, or what is special about it | State |
 | --- | --- | --- |
 | 1 | | verified live |
-| 2 | | not verified live |
-| 3 | T3 starts it as a server with a port and talks to that port: the plugin makes the port reachable on this machine's loopback | not verified live |
-| 4 | `pi`. Gets T3's MCP endpoint as the variables `T3_MCP_URL` and `T3_MCP_BEARER_TOKEN`: the plugin passes both, with the token replaced | not verified live |
-| 5 | `fx` | not verified live |
-| 6 | `kiro` | not verified live |
-| 7 | `muse` | not verified live |
-| 8 | Its command is `agy` | not verified live |
+| 2 | | setup verified with a rejected test key |
+| 3 | T3 starts it as a server with a port and talks to that port: the plugin makes the port reachable on this machine's loopback | setup verified with a rejected test key |
+| 4 | `pi`. Gets T3's MCP endpoint as the variables `T3_MCP_URL` and `T3_MCP_BEARER_TOKEN`: the plugin passes both, with the token replaced | setup verified with a rejected test key |
+| 5 | `fx` | setup verified with a rejected test key |
+| 6 | `kiro` | setup verified with a rejected test key |
+| 7 | `muse` | setup verified with a rejected test key |
+| 8 | Its command is `agy` | setup verified with a rejected test key |
 
-"Not verified live" means that the plugin's tests run the driver with a stand-in for its command, and nobody has run the real one in a sandbox yet. The folder T3 starts a provider in does not exist in a sandbox: where an argument or a message to the provider names exactly that folder, it is replaced by `/workspace`. A server that is told the folder over its port still gets this machine's path.
+"Verified live" means that the full setup with a real login and a worker's turn in a sandbox were observed. "Setup verified with a rejected test key" means that the setup installed the real command and that the provider refused a made-up key in the check; nobody has seen it with a real login or run a worker with it yet. The folder T3 starts a provider in does not exist in a sandbox: where an argument or a message to the provider names exactly that folder, it is replaced by `/workspace`. A server that is told the folder over its port still gets this machine's path.
 
 The drivers `cursor` and `acpRegistry` are refused: T3 runs them inside its own process, not as a command. For a driver without an entry, `start` fails and names the line to add.
 

@@ -60,6 +60,7 @@ export async function harness(t, { ready = true } = {}) {
     FAKE_DOCKER_ROOT: dockerRoot, FAKE_DOCKER_COORD: home, FAKE_HOST_ROOT: hostRoot, FAKE_T3_ROOT: t3Root, LOCAL_SANDBOX_HOST_ROOT: hostRoot,
     LOCAL_SANDBOX_READY_WAIT_MS: "5000", LOCAL_SANDBOX_TUNNEL_WAIT_MS: "10000", LOCAL_SANDBOX_POLL_MS: "100",
     LOCAL_SANDBOX_GRACE_MS: "300", LOCAL_SANDBOX_DETACH_WAIT_MS: "3000", LOCAL_SANDBOX_CALL_REFRESH_MS: "200",
+    FAKE_BRIDGE_TARGETS: join(root, "bridge-targets.json"), FAKE_PLUGIN_DIR: plugin,
     // As the bridge sets it for every command: the path of its CLI, which `start` records for the relay.
     T3_BRIDGE_CLI: resolve("dist/cli.js"),
   };
@@ -86,6 +87,7 @@ export async function harness(t, { ready = true } = {}) {
     record: id => readJson(h.recordFile(id)),
     instances: () => readJson(settingsPath).providerInstances,
   };
+  writeJson(env.FAKE_BRIDGE_TARGETS, targets);
   if (ready) prepare(h);
   // Provider processes a test started end first: they may still write into the folder removed below.
   t.after(async () => {
@@ -110,7 +112,13 @@ export function entries(dir) {
   try { return readdirSync(dir); } catch { return []; }
 }
 
-/** The host as the three first-use commands leave it: units, network, image and template. */
+/** Puts a command into the template as a file that cannot run: the fake sandboxes then run the fake of that name on their PATH. */
+export function addCommand(h, name) {
+  mkdirSync(join(h.data, "template", ".npm-global", "bin"), { recursive: true });
+  writeFileSync(join(h.data, "template", ".npm-global", "bin", name), "");
+}
+
+/** The host as the setup leaves it: units, network, image and template. */
 export function prepare(h) {
   const units = join(h.hostRoot, "etc", "systemd", "system");
   mkdirSync(units, { recursive: true });
@@ -123,4 +131,5 @@ export function prepare(h) {
   mkdirSync(h.data, { recursive: true, mode: 0o700 });
   mkdirSync(join(h.data, "template", ".config", "t3-sandbox"), { recursive: true });
   writeFileSync(join(h.data, "template", ".login"), "template login");
+  addCommand(h, "fakecli");
 }

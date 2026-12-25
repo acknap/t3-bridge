@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 import { bridgeHome, isObject, PLUGIN_ID, readJson } from "./common.mjs";
 
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const DEFAULT_IMAGE = "t3-sandbox:latest";
 
 const problem = message => new Error("The local-sandbox config " + message);

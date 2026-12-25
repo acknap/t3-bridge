@@ -175,7 +175,20 @@ function targets(request = false) {
   if (!record(commands) || Object.values(commands).some(command => typeof command !== "string" || command === "")) {
     throw new Error("Invalid target configuration: providerCommands");
   }
-  return { skills: entries("skillFolders"), instructions: entries("instructionFiles"), commands: { ...commands } as Record<string, string> };
+  // Unlike the other keys, providerSetup is merged by driver: an entry of targets.json replaces that driver's default.
+  const setups = [defaults, override].map(source => source.providerSetup === undefined ? {} : source.providerSetup);
+  if (!setups.every(setup => record(setup) && Object.values(setup).every(record))) {
+    throw new Error("Invalid target configuration: providerSetup");
+  }
+  const token = merged.githubToken;
+  if (token !== undefined && !(record(token) && text(token.hint) && text(token.url))) {
+    throw new Error("Invalid target configuration: githubToken");
+  }
+  return {
+    skills: entries("skillFolders"), instructions: entries("instructionFiles"), commands: { ...commands } as Record<string, string>,
+    setup: Object.assign({}, ...setups) as Record<string, Record<string, unknown>>,
+    githubToken: token,
+  };
 }
 
 /** The targets `enable` writes now: the unconditional ones, and the conditional ones whose ifExists path exists. */
@@ -185,13 +198,14 @@ function applicable(list: Target[]) {
 
 /**
  * The targets every command and hook request carries: every path expanded, conditional or not, except entries that do not
- * resolve, and the command each T3 driver runs.
+ * resolve, the command each T3 driver runs, how to install that command and log in to it, and how the user creates a
+ * GitHub token.
  */
 export function requestTargets() {
-  const { skills, instructions, commands } = targets(true);
+  const { skills, instructions, commands, setup, githubToken } = targets(true);
   return {
     skillFolders: skills.list.map(target => target.path), instructionFiles: instructions.list.map(target => target.path),
-    providerCommands: commands,
+    providerCommands: commands, providerSetup: setup, githubToken,
   };
 }
 

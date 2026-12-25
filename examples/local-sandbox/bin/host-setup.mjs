@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// host-setup.mjs install | check | uninstall
+// host-setup.mjs install | check | uninstall [--password-file <file>]
 //
 // Prepares this machine for the sandboxes. Run it as the user that runs T3, without sudo: it calls sudo itself for the
-// steps that need root. Docker is not installed or removed here.
+// steps that need root. Without a terminal, sudo can read its password from the file of --password-file. Docker is not
+// installed or removed here.
 //   install    writes the units below, applies the firewall, creates the Docker network and builds the default image
 //   check      prints one line for each prerequisite: ok, or the command that fixes it (lib/prereq.mjs)
 //   uninstall  removes what install made
@@ -11,15 +12,17 @@
 // user), t3-sandbox.slice (all sandboxes together), t3-sandbox-firewall.service (host/firewall.sh, as root, from a copy
 // that root owns). What root runs is never a file this user can write.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridgeHome, hostPath } from "../lib/common.mjs";
+import { bridgeTargets } from "../lib/bridge.mjs";
 import { DEFAULT_IMAGE, readConfig } from "../lib/config.mjs";
 import { LABEL, NETWORK, SLICE } from "../lib/container.mjs";
-import { docker, dockerOk, dockerSpawn } from "../lib/engine.mjs";
-import { FIREWALL, FIREWALL_SCRIPT, prerequisites, SERVICE, TIMER, UNIT_DIR } from "../lib/prereq.mjs";
+import { docker, dockerOk } from "../lib/engine.mjs";
+import { buildImage } from "../lib/image.mjs";
+import { driverCommands, FIREWALL, FIREWALL_SCRIPT, hostPrerequisites, prerequisites, SERVICE, TIMER, UNIT_DIR } from "../lib/prereq.mjs";
 import { meminfo } from "../lib/status.mjs";
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -28,12 +31,17 @@ const BRIDGE = "br-t3sandbox";
 const PARENT = join(UNIT_DIR, "t3.slice.d", "t3-sandbox.conf");
 const GIB = 2 ** 30;
 
-/** Runs a command that shows its output here; throws for the step `what` when it fails. */
-function run(what, command, args) {
-  const result = spawnSync(command, args, { stdio: ["inherit", "inherit", "inherit"] });
-  if (result.status !== 0) throw new Error(what + " failed: " + (result.error?.message ?? command + " ended with exit status " + result.status));
+/** Runs a command as root and shows its output here; throws for the step `what` when it fails. */
+function root(what, ...args) {
+  // Each sudo reads the password again, from the start of the file.
+  const input = passwordFile === undefined ? "inherit" : openSync(passwordFile, "r");
+  try {
+    const result = spawnSync("sudo", [...(passwordFile === undefined ? [] : ["-S", "-p", ""]), ...args], { stdio: [input, "inherit", "inherit"] });
+    if (result.status !== 0) throw new Error(what + " failed: " + (result.error?.message ?? "sudo ended with exit status " + result.status));
+  } finally {
+    if (input !== "inherit") closeSync(input);
+  }
 }
-const root = (what, ...args) => run(what, "sudo", args);
 
 const escaped = text => text.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%");
 const word = path => '"' + escaped(path).replaceAll("$", "$$$$") + '"';
@@ -65,8 +73,8 @@ function files() {
   ];
 }
 
-function install() {
-  const [engine] = prerequisites(DEFAULT_IMAGE);
+async function install() {
+  const [engine] = hostPrerequisites(DEFAULT_IMAGE);
   if (!engine.ok) throw new Error(engine.line);
   const staging = mkdtempSync(join(tmpdir(), "t3-sandbox-setup-"));
   try {
@@ -87,16 +95,14 @@ function install() {
   }
   root("Enabling the reaper", "systemctl", "enable", "--now", TIMER);
   console.log("Building the image " + DEFAULT_IMAGE + "; this takes a few minutes");
-  return new Promise((resolve, reject) => {
-    const child = dockerSpawn(["build", "--pull", "-t", DEFAULT_IMAGE, join(plugin, "image")], { stdio: ["ignore", "inherit", "inherit"] });
-    child.on("error", reject);
-    child.on("close", code => code === 0 ? resolve(check()) : reject(new Error("Building the image " + DEFAULT_IMAGE + " failed with exit status " + code)));
-  }).then(() => 0);
+  await buildImage("inherit");
+  check();
+  return 0;
 }
 
 /** Prints the prerequisite lines; 0 when all are ok, else 1. */
 function check() {
-  const found = prerequisites(readConfig().image);
+  const found = prerequisites(readConfig().image, () => driverCommands(bridgeTargets()));
   for (const { line } of found) console.log(line);
   return found.every(item => item.ok) ? 0 : 1;
 }
@@ -129,10 +135,11 @@ function uninstall() {
 }
 
 const actions = { install, check, uninstall };
-const action = process.argv[2];
+const [action, option, passwordFile, ...rest] = process.argv.slice(2);
 try {
-  if (process.argv.length !== 3 || !Object.hasOwn(actions, action)) {
-    console.error("Usage: host-setup.mjs install | check | uninstall");
+  const usable = option === undefined || (option === "--password-file" && passwordFile !== undefined && action !== "check" && !rest.length);
+  if (!Object.hasOwn(actions, action) || !usable) {
+    console.error("Usage: host-setup.mjs install | check | uninstall\ninstall and uninstall take --password-file <file>, which holds the password for sudo");
     process.exitCode = 2;
   } else if (process.getuid() === 0) {
     throw new Error("Run this as the user that runs T3, without sudo; it calls sudo itself");
