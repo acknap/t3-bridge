@@ -30,7 +30,7 @@ async function act(id, why, work) {
     await work();
     console.log(id + " released: " + why);
   } catch (error) {
-    if (error.code === "LOCKED") return; // Another process is releasing it.
+    if (error.code === "LOCKED" || error.code === "NO_RUN") return; // Another process is releasing it, or has.
     failed = true;
     console.error(id + " not released (" + why + "): " + error.message);
   }

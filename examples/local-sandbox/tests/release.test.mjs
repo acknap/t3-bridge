@@ -13,13 +13,21 @@ const stop = (h, id, env) => h.command("local-sandbox.stop", { sandbox: id }, {}
 const leases = (h, id) => join(h.data, "leases", id + ".json");
 const containers = h => entries(join(h.dockerRoot, "containers"));
 
-/** Whether nothing of the sandbox is left but its record: no container, volume, data folder, lease, lock or relay. */
+/** Whether nothing of the sandbox runs or holds data: no container, volume, data folder, lease, lock or relay. */
 function assertGone(h, id, what = "") {
   assert.equal(existsSync(containerDir(h.dockerRoot, id)), false, what + " container");
   assert.equal(volumes(h).some(name => name.includes(id)), false, what + " volume");
   assert.equal(existsSync(join(h.data, "runs", id)), false, what + " data folder");
   assert.equal(existsSync(leases(h, id)), false, what + " lease");
   assert.deepEqual(entries(join(h.data, "locks")).filter(name => name.includes(id)), [], what + " locks");
+}
+
+/** Whether nothing at all is kept for the sandbox: neither the above, nor its provider instance, nor its record. */
+async function assertNothingKept(h, id, what = "") {
+  assertGone(h, id, what);
+  assert.equal(Object.hasOwn(h.instances(), "sandbox-" + id), false, what + " provider instance");
+  assert.equal(existsSync(h.recordFile(id)), false, what + " run record");
+  assert.equal((await h.command("local-sandbox.list")).output.some(run => run.sandbox === id), false, what + " listed");
 }
 
 /** A live provider process of the sandbox, as T3 keeps one for a session. */
@@ -32,9 +40,12 @@ async function provider(h, id) {
   return { child, done };
 }
 
+/** What `stop` says about a sandbox this machine has no record of. */
+const NOT_LISTED = id => new RegExp("^No sandbox " + id + " exists on this machine\\. .*finished is no longer listed$");
+
 // stop and list ----------------------------------------------------------------------------------------------------
 
-test("stop deletes everything of the sandbox, disables its instance and leaves another sandbox alone; a second stop reports deleted", async t => {
+test("stop deletes everything of the sandbox, its instance and its record too, and leaves another sandbox alone; a second stop says it is no longer listed", async t => {
   const h = await harness(t);
   const [id, other] = [await h.start(), await h.start()];
   writeJson(join(h.dockerRoot, "volumes.json"), { ["v-" + id]: { "t3-bridge.local-sandbox": id }, ["v-" + other]: { "t3-bridge.local-sandbox": other }, unrelated: {} });
@@ -42,34 +53,34 @@ test("stop deletes everything of the sandbox, disables its instance and leaves a
   h.t3.bind("sandbox-" + id, "session-old", ["thread-3"], "stopped");
   h.t3.bind("sandbox-" + other, "session-2", ["thread-9"]);
   const running = await provider(h, id);
-  const relay = relayPid(h, id), entry = h.instances()["sandbox-" + id];
+  const relay = relayPid(h, id), kept = h.instances()["sandbox-" + other];
   const response = await stop(h, id);
   assert.equal(response.ok, true, JSON.stringify(response));
   assert.deepEqual(response.output, { sandbox: id, state: "deleted" });
-  assertGone(h, id);
+  await assertNothingKept(h, id);
   await running.done;
   assert.equal(alive(relay), false, "the relay ended");
-  assert.deepEqual(h.instances()["sandbox-" + id], { ...entry, enabled: false });
   const detached = h.t3.rpcs.filter(call => call.tag === "orchestration.dispatchCommand").map(({ payload }) => [payload.type, payload.threadId, payload.providerSessionId]);
   assert.deepEqual(detached.sort(), [["provider-session.detach", "thread-1", "session-1"], ["provider-session.detach", "thread-2", "session-1"]]);
 
   // The other sandbox still runs: its container, instance, relay, lease and volume are as they were.
   assert.ok(alive(readJson(join(containerDir(h.dockerRoot, other), "container.json")).pid));
-  assert.equal(h.instances()["sandbox-" + other].enabled, true);
+  assert.deepEqual(h.instances()["sandbox-" + other], kept);
   assert.ok(alive(relayPid(h, other)) && existsSync(leases(h, other)));
   assert.deepEqual(volumes(h), ["v-" + other, "unrelated"]);
   await provider(h, other);
 
   const calls = dockerCalls(h.dockerRoot).length;
   const again = await stop(h, id);
-  assert.equal(again.output.state, "deleted");
+  assert.equal(again.ok, false);
+  assert.match(again.error.message, NOT_LISTED(id));
   assert.equal(dockerCalls(h.dockerRoot).length, calls, "a released sandbox asks the engine nothing");
   const list = (await h.command("local-sandbox.list")).output;
-  assert.deepEqual(list.map(run => [run.sandbox, run.state, run.providerInstanceId, run.model, run.created]).sort(),
-    [[id, "deleted", "sandbox-" + id, "model-a", h.record(id).created], [other, "active", "sandbox-" + other, "model-a", h.record(other).created]].sort());
-  assert.equal(Date.parse(list.find(run => run.sandbox === other).deadline) / 1000, readJson(leases(h, other)).deadline);
-  assert.equal(list.find(run => run.sandbox === id).deadline, null);
-  assert.match((await stop(h, "sb_unknown123")).error.message, /No sandbox sb_unknown123/);
+  assert.deepEqual(list.map(run => [run.sandbox, run.state, run.providerInstanceId, run.model, run.created]),
+    [[other, "active", "sandbox-" + other, "model-a", h.record(other).created]]);
+  assert.equal(Date.parse(list[0].deadline) / 1000, readJson(leases(h, other)).deadline);
+  assert.match((await stop(h, "sb_unknown123")).error.message, NOT_LISTED("sb_unknown123"));
+  assert.equal(entries(join(h.data, "locks")).length, 0, "no lock is taken for an unknown sandbox");
   assert.match((await h.command("local-sandbox.stop", {})).error.message, /"sandbox"/);
 });
 
@@ -82,10 +93,32 @@ test("stop reports an engine error, and a second stop finishes what is left", as
   assert.match(first.error.message, /not fully released.*removal failed.*Run local-sandbox\.stop again/);
   assert.equal(h.record(id).state, "ended");
   assert.equal(h.instances()["sandbox-" + id].enabled, false);
-  assert.deepEqual((await h.command("local-sandbox.list")).output[0].problems.length, 1);
+  const [listed] = (await h.command("local-sandbox.list")).output;
+  assert.deepEqual([listed.sandbox, listed.state, listed.problems.length], [id, "ended", 1]);
   const second = await stop(h, id);
   assert.deepEqual(second.output, { sandbox: id, state: "deleted" }, JSON.stringify(second));
-  assertGone(h, id);
+  await assertNothingKept(h, id);
+});
+
+test("two stops of one sandbox at the same time: one releases it, the other says it is no longer listed", async t => {
+  const h = await harness(t);
+  const id = await h.start();
+  const [done, late] = (await Promise.all([stop(h, id), stop(h, id)])).sort((a, b) => Number(b.ok) - Number(a.ok));
+  assert.deepEqual(done.output, { sandbox: id, state: "deleted" }, JSON.stringify(done));
+  assert.match(late.error.message, NOT_LISTED(id));
+  await assertNothingKept(h, id);
+});
+
+test("a sandbox stopped while start waits for T3 is not kept, and that start fails without a cleanup problem", async t => {
+  const h = await harness(t);
+  h.t3.rowOf = { installed: false, status: "error", message: "Not found" };
+  const starting = h.command("local-sandbox.start", { target: SOURCE }, {}, { LOCAL_SANDBOX_READY_WAIT_MS: "3000" });
+  const id = await until("the instance is registered", () => Object.keys(h.instances()).find(key => key.startsWith("sandbox-"))?.slice("sandbox-".length));
+  assert.equal((await stop(h, id)).output?.state, "deleted");
+  const response = await starting;
+  assert.equal(response.ok, false);
+  assert.equal(response.stderr, "");
+  await assertNothingKept(h, id);
 });
 
 test("with T3 unreachable stop still removes the container and reports an error, and a later stop finishes", async t => {
@@ -101,6 +134,7 @@ test("with T3 unreachable stop still removes the container and reports an error,
   await h.t3.restart();
   const second = await stop(h, id);
   assert.equal(second.output?.state, "deleted", JSON.stringify(second));
+  await assertNothingKept(h, id);
   assert.deepEqual(h.t3.bindings("sandbox-" + id), []);
 });
 
@@ -121,10 +155,10 @@ test("disable returns at once and a detached release then stops every sandbox", 
   const disabled = await cli(["disable", "local-sandbox"]);
   assert.equal(disabled.code, 0, disabled.stderr);
   assert.equal(existsSync(join(h.bridge, "plugins", "local-sandbox")), false);
-  await until("both sandboxes are released", () => ids.every(id => h.record(id).state === "deleted"));
+  await until("both sandboxes are released", () => ids.every(id => !existsSync(h.recordFile(id))));
   for (const id of ids) {
-    assertGone(h, id);
-    assert.equal(h.instances()["sandbox-" + id].enabled, false);
+    await assertNothingKept(h, id);
+    await until("the release is logged", () => readFileSync(join(h.data, "release.log"), "utf8").includes(id + " deleted"));
     assert.match(readFileSync(join(h.data, "release.log"), "utf8"), new RegExp(id + " deleted"));
   }
 });
@@ -158,9 +192,7 @@ test("the reaper releases a sandbox whose deadline passed, whose lease is missin
   const result = await reap(h);
   assert.equal(result.code, 0, result.stderr);
   for (const [id, why] of [[expired, /lease has expired/], [unleased, /lease record is missing/], [killed, /container is not running/], [stuck, /lease has expired/]]) {
-    assert.equal(h.record(id).state, "deleted", id);
-    assertGone(h, id, id);
-    if (id !== stuck) assert.equal(h.instances()["sandbox-" + id].enabled, false);
+    await assertNothingKept(h, id, id);
     const lines = result.stdout.toString("utf8").split("\n").filter(line => line.includes(id));
     assert.equal(lines.length, 1, "one line for each sandbox: " + lines.join(" / "));
     assert.match(lines[0], why);
@@ -190,10 +222,9 @@ test("the reaper finishes a release that failed, skips one that is under way, an
   writeJson(join(h.data, "locks", held + ".release"), { pid: process.pid, start: Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]), boot: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), purpose: "test" });
   const beside = await reap(h);
   assert.deepEqual([beside.code, beside.stderr], [0, ""], "a release under way elsewhere is no failure");
-  assert.equal(h.record(failed).state, "deleted");
-  assertGone(h, failed);
+  await assertNothingKept(h, failed);
   assert.equal(h.record(held).state, "active");
   rmSync(join(h.data, "locks", held + ".release"));
   await reap(h);
-  assert.equal(h.record(held).state, "deleted");
+  await assertNothingKept(h, held);
 });

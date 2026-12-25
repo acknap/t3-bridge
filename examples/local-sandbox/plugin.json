@@ -8,8 +8,8 @@
   "entrySkill": "local-sandbox",
   "commands": {
     "local-sandbox.start": { "run": "bin/local-sandbox.mjs", "description": "Create a sandbox for one delegation, given as {\"target\": {\"providerInstanceId\", \"model\", \"options\"}}; returns {sandbox, target} with the target to delegate to", "timeoutMs": 600000 },
-    "local-sandbox.stop": { "run": "bin/local-sandbox.mjs", "description": "Release a sandbox and delete everything in it, given as {\"sandbox\": \"<id>\"}; safe to run again until it reports state deleted", "timeoutMs": 600000 },
-    "local-sandbox.list": { "run": "bin/local-sandbox.mjs", "description": "List every sandbox run with its state, provider instance, model, creation time and deadline" },
+    "local-sandbox.stop": { "run": "bin/local-sandbox.mjs", "description": "Release a sandbox and delete everything of it, given as {\"sandbox\": \"<id>\"}; after an error, run it again until it reports state deleted", "timeoutMs": 600000 },
+    "local-sandbox.list": { "run": "bin/local-sandbox.mjs", "description": "List every sandbox that exists, with its state, provider instance, model, creation time and deadline" },
     "local-sandbox.status": { "run": "bin/local-sandbox.mjs", "description": "Print this machine's free memory, swap, load, CPU count and disk space, and the number of active sandboxes", "timeoutMs": 60000 }
   },
   "hooks": {

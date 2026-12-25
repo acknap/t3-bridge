@@ -1,13 +1,14 @@
 // Releasing a sandbox. `stop`, the reaper, a failed start and the disable hook share it. It is a list of steps, each
 // recorded in the run record (`release`) once done; every step is tried even when an earlier one fails, and running the
-// release again does only what is left. The container goes whatever state T3 is in.
+// release again does only what is left. The container goes whatever state T3 is in. A release that has completed every
+// step deletes the provider instance and, last of all, the run record: nothing is kept for a finished sandbox.
 import { rmSync } from "node:fs";
 import { bridgeHome, checkId, delay, isObject, now, setting, signalProcess } from "./common.mjs";
 import { containerName, LABEL } from "./container.mjs";
 import { docker, dockerOk } from "./engine.mjs";
 import { removeLease } from "./lease.mjs";
 import { stopRelay } from "./relay.mjs";
-import { loadRun, providers, releaseLock, RELEASED, runDir, updateRun } from "./runs.mjs";
+import { loadRun, providers, releaseLock, removeRun, runDir, updateRun } from "./runs.mjs";
 import { detachSessions } from "./sessions.mjs";
 import { disableInstance, removeInstance } from "./settings.mjs";
 
@@ -34,11 +35,14 @@ async function stopProviders(id, home) {
   throw new Error("provider processes of sandbox " + id + " are still running: PID " + providers(id, home).map(process => process.pid).join(", "));
 }
 
-/** The steps of a release, in order; `remove` (a failed start) removes the provider instance instead of disabling it. */
+/**
+ * The steps of a release, in order. The provider instance is disabled first, so that T3 starts nothing more for it, and
+ * removed when every step is done; `remove` (a failed start, which handed its instance to no thread) removes it at once.
+ */
 function steps(id, { remove, home }) {
   return {
     // Before the provider ends, so that T3 records no provider error on a thread whose turn completed. It is the one step
-    // that needs T3; a failed start handed its instance to no thread.
+    // that needs T3.
     sessions: async record => {
       if (remove) return;
       for (const warning of await detachSessions(record)) process.stderr.write("Warning: " + warning + "\n");
@@ -56,7 +60,8 @@ function steps(id, { remove, home }) {
 
 /**
  * Runs the steps that are not done yet, under the run's release lock, which the caller holds. The data folder goes only
- * after everything that uses it has ended. Returns the problems; none means the release is complete.
+ * after everything that uses it has ended. Returns the problems; none means the release is complete and nothing of the
+ * sandbox is kept. With a problem the run record stays, so that the release can be run again.
  */
 async function release(id, options) {
   const { home } = options;
@@ -69,6 +74,13 @@ async function release(id, options) {
     catch (error) { problems.push(error.message); continue; }
     record = updateRun(id, "release record of sandbox " + id, current => ({ release: { ...current.release, [name]: now() } }), home);
   }
+  if (!problems.length) {
+    try {
+      removeInstance(record, home);
+      removeRun(id, home);
+      return problems;
+    } catch (error) { problems.push(error.message); }
+  }
   updateRun(id, "release record of sandbox " + id, { problems }, home);
   return problems;
 }
@@ -77,13 +89,12 @@ async function release(id, options) {
 export async function rollBack(id, error, home = bridgeHome()) {
   try {
     await releaseLock(id, "rollback of the start of sandbox " + id, async () => {
-      if (RELEASED.has(loadRun(id, home).state)) return;
       updateRun(id, "rollback record of sandbox " + id, { error: error.message }, home);
       const problems = await release(id, { remove: true, home });
       for (const problem of problems) process.stderr.write("Warning: cleanup of sandbox " + id + ": " + problem + "\n");
-      if (!problems.length) updateRun(id, "rollback record of sandbox " + id, { state: "rolled-back" }, home);
     }, home);
   } catch (failure) {
+    if (failure.code === "NO_RUN") return; // A stop or the reaper released it meanwhile.
     process.stderr.write("Warning: the start of sandbox " + id + " failed and was not rolled back: " + failure.message + "\n");
   }
 }
@@ -94,11 +105,9 @@ export async function stopRun(input, home = bridgeHome(), waitMs) {
   const id = checkId(input.sandbox);
   loadRun(id, home); // A run this machine knows, before any lock is taken for it.
   return releaseLock(id, "release of sandbox " + id, async () => {
-    const { state } = loadRun(id, home);
-    if (RELEASED.has(state)) return { sandbox: id, state, message: id + " was already released" };
+    loadRun(id, home); // Another release may have finished while this one waited for the lock.
     const problems = await release(id, { home });
     if (problems.length) throw new Error("the sandbox " + id + " is not fully released: " + problems.join("; ") + ". Run local-sandbox.stop again");
-    updateRun(id, "release record of sandbox " + id, { state: "deleted" }, home);
     return { sandbox: id, state: "deleted" };
   }, home, waitMs);
 }

@@ -82,9 +82,8 @@ export async function harness(t, { ready = true } = {}) {
       if (!response.ok) throw new Error(JSON.stringify(response));
       return response.output.sandbox;
     },
-    record: id => readJson(join(data, "runs", id + ".json")),
-    /** The one run whose id is not in `known`. */
-    newest: (known = []) => readdirSync(join(data, "runs")).filter(name => name.endsWith(".json")).map(name => name.slice(0, -5)).find(id => !known.includes(id)),
+    recordFile: id => join(data, "runs", id + ".json"),
+    record: id => readJson(h.recordFile(id)),
     instances: () => readJson(settingsPath).providerInstances,
   };
   if (ready) prepare(h);

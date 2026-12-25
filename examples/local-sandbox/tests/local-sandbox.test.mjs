@@ -204,7 +204,7 @@ function everythingSent(h) {
   return readFileSync(join(h.dockerRoot, "calls"), "utf8") + inputs.join("\n");
 }
 
-test("a failure at each step of start leaves no container, no instance, no data folder and no lease, and the state rolled-back", async t => {
+test("a failure at each step of start leaves no container, no instance, no run record, no data folder and no lease", async t => {
   const h = await harness(t);
   const steps = {
     "docker create fails after it made the container": { rule: { cmd: "create", after: true }, error: /Creating the container.*exit status 1/ },
@@ -214,7 +214,6 @@ test("a failure at each step of start leaves no container, no instance, no data 
     "T3 never lists the instance": { hide: true, env: { LOCAL_SANDBOX_READY_WAIT_MS: "600" }, error: /T3 did not list provider instance sandbox-sb_\w+ .*model-a/ },
     "T3 reports it logged out": { script: { status: "error", auth: { status: "unauthenticated" }, message: "Not logged in." }, error: /logged out.*Not logged in\..*template\.mjs/ },
   };
-  const known = [];
   for (const [name, { rule, hide, script, env, error }] of Object.entries(steps)) {
     if (rule) failDocker(h.dockerRoot, [rule]);
     h.t3.rowOf = hide ? { installed: false, status: "error", message: "Not found" } : script;
@@ -222,14 +221,11 @@ test("a failure at each step of start leaves no container, no instance, no data 
     h.t3.rowOf = undefined;
     assert.equal(response.ok, false, name);
     assert.match(response.error.message, error, name);
-    const id = h.newest(known);
-    known.push(id);
-    assert.equal(h.record(id).state, "rolled-back", name + ": " + JSON.stringify(h.record(id)));
-    assert.match(h.record(id).error, error, name);
+    assert.equal(response.stderr, "", name + ": the rollback had no problem");
     assert.deepEqual(entries(join(h.dockerRoot, "containers")), [], name);
     assert.deepEqual(Object.keys(h.instances()), ["src"], name);
-    assert.equal(existsSync(join(h.data, "runs", id)), false, name);
-    assert.deepEqual(entries(join(h.data, "leases")), [], name);
+    for (const folder of ["runs", "leases", "locks"]) assert.deepEqual(entries(join(h.data, folder)), [], name + ": " + folder);
+    assert.deepEqual((await h.command("local-sandbox.list")).output, [], name);
   }
 });
 

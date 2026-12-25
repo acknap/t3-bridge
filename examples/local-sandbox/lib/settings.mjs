@@ -70,7 +70,7 @@ export function setInstance(record, enabled, home) {
   }, home);
 }
 
-/** Disables the run's provider instance, if it exists; it keeps its row so its threads keep their provider's name. */
+/** Disables the run's provider instance, if it exists, so that T3 starts nothing more for it while it is released. */
 export function disableInstance(record, home) {
   edit(record.settingsPath, "provider instance retirement of sandbox " + record.sandbox, settings => {
     const current = settings.providerInstances?.[record.instance];
@@ -82,7 +82,7 @@ export function disableInstance(record, home) {
   }, home);
 }
 
-/** Removes the run's provider instance, if it exists: a start that failed never handed its target out. */
+/** Removes the run's provider instance, if it exists. */
 export function removeInstance(record, home) {
   edit(record.settingsPath, "provider instance removal of sandbox " + record.sandbox, settings => {
     const current = settings.providerInstances?.[record.instance];

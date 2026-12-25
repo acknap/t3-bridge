@@ -1,12 +1,12 @@
-// Run records: $T3_BRIDGE_HOME/data/local-sandbox/runs/<id>.json, which stay after a release, and the run's own folder
-// runs/<id>/ for its provider process records, its relay's identity, sockets and log, which a release deletes. The locks
+// Run records: $T3_BRIDGE_HOME/data/local-sandbox/runs/<id>.json, and the run's own folder runs/<id>/ for its provider
+// process records, its relay's identity, sockets and log. A completed release deletes both, the record last. The locks
 // are in locks/, so that a release can hold them while it deletes that folder. Files 0600, folders 0700.
-import { readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { checkId, dataDir, ensureDir, identity, isObject, readJson, runsDir, sameProcess, setting, withLock, writeAtomic } from "./common.mjs";
 
 export const ACTIVE = new Set(["starting", "active"]);
-/** States after which nothing is left to do for the run. */
+/** States of a finished run that an earlier version recorded; a release now deletes the record instead. */
 export const RELEASED = new Set(["deleted", "rolled-back"]);
 
 export const recordPath = (id, home) => join(runsDir(home), checkId(id) + ".json");
@@ -17,7 +17,7 @@ export function loadRun(id, home) {
   try {
     record = readJson(recordPath(id, home));
   } catch (error) {
-    if (error.code === "ENOENT") throw Object.assign(new Error("No sandbox " + id + " on this machine"), { code: "NO_RUN" });
+    if (error.code === "ENOENT") throw Object.assign(new Error("No sandbox " + id + " exists on this machine. A sandbox whose stop finished is no longer listed"), { code: "NO_RUN" });
     throw new Error(recordPath(id, home) + ": cannot be read: " + error.message);
   }
   if (!isObject(record) || record.sandbox !== id) throw new Error(recordPath(id, home) + ": not a run record for " + id);
@@ -56,6 +56,14 @@ export function updateRun(id, purpose, changes, home) {
     Object.assign(record, typeof changes === "function" ? changes(record) : changes);
     saveRun(record, home);
     return record;
+  }, home);
+}
+
+/** Deletes the run's folder and then its record, under the run lock, so that no update writes the record again. */
+export function removeRun(id, home) {
+  runLock(id, "removal of the record of sandbox " + id, () => {
+    rmSync(runDir(id, home), { recursive: true, force: true });
+    rmSync(recordPath(id, home), { force: true });
   }, home);
 }
 

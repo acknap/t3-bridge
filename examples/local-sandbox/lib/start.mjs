@@ -83,6 +83,8 @@ function newId() {
   }
 }
 
+const endedMeanwhile = id => new Error("The sandbox " + id + " was ended while it started; nothing more is started for it");
+
 /** `config` is the parsed plugin config (lib/config.mjs). */
 export async function start(input, config, pluginDir, targets) {
   const target = parseTarget(input);
@@ -129,14 +131,15 @@ export async function start(input, config, pluginDir, targets) {
     await ensureRelay(id);
     await waitForRelay(record);
     updateRun(id, "activation of sandbox " + id, current => {
-      if (!ACTIVE.has(current.state)) throw new Error("The sandbox " + id + " was ended while it started; nothing more is started for it");
+      if (!ACTIVE.has(current.state)) throw endedMeanwhile(id);
       return { state: "active" };
     });
     setInstance(record, true);
     await waitReady(record);
   } catch (error) {
     await rollBack(id, error);
-    throw error;
+    // No record any more: a stop or the reaper released the sandbox meanwhile.
+    throw error.code === "NO_RUN" ? endedMeanwhile(id) : error;
   }
   return { sandbox: id, target: { ...target, providerInstanceId: record.instance } };
 }

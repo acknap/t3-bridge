@@ -1,9 +1,9 @@
-// local-sandbox.list: every sandbox run this machine recorded.
+// local-sandbox.list: every sandbox that exists: one that is starting or running, or whose release has not finished.
 import { readLease } from "./lease.mjs";
-import { allRuns } from "./runs.mjs";
+import { allRuns, RELEASED } from "./runs.mjs";
 
 export function listRuns(home) {
-  return allRuns(home).map(record => {
+  return allRuns(home).filter(record => !RELEASED.has(record.state)).map(record => {
     const lease = readLease(record.sandbox, home);
     return {
       sandbox: record.sandbox,
