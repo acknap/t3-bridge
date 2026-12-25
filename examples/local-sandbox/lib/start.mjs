@@ -3,11 +3,12 @@ import { randomInt } from "node:crypto";
 import { chmodSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { copySetup, copyTemplate } from "./bootstrap.mjs";
-import { bridgeHome, delay, ensureDir, exists, instanceId, isObject, isText, now, setting, WRAPPER } from "./common.mjs";
+import { bridgeHome, COMMAND_NAME, delay, ensureDir, exists, instanceId, isObject, isText, now, setting, WRAPPER } from "./common.mjs";
 import { containerName, createArgs, LABEL, program, SOCKET_DIR } from "./container.mjs";
 import { docker, dockerOk } from "./engine.mjs";
+import { rebuildImage } from "./image.mjs";
 import { writeLease } from "./lease.mjs";
-import { requirePrerequisites, templateDir } from "./prereq.mjs";
+import { requireCommand, requireHost, templateDir } from "./prereq.mjs";
 import { ensureRelay } from "./relay.mjs";
 import { rollBack } from "./release.mjs";
 import { ACTIVE, recordPath, runDir, saveRun, updateRun } from "./runs.mjs";
@@ -47,8 +48,6 @@ export async function sourceInstance(instance, path, t3Port) {
   return { driver: row.driver, binaryPath: null };
 }
 
-const COMMAND = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
-
 /**
  * The command the wrapper runs in the sandbox: the base name of the source instance's binaryPath, else the bridge's
  * targets.providerCommands entry for its driver. A source that is itself a sandbox's instance is refused.
@@ -69,7 +68,7 @@ export function commandName(instance, source, targets, home = bridgeHome()) {
     command = commands[source.driver];
     origin = "providerCommands of T3 driver " + source.driver;
   }
-  if (!COMMAND.test(command)) throw new Error("The command " + JSON.stringify(command) + " from " + origin + " is not a plain command name");
+  if (!COMMAND_NAME.test(command)) throw new Error("The command " + JSON.stringify(command) + " from " + origin + " is not a plain command name");
   return command;
 }
 
@@ -93,7 +92,9 @@ export async function start(input, config, pluginDir, targets) {
     throw new Error("T3 driver " + source.driver + " runs inside T3's own process, not as a command of its own, so it cannot run in a sandbox; use a provider instance of another driver");
   }
   const cli = commandName(target.providerInstanceId, source, targets);
-  requirePrerequisites(config.image);
+  const noImage = requireHost(config.image);
+  requireCommand(cli, source.driver, targets);
+  if (noImage) await rebuildImage();
   const id = newId();
   const createdAt = Math.floor(Date.now() / 1000);
   const record = {

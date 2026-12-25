@@ -1,11 +1,12 @@
 // The four prerequisites of a sandbox. `host-setup.mjs check` prints a line for each: "<name>: ok", or what is missing
-// and the exact command that fixes it. `start` fails with the first line that is not ok.
-import { existsSync, readdirSync } from "node:fs";
+// and the exact command that fixes it. `start` fails with the first line that is not ok, except that it builds a missing
+// default image itself and asks for the command of its own driver in the template.
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bridgeHome, dataDir, hostPath, quote } from "./common.mjs";
+import { bridgeHome, dataDir, hostPath, isObject, quote } from "./common.mjs";
 import { DEFAULT_IMAGE } from "./config.mjs";
 import { NETWORK, SLICE } from "./container.mjs";
 import { docker, inDockerGroup } from "./engine.mjs";
@@ -47,21 +48,54 @@ function checkSetup() {
 const checkImage = image => docker(["image", "inspect", "--format", "{{.Id}}", image], { timeout: 30_000 }).status === 0 ? null
   : [image + " is missing", image === DEFAULT_IMAGE ? INSTALL() : "docker pull " + image];
 
-function checkTemplate(home) {
-  try { if (readdirSync(templateDir(home)).length) return null; } catch {}
-  return ["not prepared, so a sandbox would have no login", program("template.mjs")];
+/** The folders of the template that are on the PATH of a sandbox. */
+const COMMAND_FOLDERS = [".local/bin", ".npm-global/bin"];
+
+/** Whether the template holds `command`; a link counts, since its target may be a path of the sandbox. */
+export const holdsCommand = (command, home) => COMMAND_FOLDERS.some(folder => {
+  try { return Boolean(lstatSync(join(templateDir(home), folder, command))); }
+  catch { return false; }
+});
+
+function checkTemplate(commands) {
+  const absent = ["it holds no provider's command and login", program("setup.mjs")];
+  if (!COMMAND_FOLDERS.some(folder => { try { return readdirSync(join(templateDir(), folder)).length; } catch { return false; } })) return absent;
+  let names;
+  try { names = commands(); }
+  catch (error) { return ["not known, because t3-bridge did not name the providers' commands (" + error.message + ")", "t3-bridge call local-sandbox.logins"]; }
+  return names.some(name => holdsCommand(name)) ? null : absent;
 }
 
-/** The prerequisites in order, as {name, ok, line}. What only Docker can tell is not asked while Docker is not usable. */
-export function prerequisites(image, home) {
+const item = (name, problem) => ({ name, ok: !problem, line: name + ": " + (problem ? problem[0] + ". Run: " + problem[1] : "ok") });
+
+/** The prerequisites of the machine in order, as {name, ok, line}. What only Docker can tell is not asked while Docker is not usable. */
+export function hostPrerequisites(image) {
   const engine = checkDocker();
   const needsEngine = check => engine ? ["not known while Docker is not usable", engine[1]] : check();
-  const found = [["Docker", engine], ["Host setup", needsEngine(checkSetup)], ["Image", needsEngine(() => checkImage(image))], ["Template", checkTemplate(home)]];
-  return found.map(([name, problem]) => ({ name, ok: !problem, line: name + ": " + (problem ? problem[0] + ". Run: " + problem[1] : "ok") }));
+  return [item("Docker", engine), item("Host setup", needsEngine(checkSetup)), item("Image", needsEngine(() => checkImage(image)))];
 }
 
-/** Throws the line of the first prerequisite that is missing. */
-export function requirePrerequisites(image, home) {
-  const missing = prerequisites(image, home).find(item => !item.ok);
+/** All four prerequisites; `commands` returns the commands of T3's drivers, and is called only when the template holds any. */
+export function prerequisites(image, commands) {
+  return [...hostPrerequisites(image), item("Template", checkTemplate(commands))];
+}
+
+/** The commands of the drivers in the bridge's targets. */
+export const driverCommands = targets => Object.values(isObject(targets?.providerCommands) ? targets.providerCommands : {});
+
+/** Throws the line of the first prerequisite of the machine that is missing. A missing default image is no error: then it returns true, and the caller builds it. */
+export function requireHost(image) {
+  const missing = hostPrerequisites(image).find(item => !item.ok);
+  if (missing?.name === "Image" && image === DEFAULT_IMAGE) return true;
   if (missing) throw new Error(missing.line);
+  return false;
+}
+
+/** Throws unless the template holds `command`, which `start` would run for `driver`. */
+export function requireCommand(command, driver, targets) {
+  if (holdsCommand(command)) return;
+  const known = targets?.providerCommands?.[driver] === command && isObject(targets.providerSetup?.[driver]);
+  throw new Error("Template: it holds no " + command + " command for T3 driver " + driver + (known
+    ? ". Run: t3-bridge call local-sandbox.setup '{\"driver\": \"" + driver + "\", \"login\": \"<id>\", \"secretFile\": \"<path>\"}' (t3-bridge call local-sandbox.logins lists the logins), or in a terminal: " + program("setup.mjs")
+    : ", and local-sandbox.setup has no data to install it. Run: " + program("template.mjs") + " and install and log in to it there"));
 }

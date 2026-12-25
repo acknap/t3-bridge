@@ -5,9 +5,9 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { dockerCalls, failDocker, hostCalls } from "./fakes.mjs";
-import { collect, entries, harness, plugin, readJson, UNITS } from "./harness.mjs";
+import { addCommand, collect, entries, harness, plugin, readJson, UNITS } from "./harness.mjs";
 
-const setup = (h, action, node = []) => collect(process.execPath, [...node, join(plugin, "bin", "host-setup.mjs"), action], { env: h.env });
+const setup = (h, action, node = [], ...options) => collect(process.execPath, [...node, join(plugin, "bin", "host-setup.mjs"), action, ...options], { env: h.env });
 const unit = (h, name) => readFileSync(join(h.hostRoot, "etc", "systemd", "system", name), "utf8");
 const SCRIPT = h => join(h.hostRoot, "usr", "local", "lib", "t3-sandbox", "firewall.sh");
 const GIB = 2 ** 30;
@@ -29,7 +29,7 @@ test("install writes the units, the slice for this machine's memory and the fire
   assert.equal(first.code, 0, first.stderr);
   const after = (await setup(h, "check")).stdout.toString("utf8").trimEnd().split("\n");
   assert.deepEqual(after.slice(0, 3), ["Docker: ok", "Host setup: ok", "Image: ok"]);
-  assert.match(after[3], /^Template: .* Run: .*template\.mjs$/);
+  assert.match(after[3], /^Template: .* Run: .*\/setup\.mjs$/);
   assert.ok(first.stdout.toString("utf8").trimEnd().endsWith(after[3]), "install ends with the next step");
 
   // 8 GiB: half and three quarters of the memory are above 8 - 6 and 8 - 4 GiB.
@@ -103,6 +103,7 @@ test("uninstall removes everything install made, leaves Docker and the template,
   assert.equal((await setup(h, "install")).code, 0);
   mkdirSync(join(h.data, "template"), { recursive: true });
   writeFileSync(join(h.data, "template", "login"), "x");
+  addCommand(h, "fakecli");
   const id = await h.start();
   const refused = await setup(h, "uninstall");
   assert.equal(refused.code, 1);
@@ -149,6 +150,41 @@ test("the setup script refuses to run as root, and install stops when Docker is 
   assert.match(usage.stderr, /install \| check \| uninstall/);
 });
 
+test("with --password-file every sudo reads the password from that file; without it the calls are as before", async t => {
+  const h = await harness(t, { ready: false });
+  // A sudo that needs a password: it takes one line of its input, and only with -S.
+  const sudo = join(h.tools, "sudo"), log = join(h.root, "passwords");
+  writeFileSync(sudo, `#!/bin/sh
+printf '%s\\n' "sudo $*" >> "$FAKE_HOST_ROOT/host-calls"
+[ "$1" = -S ] && [ "$2" = -p ] && [ -z "$3" ] || { echo "sudo: a terminal is required to read the password" >&2; exit 1; }
+shift 3
+IFS= read -r password; printf '%s\\n' "$password" >> "${log}"
+[ "$password" = "the sudo password" ] || { echo "sudo: 1 incorrect password attempt" >&2; exit 1; }
+FAKE_SUDO=1 exec "$@"
+`);
+  const file = join(h.root, "password"), wrong = join(h.root, "wrong");
+  writeFileSync(file, "the sudo password\n");
+  writeFileSync(wrong, "something else\n");
+  const installed = await setup(h, "install", [], "--password-file", file);
+  assert.equal(installed.code, 0, installed.stderr);
+  const calls = hostCalls(h.hostRoot).filter(call => call.startsWith("sudo "));
+  assert.ok(calls.length >= 10 && calls.every(call => call.startsWith("sudo -S -p  ")), calls.join("\n"));
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), calls.map(() => "the sudo password"));
+  assert.equal((installed.stdout + installed.stderr + calls.join("\n")).includes("the sudo password"), false);
+  assert.equal(readFileSync(file, "utf8"), "the sudo password\n");
+  assert.equal((await setup(h, "uninstall", [], "--password-file", file)).code, 0);
+  const refused = await setup(h, "install", [], "--password-file", wrong);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /incorrect password/);
+  assert.equal((await setup(h, "install", [], "--password-file", join(h.root, "none"))).code, 1);
+
+  const before = hostCalls(h.hostRoot).length;
+  assert.equal((await setup(h, "install")).code, 1);
+  assert.match(hostCalls(h.hostRoot)[before], /^(systemctl|sudo install -D )/);
+  assert.ok(hostCalls(h.hostRoot).slice(before).every(call => !call.includes("-S")));
+  for (const options of [["--password-file"], ["--password", file], ["--password-file", file, "more"]]) assert.equal((await setup(h, "install", [], ...options)).code, 2, options.join(" "));
+});
+
 // The template command -----------------------------------------------------------------------------------------------
 
 const template = (h, input) => collect(process.execPath, [join(plugin, "bin", "template.mjs")], { env: h.env, input });
@@ -172,7 +208,7 @@ test("the template command runs commands from its input in a template container 
   assert.equal(args.includes("--mount") || args.some(arg => arg.startsWith("t3-bridge.local-sandbox=")), false);
 
   // A second run goes on from the template; one that fails changes nothing.
-  assert.equal((await template(h, "test -s .config/t3-sandbox/env\necho two > second\n")).code, 0);
+  assert.equal((await template(h, "test -s .config/t3-sandbox/env\necho two > second\nmkdir -p .local/bin\ntouch .local/bin/fakecli\n")).code, 0);
   assert.deepEqual([readFileSync(join(dir, "second"), "utf8"), existsSync(join(dir, ".config", "t3-sandbox", "env"))], ["two\n", true]);
   const failing = await template(h, "echo three > second\nfalse\necho four > second\n");
   assert.notEqual(failing.code, 0);

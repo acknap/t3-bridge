@@ -4,7 +4,7 @@ import { cpus } from "node:os";
 import { hostPath } from "./common.mjs";
 import { LABEL } from "./container.mjs";
 import { docker } from "./engine.mjs";
-import { prerequisites } from "./prereq.mjs";
+import { hostPrerequisites } from "./prereq.mjs";
 
 const MIB = 2 ** 20;
 
@@ -17,7 +17,7 @@ export function status(config) {
   const [root, running] = [["info", "--format", "{{.DockerRootDir}}"], ["ps", "--filter", "label=" + LABEL, "--filter", "status=running", "--format", "{{.Names}}"]]
     .map(args => docker(args, { timeout: 30_000 }));
   if (root.status !== 0 || running.status !== 0) {
-    const [engine] = prerequisites(config.image);
+    const [engine] = hostPrerequisites(config.image);
     throw new Error(engine.ok ? "Docker gave no answer: " + (root.stderr || running.stderr).trim().slice(0, 300) : engine.line);
   }
   const memory = meminfo();

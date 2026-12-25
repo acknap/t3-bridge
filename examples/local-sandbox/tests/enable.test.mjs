@@ -59,7 +59,12 @@ test("local-sandbox passes plugin check without an engine call, and enable by na
   call(["install"]);
   writeJson(join(state, "targets.json"), { skillFolders: ["~/.agentrc/skills", "~/.other/skills"], instructionFiles: ["~/.agentrc/INSTRUCTIONS.md", "~/.other/RULES.md"] });
   const before = snapshot(home).filter(([file]) => !file.startsWith("/bridge"));
-  assert.equal(call(["enable", "local-sandbox"], { cwd: elsewhere }).stdout, "Enabled local-sandbox\n");
+  const enabled = call(["enable", "local-sandbox"], { cwd: elsewhere });
+  assert.equal(enabled.stdout, "Enabled local-sandbox\n");
+  // The plugin.enabled hook only reads: it asks the engine and systemd, and names the setup on one line.
+  assert.match(enabled.stderr, /^local-sandbox: .* Run: \S*\/bin\/setup\.mjs\n$/);
+  const calls = readFileSync(record, "utf8");
+  for (const line of calls.trim().split("\n")) assert.match(line, /^(docker (version|network inspect|image inspect)|systemctl is-(enabled|active)) /);
   const copy = join(state, "plugins", "local-sandbox");
   assert.deepEqual(snapshot(copy), snapshot(plugin));
   assert.equal(call(["list"]).stdout, "local-sandbox\talways\tenabled\t" + copy + "\n");
@@ -74,5 +79,5 @@ test("local-sandbox passes plugin check without an engine call, and enable by na
   assert.deepEqual(snapshot(home).filter(([file]) => !file.startsWith("/bridge")), before);
   assert.equal(existsSync(copy), false);
   assert.match(call(["list"]).stdout, /No plugins enabled/);
-  assert.equal(existsSync(record), false, "enable, list and disable without a run called the engine or a host tool");
+  assert.equal(readFileSync(record, "utf8"), calls, "list and disable without a run called the engine or a host tool");
 });

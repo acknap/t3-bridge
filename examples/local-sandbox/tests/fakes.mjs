@@ -2,6 +2,9 @@
 // calls, a `t3` CLI, a provider CLI for the sandboxes, and a T3 server (WebSocket RPC, MCP endpoint and its state
 // database). Nothing here reaches Docker, systemd, sudo or a real T3.
 //
+// `t3-bridge` runs this plugin's own commands with the targets of FAKE_BRIDGE_TARGETS, a JSON file. In the containers,
+// `gh` knows one account and accepts every token but "bad"; the tests' fake providers are described at FAKE_PROVIDER.
+//
 // A container is the folder FAKE_DOCKER_ROOT/containers/<name>. `docker exec` runs its command there: in arguments,
 // /home/agent, /workspace and the socket mount stand for the container's `home`, `workspace` and the mount's source, and
 // every folder of FAKE_DOCKER_COORD (this machine's home, separated by ":") for a folder under the container's `coord`,
@@ -71,7 +74,7 @@ function mapped(name, value) {
   const escaped = pairs.map(([from]) => from.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&")).join("|");
   return value.replace(new RegExp(escaped, "g"), found => pairs.find(([from]) => from === found)[1]);
 }
-const inside = (name, env = {}) => ({ HOME: join(dir(name), "home"), PATH: join(root, "sandboxtools") + ":" + process.env.PATH, LANG: "C",
+const inside = (name, env = {}) => ({ HOME: join(dir(name), "home"), PATH: join(dir(name), "home", ".npm-global", "bin") + ":" + join(root, "sandboxtools") + ":" + process.env.PATH, LANG: "C",
   FAKE_PORT_SHIFT: process.env.FAKE_PORT_SHIFT ?? "0", ...env });
 
 switch (args[0]) {
@@ -256,6 +259,66 @@ process.stdin.on("data", data => {
 process.stdin.on("end", () => { if (!port && !args.includes("--stay")) process.exit(0); });
 `;
 
+// The bridge's CLI, for the plugin's own commands: `t3-bridge call local-sandbox.<name> [json]`.
+const FAKE_BRIDGE = String.raw`#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const [verb, name, input = "{}"] = process.argv.slice(2);
+if (verb !== "call") process.exit(9);
+const dir = process.env.FAKE_PLUGIN_DIR;
+const request = { apiVersion: 1, type: "command", name, plugin: { id: "local-sandbox", dir, config: {} }, targets: JSON.parse(readFileSync(process.env.FAKE_BRIDGE_TARGETS, "utf8")), input: JSON.parse(input) };
+const { stdout } = spawnSync(process.execPath, [dir + "/bin/local-sandbox.mjs"], { input: JSON.stringify(request), encoding: "utf8", stdio: ["pipe", "pipe", "inherit"] });
+const response = JSON.parse(stdout);
+if (!response.ok) { console.error("t3-bridge: " + response.error.message); process.exit(1); }
+console.log(JSON.stringify(response.output));
+`;
+
+// Fake commands of a template container. Each appends what it was called with to $HOME/steps.log, and what it read from
+// its input only as a length, so a test can compare the order of the steps and find a secret where it does not belong.
+const FAKE_GH = String.raw`#!/usr/bin/env node
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2), home = process.env.HOME, hosts = join(home, ".config", "gh", "hosts.yml");
+appendFileSync(join(home, "steps.log"), "gh " + args.join(" ") + "\n");
+if (args[0] === "auth" && args[1] === "login" && args.includes("--with-token")) {
+  const token = readFileSync(0, "utf8").trim();
+  if (token.startsWith("bad")) { console.error("error validating token " + token + ": HTTP 401: Bad credentials"); process.exit(1); }
+  mkdirSync(join(hosts, ".."), { recursive: true });
+  writeFileSync(hosts, token);
+} else if (args.join(" ") === "auth setup-git") process.exit(existsSync(hosts) ? 0 : 1);
+else if (args.join(" ") === "api user") {
+  if (existsSync(join(home, "no-account"))) { console.error("gh: HTTP 502"); process.exit(1); }
+  console.log(JSON.stringify({ login: "sam", id: 42, name: "Sam Example", email: null }));
+} else process.exit(9);
+`;
+
+/**
+ * The text of a fake provider command: `--version`, `--login` (keeps its input as the login), and `--check <name>`, which
+ * succeeds when the variable <name>, or for <name> "stored" that login, starts with "good", and else refuses it as real ones do:
+ * it repeats the key it was given.
+ */
+export const FAKE_PROVIDER = String.raw`#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+const [action, name] = process.argv.slice(2), self = basename(process.argv[1]), stored = join(process.env.HOME, "." + self + "-login");
+appendFileSync(join(process.env.HOME, "steps.log"), self + " " + process.argv.slice(2).join(" ") + (process.env.EXTRA ? " EXTRA=" + process.env.EXTRA : "") + "\n");
+if (action === "--version") console.log("\n" + self + " 1.2.3");
+else if (action === "--login") {
+  const key = readFileSync(0, "utf8").trim();
+  if (key.startsWith("malformed")) { console.error("malformed key " + key); process.exit(1); }
+  writeFileSync(stored, key);
+} else {
+  const key = name === "stored" ? readFileSync(stored, "utf8") : process.env[name] ?? "";
+  if (key.startsWith("good")) console.log("OK");
+  else { console.log(JSON.stringify({ is_error: true, result: "\u001b[31m401\u001b[0m: the provider refused " + key, cost: 0 })); process.exit(1); }
+}
+`;
+
+/** A shell command that installs FAKE_PROVIDER as `name`, as `npm install -g` or an install script would. */
+export const installProvider = (name, folder = ".npm-global/bin") =>
+  "echo install " + name + ' >> "$HOME/steps.log"; mkdir -p "$HOME/' + folder + '" && printf %s ' + Buffer.from(FAKE_PROVIDER).toString("base64") +
+  ' | base64 -d > "$HOME/' + folder + "/" + name + '" && chmod +x "$HOME/' + folder + "/" + name + '"';
+
 function executable(path, text) {
   writeFileSync(path, text);
   chmodSync(path, 0o755);
@@ -263,8 +326,9 @@ function executable(path, text) {
 
 export function installFakes({ tools, dockerRoot, hostRoot, t3Root, sessionToken, clis = ["fakecli"] }) {
   for (const dir of [tools, dockerRoot, hostRoot, join(dockerRoot, "sandboxtools"), t3Root]) mkdirSync(dir, { recursive: true });
-  for (const [name, text] of Object.entries({ docker: FAKE_DOCKER, sg: FAKE_SG, sudo: FAKE_SUDO, systemctl: FAKE_SYSTEMCTL, iptables: FAKE_IPTABLES, ip6tables: FAKE_IPTABLES, t3: FAKE_T3_CLI })) executable(join(tools, name), text);
+  for (const [name, text] of Object.entries({ docker: FAKE_DOCKER, sg: FAKE_SG, sudo: FAKE_SUDO, systemctl: FAKE_SYSTEMCTL, iptables: FAKE_IPTABLES, ip6tables: FAKE_IPTABLES, t3: FAKE_T3_CLI, "t3-bridge": FAKE_BRIDGE })) executable(join(tools, name), text);
   symlinkSync(process.execPath, join(tools, "node"));
+  executable(join(dockerRoot, "sandboxtools", "gh"), FAKE_GH);
   for (const name of clis) executable(join(dockerRoot, "sandboxtools", name), FAKE_CLI);
   writeFileSync(join(t3Root, "session-token"), sessionToken + "\n");
 }
