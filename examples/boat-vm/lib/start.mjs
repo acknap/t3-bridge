@@ -127,15 +127,18 @@ export async function start(input, config, pluginDir, targets) {
     await waitReady(record);
   } catch (error) {
     await rollBack(vm, error);
-    throw error;
+    // No record any more: a stop released the run meanwhile.
+    throw error.code === "NO_RUN" ? endedMeanwhile(vm) : error;
   }
   return { vm, target: { ...target, providerInstanceId: record.instance } };
 }
 
+const endedMeanwhile = vm => new Error("The run " + vm + " was ended while it started; nothing more is started for it");
+
 /** Saves `changes` to the starting run's record, unless a stop has ended the run meanwhile. */
 function saveWhileStarting(vm, step, changes) {
   updateRun(vm, step + " of run " + vm, current => {
-    if (!ACTIVE.has(current.state)) throw new Error("The run " + vm + " was ended while it started; nothing more is started for it");
+    if (!ACTIVE.has(current.state)) throw endedMeanwhile(vm);
     return changes;
   });
 }

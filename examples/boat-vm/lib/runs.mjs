@@ -1,11 +1,12 @@
-// Run records: $T3_BRIDGE_HOME/data/boat-vm/runs/<vm>.json, and the run's own folder runs/<vm>/ for its locks, its
-// provider process records, its relay's identity, control socket and log. Files 0600, folders 0700.
-import { readdirSync, readFileSync, unlinkSync } from "node:fs";
+// Run records: $T3_BRIDGE_HOME/data/boat-vm/runs/<vm>.json, and the run's own folder runs/<vm>/ for its provider process
+// records, its relay's identity, control socket and log. A completed release deletes both, the record last. The locks
+// are in locks/, so that a release can hold them while it deletes that folder. Files 0600, folders 0700.
+import { readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { checkVm, ensureDir, identity, isObject, readJson, runsDir, sameProcess, setting, withLock, writeAtomic } from "./common.mjs";
+import { checkVm, dataDir, ensureDir, identity, isObject, readJson, runsDir, sameProcess, setting, withLock, writeAtomic } from "./common.mjs";
 
 export const ACTIVE = new Set(["starting", "active"]);
-/** States after which nothing is left to do for the run. */
+/** States of a finished run that an earlier version recorded; a release now deletes the record instead. */
 export const RELEASED = new Set(["deleted", "rolled-back"]);
 
 export const recordPath = (vm, home) => join(runsDir(home), checkVm(vm) + ".json");
@@ -16,7 +17,7 @@ export function loadRun(vm, home) {
   try {
     record = readJson(recordPath(vm, home));
   } catch (error) {
-    if (error.code === "ENOENT") throw Object.assign(new Error("No boat-vm run " + vm + " on this machine"), { code: "NO_RUN" });
+    if (error.code === "ENOENT") throw Object.assign(new Error("No VM " + vm + " exists on this machine. A VM whose stop finished is no longer listed"), { code: "NO_RUN" });
     throw new Error(recordPath(vm, home) + ": cannot be read: " + error.message);
   }
   if (!isObject(record) || record.vm !== vm) throw new Error(recordPath(vm, home) + ": not a run record for " + vm);
@@ -40,12 +41,12 @@ export function allRuns(home) {
 
 /** The run's short lock: record reads and writes, provider admission and launch, relay start, retirement. */
 export function runLock(vm, purpose, fn, home) {
-  return withLock(join(ensureDir(runDir(vm, home)), "run.lock"), purpose, setting("RUN_LOCK", 10_000), fn);
+  return withLock(join(dataDir(home), "locks", checkVm(vm) + ".run"), purpose, setting("RUN_LOCK", 10_000), fn);
 }
 
 /** The run's release lock, held by a stop or a rollback for its whole release, across waits and Boat calls. */
 export function releaseLock(vm, purpose, fn, home) {
-  return withLock(join(ensureDir(runDir(vm, home)), "release.lock"), purpose, setting("RELEASE_LOCK", 240_000), fn);
+  return withLock(join(dataDir(home), "locks", checkVm(vm) + ".release"), purpose, setting("RELEASE_LOCK", 240_000), fn);
 }
 
 /** Reads the saved record under the run lock, applies `changes` (an object or a function of the record) and saves it. */
@@ -55,6 +56,14 @@ export function updateRun(vm, purpose, changes, home) {
     Object.assign(record, typeof changes === "function" ? changes(record) : changes);
     saveRun(record, home);
     return record;
+  }, home);
+}
+
+/** Deletes the run's folder and then its record, under the run lock, so that no update writes the record again. */
+export function removeRun(vm, home) {
+  runLock(vm, "removal of the record of run " + vm, () => {
+    rmSync(runDir(vm, home), { recursive: true, force: true });
+    rmSync(recordPath(vm, home), { force: true });
   }, home);
 }
 

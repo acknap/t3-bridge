@@ -4,7 +4,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { dataDir, isObject, RUN_ENV, withLock, writeAtomic } from "./common.mjs";
+import { dataDir, INSTANCE_PREFIX, isObject, RUN_ENV, VM_ID, withLock, writeAtomic } from "./common.mjs";
 
 export function settingsPath() {
   return join(process.env.T3CODE_HOME || join(homedir(), ".t3"), "userdata", "settings.json");
@@ -70,7 +70,7 @@ export function setInstance(record, enabled, home) {
   }, home);
 }
 
-/** Disables the run's provider instance, if it exists; it keeps its row so its threads keep their provider's name. */
+/** Disables the run's provider instance, if it exists, so that T3 starts nothing more for it while it is released. */
 export function disableInstance(record, home) {
   edit(record.settingsPath, "provider instance retirement of run " + record.vm, settings => {
     const current = settings.providerInstances?.[record.instance];
@@ -82,7 +82,7 @@ export function disableInstance(record, home) {
   }, home);
 }
 
-/** Removes the run's provider instance, if it exists: a start that failed never handed its target out. */
+/** Removes the run's provider instance, if it exists. */
 export function removeInstance(record, home) {
   edit(record.settingsPath, "provider instance removal of run " + record.vm, settings => {
     const current = settings.providerInstances?.[record.instance];
@@ -91,4 +91,19 @@ export function removeInstance(record, home) {
     delete settings.providerInstances[record.instance];
     return true;
   }, home);
+}
+
+/** Removes, in one write, every provider instance boat-vm created whose run is `stale(vm)`; returns how many. */
+export function removeStaleInstances(path, stale, home) {
+  let count = 0;
+  edit(path, "removal of the provider instances of finished runs", settings => {
+    for (const [key, entry] of Object.entries(settings.providerInstances ?? {})) {
+      const vm = key.startsWith(INSTANCE_PREFIX) ? key.slice(INSTANCE_PREFIX.length) : "";
+      if (!VM_ID.test(vm) || !owned(entry, vm) || !stale(vm)) continue;
+      delete settings.providerInstances[key];
+      count++;
+    }
+    return count > 0;
+  }, home);
+  return count;
 }

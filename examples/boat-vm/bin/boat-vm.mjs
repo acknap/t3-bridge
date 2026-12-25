@@ -2,6 +2,7 @@
 // Every boat-vm.* command: reads the bridge's JSON request on stdin, writes one JSON response line.
 import { readFileSync } from "node:fs";
 import { isPluginCheck } from "../lib/common.mjs";
+import { removeLeftovers } from "../lib/leftovers.mjs";
 import { listRuns } from "../lib/list.mjs";
 import { stopRun } from "../lib/release.mjs";
 import { start } from "../lib/start.mjs";
@@ -15,11 +16,12 @@ async function run(request) {
   }
   if (name === "boat-vm.list") return listRuns();
   if (isPluginCheck()) return { check: true, message: name + " created and deleted no VM under plugin check" };
+  removeLeftovers();
   if (name === "boat-vm.start") return start(request.input, request.plugin?.config, request.plugin?.dir, request.targets);
   return stopRun(request.input);
 }
 
-/** `boat-vm.mjs release-all` (started by the plugin.disabled hook): boat-vm.stop for every run not yet released. */
+/** `boat-vm.mjs release-all` (started by the plugin.disabled hook): boat-vm.stop for every run not yet released, then leftovers. */
 async function releaseAll() {
   const { allRuns, RELEASED } = await import("../lib/runs.mjs");
   const line = message => process.stdout.write(new Date().toISOString() + " " + message + "\n");
@@ -33,6 +35,7 @@ async function releaseAll() {
       line(vm + " not released: " + error.message);
     }
   }
+  removeLeftovers();
 }
 
 if (process.argv[2] === "release-all") {

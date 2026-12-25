@@ -36,7 +36,8 @@ export function checkVm(vm) {
   return vm;
 }
 
-export const instanceId = vm => "boat-" + checkVm(vm);
+export const INSTANCE_PREFIX = "boat-";
+export const instanceId = vm => INSTANCE_PREFIX + checkVm(vm);
 export const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** Creates `dir` and its missing parents with mode 0700. */

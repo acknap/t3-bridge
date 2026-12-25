@@ -79,6 +79,16 @@ async function harness(t, { settings } = {}) {
   return h;
 }
 
+/** Whether nothing is kept on this machine for run `vm`: no provider instance, record, run folder, lock or list row. */
+async function assertNothingKept(h, vm, what = vm) {
+  assert.equal(Object.hasOwn(instances(h), "boat-" + vm), false, what + ": provider instance");
+  assert.equal(existsSync(runFile(h, vm)), false, what + ": run record");
+  assert.equal(existsSync(runFile(h, vm).slice(0, -".json".length)), false, what + ": run folder");
+  const locks = join(h.bridge, "data", "boat-vm", "locks");
+  assert.deepEqual(existsSync(locks) ? readdirSync(locks).filter(name => name.includes(vm)) : [], [], what + ": locks");
+  assert.equal((await h.command("boat-vm.list")).output.some(run => run.vm === vm), false, what + ": listed");
+}
+
 // Input, config and the command name ------------------------------------------------------------------------------
 
 test("boat-vm.start refuses a missing environment, an unknown command or source, or an invalid target, before any Boat call", async t => {
@@ -157,7 +167,9 @@ test("boat-vm.start creates the VM with the decided boat new call and records th
   const h = await harness(t);
   writeFileSync(join(h.boatRoot, "next-id"), "bx_create1");
   failBoat(h.boatRoot, [{ cmd: "ssh", status: 7, times: 100 }]);
-  const response = await h.command("boat-vm.start", { target: SOURCE });
+  // Boat does not confirm the deletion of the rollback, so the record stays.
+  writeFileSync(join(h.boatRoot, "delete-status"), "pending");
+  const response = await h.command("boat-vm.start", { target: SOURCE }, {}, { BOAT_VM_DELETE_WAIT_MS: "0" });
   assert.equal(response.ok, false);
   const calls = boatCalls(h.boatRoot);
   const created = calls.filter(call => call.args[0] === "new");
@@ -176,6 +188,7 @@ test("boat-vm.start creates the VM with the decided boat new call and records th
   assert.equal(record.model, "model-a");
   assert.equal(record.driver, "fakedriver");
   assert.match(record.created, /^\d{4}-\d\d-\d\dT/);
+  assert.equal(record.state, "ended");
   assert.equal(mode(join(runs, "bx_create1.json")), 0o600);
   for (const dir of [join(h.bridge, "data", "boat-vm"), runs, join(runs, "bx_create1")]) assert.equal(mode(dir), 0o700, dir);
 });
@@ -185,7 +198,8 @@ test("boat-vm.start finds a VM by its name when boat new prints no ID, and fails
   writeFileSync(join(h.boatRoot, "next-id"), "bx_byname");
   writeFileSync(join(h.boatRoot, "new-noid"), "");
   failBoat(h.boatRoot, [{ cmd: "ssh", status: 7, times: 100 }]);
-  await h.command("boat-vm.start", { target: SOURCE });
+  writeFileSync(join(h.boatRoot, "delete-status"), "pending");
+  await h.command("boat-vm.start", { target: SOURCE }, {}, { BOAT_VM_DELETE_WAIT_MS: "0" });
   assert.ok(boatCalls(h.boatRoot).some(call => call.args[0] === "list" && call.args.includes("--json")));
   assert.equal(readJson(join(h.bridge, "data", "boat-vm", "runs", "bx_byname.json")).vm, "bx_byname");
 
@@ -339,15 +353,13 @@ test("boat-vm.start waits for T3's finished check and fails and rolls back when 
       assert.equal(h.t3.polls.get("boat-" + vm), 1, name);
     }
     assert.ok(existsSync(join(h.boatRoot, vm, "gone")), name + ": VM deleted");
-    assert.equal(Object.hasOwn(instances(h), "boat-" + vm), false, name + ": no instance");
-    const record = readJson(runFile(h, vm));
-    assert.equal(record.state, "rolled-back", name);
-    assert.match(record.rollback.error, error, name);
+    assert.equal(response.stderr, "", name + ": the rollback had no problem");
+    await assertNothingKept(h, vm, name);
   }
   assert.equal(boatCalls(h.boatRoot).some(call => call.args[0] === "ssh" && /login/.test(call.args[2])), false, "no login command runs on a VM");
 });
 
-test("a failure at each step of boat-vm.start deletes the VM, removes the instance and records the rollback", { skip: process.getuid() === 0 }, async t => {
+test("a failure at each step of boat-vm.start deletes the VM, its instance, its record and its run folder", { skip: process.getuid() === 0 }, async t => {
   const h = await harness(t);
   const userdata = join(h.settingsPath, "..");
   const steps = {
@@ -367,12 +379,8 @@ test("a failure at each step of boat-vm.start deletes the VM, removes the instan
     assert.equal(response.ok, false, step);
     assert.match(response.error.message, error, step);
     assert.ok(existsSync(join(h.boatRoot, vm, "gone")), step + ": VM deleted");
-    assert.equal(Object.hasOwn(instances(h), "boat-" + vm), false, step + ": no instance");
-    const record = readJson(runFile(h, vm));
-    assert.equal(record.state, "rolled-back", step + ": " + JSON.stringify(record));
-    assert.match(record.rollback.error, error, step);
-    assert.equal(record.deletion.status, "confirmed", step);
-    assert.equal(record.retirement.status, "done", step + ": " + JSON.stringify(record.retirement));
+    assert.equal(response.stderr, "", step + ": the rollback had no problem");
+    await assertNothingKept(h, vm, step);
   }
 });
 
@@ -1062,8 +1070,10 @@ test("the VM script sends the name, its folder and the input, and passes stdout 
 // Step 8: stop and list --------------------------------------------------------------------------------------------
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** What `stop` says about a VM this machine has no record of. */
+const NOT_LISTED = vm => new RegExp("^No VM " + vm + " exists on this machine\\. .*finished is no longer listed$");
 
-test("boat-vm.stop detaches the run's sessions, retires it, deletes the VM and confirms the deletion; a second stop changes nothing", async t => {
+test("boat-vm.stop detaches the run's sessions, retires it, deletes the VM, confirms the deletion and keeps nothing; a second stop says the VM is no longer listed", async t => {
   const h = await harness(t);
   await startRun(h, "bx_stop1");
   const provider = await liveProvider(t, h, "bx_stop1", "thread-1");
@@ -1071,30 +1081,26 @@ test("boat-vm.stop detaches the run's sessions, retires it, deletes the VM and c
   h.t3.bind("boat-bx_stop1", "session-old", ["thread-3"], "stopped");
   h.t3.bind("src", "session-src", ["thread-9"]);
   const relay = readJson(join(h.bridge, "data", "boat-vm", "runs", "bx_stop1", "relay.pid")).pid;
-  const entry = instances(h)["boat-bx_stop1"];
   const response = await h.command("boat-vm.stop", { vm: "bx_stop1" });
   assert.equal(response.ok, true, JSON.stringify(response));
   const detaches = h.t3.rpcs.filter(call => call.tag === "orchestration.dispatchCommand").map(call => call.payload);
   assert.deepEqual(detaches.map(op => [op.type, op.threadId, op.providerSessionId, op.reason]).sort(),
     [["provider-session.detach", "thread-1", "session-1", "client-requested"], ["provider-session.detach", "thread-2", "session-1", "client-requested"]]);
   assert.deepEqual(h.t3.bindings("src"), [{ thread: "thread-9", session: "session-src" }]);
-  assert.deepEqual(instances(h)["boat-bx_stop1"], { ...entry, enabled: false });
   const ended = await provider.done;
   assert.ok(ended.code !== null || ended.signal !== null);
   assert.equal(alive(relay), false, "the relay stopped");
   assert.ok(boatCalls(h.boatRoot).some(call => JSON.stringify(call.args) === JSON.stringify(["delete", "--yes", "bx_stop1", "--json"])));
   assert.ok(existsSync(join(h.boatRoot, "bx_stop1", "gone")));
-  const record = readJson(runFile(h, "bx_stop1"));
-  assert.equal(record.state, "deleted");
-  assert.equal(record.retirement.status, "done");
-  assert.deepEqual([record.deletion.status, record.deletion.operation, record.deletion.evidence], ["confirmed", "bdop_1", "operation"]);
+  await assertNothingKept(h, "bx_stop1");
+  assert.deepEqual(Object.keys(instances(h)), ["src"]);
   assert.deepEqual(response.output, { vm: "bx_stop1", state: "deleted", retirement: "done", deletion: "deleted:bdop_1" });
   const calls = boatCalls(h.boatRoot).length;
   const again = await h.command("boat-vm.stop", { vm: "bx_stop1" });
-  assert.equal(again.ok, true);
-  assert.equal(again.output.state, "deleted");
+  assert.equal(again.ok, false);
+  assert.match(again.error.message, NOT_LISTED("bx_stop1"));
   assert.equal(boatCalls(h.boatRoot).length, calls, "a released run asks Boat nothing");
-  assert.match((await h.command("boat-vm.stop", { vm: "bx_unknown" })).error.message, /No boat-vm run bx_unknown/);
+  assert.match((await h.command("boat-vm.stop", { vm: "bx_unknown" })).error.message, NOT_LISTED("bx_unknown"));
   assert.match((await h.command("boat-vm.stop", {})).error.message, /vm/);
 });
 
@@ -1107,21 +1113,24 @@ test("boat-vm.stop fails while Boat has not confirmed the deletion and a second 
   assert.match(first.error.message, /bdop_1 of bx_stop2 is still pending.*again/);
   const record = readJson(runFile(h, "bx_stop2"));
   assert.deepEqual([record.state, record.retirement.status, record.deletion.status, record.deletion.operation], ["ended", "done", "pending", "bdop_1"]);
+  assert.equal(instances(h)["boat-bx_stop2"].enabled, false);
+  assert.deepEqual((await h.command("boat-vm.list")).output.map(run => [run.vm, run.state, run.deletion]), [["bx_stop2", "ended", "pending:bdop_1"]]);
   writeFileSync(join(h.boatRoot, "ops", "bdop_1.next"), "completed");
   const second = await h.command("boat-vm.stop", { vm: "bx_stop2" });
   assert.equal(second.ok, true, JSON.stringify(second));
   const deletes = boatCalls(h.boatRoot).filter(call => call.args[0] === "delete");
   assert.equal(deletes.length, 1, "no second deletion was requested");
   assert.ok(boatCalls(h.boatRoot).some(call => JSON.stringify(call.args) === JSON.stringify(["deletion", "status", "bdop_1", "--json"])));
-  assert.equal(readJson(runFile(h, "bx_stop2")).state, "deleted");
+  assert.deepEqual(second.output, { vm: "bx_stop2", state: "deleted", retirement: "done", deletion: "deleted:bdop_1" });
+  await assertNothingKept(h, "bx_stop2");
 
   // A deletion Boat reports failed is requested again; one whose request got no answer is not.
   await startRun(h, "bx_stop3");
   writeFileSync(join(h.boatRoot, "delete-status"), "failed");
   assert.match((await h.command("boat-vm.stop", { vm: "bx_stop3" })).error.message, /bdop_2 of bx_stop3 failed/);
   rmSync(join(h.boatRoot, "delete-status"));
-  assert.equal((await h.command("boat-vm.stop", { vm: "bx_stop3" })).ok, true);
-  assert.deepEqual(readJson(runFile(h, "bx_stop3")).deletion.previous, ["bdop_2"]);
+  assert.equal((await h.command("boat-vm.stop", { vm: "bx_stop3" })).output?.deletion, "deleted:bdop_3");
+  await assertNothingKept(h, "bx_stop3");
   await startRun(h, "bx_stop4");
   failBoat(h.boatRoot, [{ cmd: "delete", status: 1 }]);
   assert.equal((await h.command("boat-vm.stop", { vm: "bx_stop4" })).ok, false);
@@ -1131,21 +1140,137 @@ test("boat-vm.stop fails while Boat has not confirmed the deletion and a second 
   assert.equal(boatCalls(h.boatRoot).filter(call => call.args[0] === "delete" && call.args[2] === "bx_stop4").length, 1);
 });
 
-test("boat-vm.stop counts a VM Boat reports absent (404) as deleted, and boat-vm.list shows every run", async t => {
+test("two boat-vm.stop calls for one VM at the same time: one releases it, the other says it is no longer listed", async t => {
+  const h = await harness(t);
+  await startRun(h, "bx_twice");
+  const [done, late] = (await Promise.all([1, 2].map(() => h.command("boat-vm.stop", { vm: "bx_twice" })))).sort((a, b) => Number(b.ok) - Number(a.ok));
+  assert.equal(done.output?.state, "deleted", JSON.stringify(done));
+  assert.match(late.error.message, NOT_LISTED("bx_twice"));
+  assert.equal(boatCalls(h.boatRoot).filter(call => call.args[0] === "delete").length, 1);
+  await assertNothingKept(h, "bx_twice");
+});
+
+test("a VM stopped while start waits for T3 is not kept, and that start fails without a cleanup problem", async t => {
+  const h = await harness(t);
+  writeFileSync(join(h.boatRoot, "next-id"), "bx_early");
+  h.t3.hidden.add("boat-bx_early");
+  const starting = h.command("boat-vm.start", { target: SOURCE }, {}, { BOAT_VM_READY_WAIT_MS: "3000" });
+  for (let i = 0; i < 200 && !Object.hasOwn(instances(h), "boat-bx_early"); i++) await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  assert.equal((await h.command("boat-vm.stop", { vm: "bx_early" })).output?.state, "deleted");
+  const response = await starting;
+  assert.deepEqual([response.ok, response.stderr], [false, ""]);
+  await assertNothingKept(h, "bx_early");
+});
+
+test("a stop that cannot remove the provider instance fails, and a second stop finishes without a second deletion", async t => {
+  const h = await harness(t);
+  await startRun(h, "bx_entry");
+  writeFileSync(join(h.boatRoot, "delete-status"), "pending");
+  assert.equal((await h.command("boat-vm.stop", { vm: "bx_entry" }, {}, { BOAT_VM_DELETE_WAIT_MS: "0" })).ok, false);
+  writeFileSync(join(h.boatRoot, "ops", "bdop_1.next"), "completed");
+  const settings = readFileSync(h.settingsPath, "utf8");
+  writeFileSync(h.settingsPath, "{");
+  assert.match((await h.command("boat-vm.stop", { vm: "bx_entry" })).error.message, /^bx_entry is not fully released; .*not valid JSON.* Run boat-vm\.stop again$/);
+  assert.equal(readJson(runFile(h, "bx_entry")).state, "ended");
+  writeFileSync(h.settingsPath, settings);
+  assert.equal((await h.command("boat-vm.stop", { vm: "bx_entry" })).output?.state, "deleted");
+  assert.equal(boatCalls(h.boatRoot).filter(call => call.args[0] === "delete").length, 1);
+  await assertNothingKept(h, "bx_entry");
+});
+
+test("boat-vm.stop counts a VM Boat reports absent (404) as deleted, and boat-vm.list shows the runs that exist", async t => {
   const h = await harness(t);
   await startRun(h, "bx_gone");
   writeFileSync(join(h.boatRoot, "bx_gone", "gone"), "");
   const response = await h.command("boat-vm.stop", { vm: "bx_gone" });
   assert.equal(response.ok, true, JSON.stringify(response));
-  const record = readJson(runFile(h, "bx_gone"));
-  assert.deepEqual([record.state, record.deletion.status, record.deletion.operation, record.deletion.evidence], ["deleted", "confirmed", null, "absent"]);
+  assert.equal(response.output.deletion, "deleted:vm-absent");
+  await assertNothingKept(h, "bx_gone");
   await startRun(h, "bx_live");
   const list = await h.command("boat-vm.list");
   assert.equal(list.ok, true);
   assert.deepEqual(list.output, [
-    { vm: "bx_gone", state: "deleted", providerInstanceId: "boat-bx_gone", model: "model-a", created: record.created, retirement: "done", deletion: "deleted:vm-absent" },
     { vm: "bx_live", state: "active", providerInstanceId: "boat-bx_live", model: "model-a", created: readJson(runFile(h, "bx_live")).created, retirement: null, deletion: null },
   ]);
+});
+
+// Leftovers --------------------------------------------------------------------------------------------------------
+
+const environmentOf = vm => [{ name: "BOAT_VM_RUN", value: vm, sensitive: false }];
+const entryOf = (vm, enabled = false) => ({ driver: "fakedriver", displayName: "Boat " + vm, enabled, environment: environmentOf(vm), config: { binaryPath: "/x/boat-provider.mjs" } });
+/** Provider instances that look like boat-vm's and are not: no variable, another run's variable, no VM id. */
+const FOREIGN = {
+  "boat-bx_novariable": { ...entryOf("bx_novariable"), environment: [] },
+  "boat-bx_othervalue": { ...entryOf("bx_othervalue"), environment: environmentOf("bx_old1") },
+  "boat-mine": { ...entryOf("mine"), environment: environmentOf("mine") },
+  other: { driver: "fakedriver", enabled: false, environment: environmentOf("bx_norecord") },
+};
+
+/** What earlier versions left for finished runs: records, run folders and disabled instances, one without a record. */
+function plantLeftovers(h, running) {
+  const settings = readJson(h.settingsPath);
+  for (const [vm, state] of [["bx_old1", "deleted"], ["bx_old2", "rolled-back"]]) {
+    writeJson(runFile(h, vm), { ...readJson(runFile(h, running)), vm, instance: "boat-" + vm, state });
+    writeJson(join(h.bridge, "data", "boat-vm", "runs", vm, "relay.log"), "log");
+  }
+  for (const vm of ["bx_old1", "bx_old2", "bx_norecord"]) settings.providerInstances["boat-" + vm] = entryOf(vm);
+  Object.assign(settings.providerInstances, FOREIGN);
+  writeJson(h.settingsPath, settings);
+}
+
+test("boat-vm.start and boat-vm.stop remove the leftovers of finished runs and nothing else", async t => {
+  const h = await harness(t);
+  await startRun(h, "bx_live");
+  // A release that has not finished: its VM's deletion is not confirmed.
+  await startRun(h, "bx_ending");
+  writeFileSync(join(h.boatRoot, "delete-status"), "pending");
+  assert.equal((await h.command("boat-vm.stop", { vm: "bx_ending" })).ok, false);
+  rmSync(join(h.boatRoot, "delete-status"));
+  const passes = {
+    start: () => startRun(h, "bx_extra"),
+    stop: async () => assert.equal((await h.command("boat-vm.stop", { vm: "bx_extra" })).ok, true),
+    "a stop of a finished run": async () => assert.match((await h.command("boat-vm.stop", { vm: "bx_old1" })).error.message, NOT_LISTED("bx_old1")),
+  };
+  for (const [name, pass] of Object.entries(passes)) {
+    plantLeftovers(h, "bx_live");
+    const planted = readJson(h.settingsPath);
+    const records = ["bx_live", "bx_ending"].map(vm => readFileSync(runFile(h, vm), "utf8"));
+    assert.deepEqual((await h.command("boat-vm.list")).output.filter(run => run.vm.startsWith("bx_old")), [], name + ": list shows only what exists");
+    await pass();
+    for (const vm of ["bx_old1", "bx_old2", "bx_norecord"]) {
+      await assertNothingKept(h, vm, name + ": " + vm);
+      delete planted.providerInstances["boat-" + vm];
+    }
+    const settings = readJson(h.settingsPath);
+    for (const side of [settings, planted]) delete side.providerInstances["boat-bx_extra"];
+    assert.equal(JSON.stringify(settings), JSON.stringify(planted), name + ": everything else in the settings, in the same order");
+    assert.deepEqual(["bx_live", "bx_ending"].map(vm => readFileSync(runFile(h, vm), "utf8")), records, name + ": the records of unfinished runs");
+    assert.ok(existsSync(join(h.bridge, "data", "boat-vm", "runs", "bx_live", "relay.pid")), name + ": the live run's folder");
+  }
+  // With nothing to remove the settings file is not written.
+  const before = statSync(h.settingsPath);
+  assert.equal((await h.command("boat-vm.stop", { vm: "bx_unknown" })).ok, false);
+  assert.deepEqual([statSync(h.settingsPath).ino, statSync(h.settingsPath).mtimeMs], [before.ino, before.mtimeMs]);
+});
+
+test("the disabled hook removes the leftovers, without and with a run to stop", async t => {
+  const h = await harness(t);
+  const hook = () => {
+    const result = spawnSync(process.execPath, [join(plugin, "bin", "boat-vm-disabled.mjs")], { env: h.env, input: "{}\n", encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).output;
+  };
+  const clean = () => !readdirSync(join(h.bridge, "data", "boat-vm", "runs")).length && Object.keys(instances(h)).sort().join() === ["src", ...Object.keys(FOREIGN)].sort().join();
+  await startRun(h, "bx_hook1");
+  plantLeftovers(h, "bx_hook1");
+  assert.deepEqual(hook().releasing, ["bx_hook1"]);
+  for (let i = 0; i < 300 && !clean(); i++) await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  assert.ok(clean(), Object.keys(instances(h)).join());
+  await startRun(h, "bx_hook2");
+  assert.equal((await h.command("boat-vm.stop", { vm: "bx_hook2" })).ok, true);
+  writeJson(runFile(h, "bx_old1"), { vm: "bx_old1", state: "deleted" });
+  assert.deepEqual(hook(), { releasing: [] });
+  assert.ok(clean(), "without a run to stop, the hook does it itself");
 });
 
 // Step 9: disable hook ---------------------------------------------------------------------------------------------
@@ -1185,13 +1310,12 @@ test("disable boat-vm returns at once and a detached release then stops every ru
   assert.equal(existsSync(join(h.bridge, "plugins", "boat-vm")), false);
   const release = join(h.bridge, "data", "boat-vm", "release");
   assert.ok(existsSync(join(release, "bin", "boat-vm.mjs")) && existsSync(join(release, "lib", "release.mjs")));
-  for (let i = 0; i < 300 && !["bx_dis1", "bx_dis2"].every(vm => readJson(runFile(h, vm)).state === "deleted"); i++) {
+  for (let i = 0; i < 300 && ["bx_dis1", "bx_dis2"].some(vm => existsSync(runFile(h, vm))); i++) {
     await new Promise(resolvePromise => setTimeout(resolvePromise, 100));
   }
   for (const vm of ["bx_dis1", "bx_dis2"]) {
-    assert.equal(readJson(runFile(h, vm)).state, "deleted", vm);
+    await assertNothingKept(h, vm);
     assert.ok(existsSync(join(h.boatRoot, vm, "gone")), vm);
-    assert.equal(instances(h)["boat-" + vm].enabled, false, vm);
   }
   assert.equal(boatCalls(h.boatRoot).filter(call => call.args[0] === "delete").length, deletesBefore + 2, "the released run was not stopped again");
   const log = readFileSync(join(h.bridge, "data", "boat-vm", "release.log"), "utf8");
