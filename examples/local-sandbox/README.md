@@ -32,7 +32,7 @@ For each delegation the agent that delegates:
 | `local-sandbox.start` | Input `{"target": {"providerInstanceId", "model", "options"}}`. Creates a sandbox and returns `{"sandbox", "target"}`: the same target with `providerInstanceId` `sandbox-<id>` |
 | `local-sandbox.stop` | Input `{"sandbox"}`. Detaches the instance's T3 sessions and deletes everything of the sandbox: the container, its volumes, its data and lease, its provider instance in T3's settings and its record. After an error, run it again: it does what is left, and is done when it reports state `deleted`. After that, `stop` fails with `No sandbox <id> exists on this machine`: a sandbox whose `stop` finished is no longer listed |
 | `local-sandbox.list` | Every sandbox that exists, with its state, provider instance, model, creation time and deadline: one that is starting (`starting`) or running (`active`), and one whose release has not finished (`ended`) |
-| `local-sandbox.logins` | For each driver that can be set up: its command, its logins as `{"id", "label"}`, and whether the template holds the command (`inTemplate`) |
+| `local-sandbox.logins` | For each driver that can be set up: its command, whether the template holds the command (`inTemplate`), and its logins as `{"id", "label", "hint", "url"}`, where `hint` and `url` say where you get the secret. Also `githubToken`, the same for the GitHub token |
 | `local-sandbox.setup` | Input `{"driver", "login", "secretFile"}` and optionally `"githubTokenFile"`, `"gitName"`, `"gitEmail"`. Puts a driver's command and login into the template ([The template](#the-template)). Returns `{"driver", "login", "command", "version", "checked": true}` |
 
 When Docker, the host setup or the driver's command in the template is missing, `start` fails with the command to run. When only the default image is missing, `start` and `setup` build it again.
@@ -62,7 +62,7 @@ Members of the `docker` group can become root on this machine. That holds for yo
 
 The template is the home folder every sandbox starts with: the provider's command, its login, a login for `gh` and `git`, and your Git name and e-mail. It lies in `~/.t3-bridge/data/local-sandbox/template`. Each new sandbox gets a copy of it, so no sandbox can change it.
 
-`bin/setup.mjs` fills it from your answers, and `local-sandbox.setup` from files that hold the secrets:
+`bin/setup.mjs` fills it from your answers and says before each question where you get the secret, and `local-sandbox.setup` from files that hold the secrets:
 
     t3-bridge call local-sandbox.logins
     t3-bridge call local-sandbox.setup '{"driver": "<driver>", "login": "<id>", "secretFile": "<file>", "githubTokenFile": "<file>"}'
@@ -76,6 +76,21 @@ Both do this in a container that is as closed as a sandbox:
 5. send a real, short request to the provider, which uses a little of your quota or credit.
 
 Only when every step succeeded, the container's home folder, without `.cache` and `.npm`, becomes the template. Otherwise the template stays as it was, and the error names the step with the tool's own message. The secret appears in no output and no command-line argument, and the files that held it are left alone: delete them yourself.
+
+### The GitHub token
+
+With a GitHub token, workers can read your repositories and open pull requests. Create a fine-grained token on <https://github.com/settings/personal-access-tokens/new>. Select only the repositories the workers need, private ones included, and give it these repository permissions:
+
+| Permission | Access | For |
+| --- | --- | --- |
+| `Contents` | Read and write | Cloning, and pushing branches |
+| `Pull requests` | Read and write | Opening and updating pull requests |
+| `Metadata` | Read | Required by the others |
+| `Workflows` (optional) | Read and write | Changing workflow files |
+
+Every worker can read this token, so give it no more than that, and an expiry date.
+
+### More drivers and logins
 
 Run the setup once for each driver; it keeps what the template holds. The variables in the template reach every provider's command, so a key you store for one can also be used by another that reads the same variable; the setup prints a note when that is so.
 

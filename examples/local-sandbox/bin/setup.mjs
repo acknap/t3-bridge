@@ -1,12 +1,12 @@
 #!/usr/bin/env -S node --single-threaded
 // setup.mjs: the plugin's setup for a person at a terminal. It installs the host setup when that is missing, asks for a
-// driver, a login, the secret and a GitHub token, and then does what local-sandbox.setup does (lib/setup.mjs). The
+// driver, a login, the secret and a GitHub token, saying first where to get each one, and then does what local-sandbox.setup does (lib/setup.mjs). The
 // secrets stay in this process until they go into the template container.
 // --single-threaded: see bin/local-sandbox.mjs.
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bridgeTargets } from "../lib/bridge.mjs";
+import { askBridge } from "../lib/bridge.mjs";
 import { readConfig } from "../lib/config.mjs";
 import { hostPrerequisites } from "../lib/prereq.mjs";
 import { checkSecret, listLogins, setUp } from "../lib/setup.mjs";
@@ -51,7 +51,9 @@ async function choose(question, rows) {
   }
 }
 
-async function askSecret(question, optional = false) {
+/** Asks for a secret, after the hint and the page of `source` that say where the user gets it. */
+async function askSecret(source, question, optional = false) {
+  if (source) stderr.write("\r\n" + [source.hint, source.url].filter(Boolean).join("\r\n") + "\r\n");
   for (;;) {
     const answer = await ask(question + " (not shown)", true);
     if (optional && !answer) return undefined;
@@ -60,7 +62,7 @@ async function askSecret(question, optional = false) {
   }
 }
 
-async function questions(list) {
+async function questions(list, githubToken) {
   stdin.setRawMode(true);
   stdin.setEncoding("utf8");
   const onData = data => { typed += data; wake(); };
@@ -69,9 +71,9 @@ async function questions(list) {
     const driver = await choose("Driver", list.map(row => ({ id: row.driver, text: row.driver + " (" + row.command + (row.inTemplate ? ", in the template" : "") + ")" })));
     const { command, logins } = list.find(row => row.driver === driver);
     const login = await choose("Login of " + command, logins.map(row => ({ id: row.id, text: row.label })));
-    const secret = await askSecret(logins.find(row => row.id === login).label);
-    const githubToken = await askSecret("GitHub token for gh and git, or Enter for none", true);
-    return { driver, login, secret, githubToken };
+    const chosen = logins.find(row => row.id === login);
+    const secret = await askSecret(chosen, chosen.label);
+    return { driver, login, secret, githubToken: await askSecret(githubToken, "GitHub token for gh and git, or Enter for none", true) };
   } finally {
     stdin.setRawMode(false);
     stdin.off("data", onData);
@@ -89,10 +91,10 @@ try {
     // `install` ends with status 0 once everything it installs is there.
     if (status !== 0) throw new Error("The host setup failed");
   }
-  const targets = bridgeTargets();
+  const { targets, githubToken } = askBridge();
   const list = listLogins(targets);
   if (!list.length) throw new Error("t3-bridge has no setup data (providerSetup in its targets); update t3-bridge");
-  const answers = await questions(list);
+  const answers = await questions(list, githubToken);
   // Ctrl-C from here on also ends the engine call that runs; without the handler the container with the secret would stay.
   process.on("SIGINT", () => { discard(); process.exit(130); });
   const result = await setUp(answers, config, targets);

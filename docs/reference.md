@@ -77,14 +77,16 @@ The same file holds `providerCommands`, an object that maps a T3 driver to the c
     "<driver>": {
       "install": "<shell command>",
       "logins": [
-        { "id": "<id>", "label": "<text>", "secret": { "env": "<NAME>" }, "check": "<shell command>" }
+        { "id": "<id>", "label": "<text>", "secret": { "env": "<NAME>" }, "hint": "<text>", "url": "https://<page>", "check": "<shell command>" }
       ]
     }
   }
 }
 ~~~
 
-`install` installs the command for a user without root, also over an earlier installation. Each login has an `id`, a `label` for people, and `secret`, which says how the pasted secret is stored: `{"env": "<NAME>"}` in an environment variable, or `{"stdin": "<shell command>"}` by a command that reads it from its standard input. It can also have `env`, an object of further environment variables, and `files`, an object that maps a path starting with `~/` to its content: a string, or an object whose keys are set in that JSON file. `check` sends a request to the provider and exits 0 only when the login works. The defaults cover every driver of the default `providerCommands`. An entry in `$T3_BRIDGE_HOME/targets.json` replaces the default entry of that driver, or adds one, and the other drivers keep theirs. A `providerSetup` that is not an object of objects makes every command and hook fail with `Invalid target configuration: providerSetup`; the bridge does not check the entries further.
+`install` installs the command for a user without root, also over an earlier installation. Each login has an `id`, a `label` for people, and `secret`, which says how the pasted secret is stored: `{"env": "<NAME>"}` in an environment variable, or `{"stdin": "<shell command>"}` by a command that reads it from its standard input. `hint` says in one or two sentences where the user gets the secret, and the optional `url` is the page for it. A login can also have `env`, an object of further environment variables, and `files`, an object that maps a path starting with `~/` to its content: a string, or an object whose keys are set in that JSON file. `check` sends a request to the provider and exits 0 only when the login works. The defaults cover every driver of the default `providerCommands`. An entry in `$T3_BRIDGE_HOME/targets.json` replaces the default entry of that driver, or adds one, and the other drivers keep theirs. A `providerSetup` that is not an object of objects makes every command and hook fail with `Invalid target configuration: providerSetup`; the bridge does not check the entries further.
+
+Beside it, the default file holds `githubToken`, a `hint` and a `url` that say how the user creates a GitHub token with the rights a worker needs. It is a text for plugins that ask for such a token, not a target: requests do not carry it, and `targets.json` does not change it.
 
 ## Commands and hook protocol
 

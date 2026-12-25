@@ -26,60 +26,154 @@
     "claudeAgent": {
       "install": "npm install -g @anthropic-ai/claude-code",
       "logins": [
-        { "id": "subscription", "label": "Subscription token, which `claude setup-token` prints", "secret": { "env": "CLAUDE_CODE_OAUTH_TOKEN" }, "check": "claude -p \"Reply OK\" --output-format json" },
-        { "id": "api-key", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" }, "check": "claude -p \"Reply OK\" --output-format json" }
+        {
+          "id": "subscription", "label": "Subscription token, which `claude setup-token` prints", "secret": { "env": "CLAUDE_CODE_OAUTH_TOKEN" },
+          "hint": "Run `claude setup-token` on a computer with a browser, approve the access there and paste the token it prints. It needs a Claude subscription, and the token is valid for one year.",
+          "url": "https://code.claude.com/docs/en/authentication#generate-a-long-lived-token",
+          "check": "claude -p \"Reply OK\" --output-format json"
+        },
+        {
+          "id": "api-key", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" },
+          "hint": "Create a key on the API keys page of the Claude Console.",
+          "url": "https://platform.claude.com/settings/keys",
+          "check": "claude -p \"Reply OK\" --output-format json"
+        }
       ]
     },
     "codex": {
       "install": "npm install -g @openai/codex",
       "logins": [
-        { "id": "api-key", "label": "OpenAI API key", "secret": { "stdin": "codex login --with-api-key" }, "check": "codex exec --skip-git-repo-check \"Reply OK\"" },
-        { "id": "access-token", "label": "Codex access token", "secret": { "stdin": "codex login --with-access-token" }, "check": "codex exec --skip-git-repo-check \"Reply OK\"" }
+        {
+          "id": "api-key", "label": "OpenAI API key", "secret": { "stdin": "codex login --with-api-key" },
+          "hint": "Create a key on the API keys page of the OpenAI platform.",
+          "url": "https://platform.openai.com/api-keys",
+          "check": "codex exec --skip-git-repo-check \"Reply OK\""
+        },
+        {
+          "id": "access-token", "label": "Codex access token", "secret": { "stdin": "codex login --with-access-token" },
+          "hint": "Create a token with the scope Codex on the access tokens page of a ChatGPT Business or Enterprise workspace. A workspace owner must have allowed members to do this.",
+          "url": "https://chatgpt.com/admin/access-tokens",
+          "check": "codex exec --skip-git-repo-check \"Reply OK\""
+        }
       ]
     },
     "opencode": {
       "install": "npm install -g @opencode/cli",
       "logins": [
-        { "id": "anthropic", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" }, "check": "opencode run --standalone --model \"anthropic/claude-haiku-5-5\" \"Reply OK\"" },
-        { "id": "openai", "label": "OpenAI API key", "secret": { "env": "OPENAI_API_KEY" }, "check": "opencode run --standalone --model \"openai/gpt-5.4-mini\" \"Reply OK\"" },
-        { "id": "openrouter", "label": "OpenRouter API key", "secret": { "env": "OPENROUTER_API_KEY" }, "check": "opencode run --standalone --model \"openrouter/~anthropic/claude-haiku-latest\" \"Reply OK\"" },
-        { "id": "opencode", "label": "OpenCode Zen API key", "secret": { "env": "OPENCODE_API_KEY" }, "check": "opencode run --standalone --model \"opencode/claude-haiku-5-5\" \"Reply OK\"" }
+        {
+          "id": "anthropic", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" },
+          "hint": "Create a key on the API keys page of the Claude Console.",
+          "url": "https://platform.claude.com/settings/keys",
+          "check": "opencode run --standalone --model \"anthropic/claude-haiku-5-5\" \"Reply OK\""
+        },
+        {
+          "id": "openai", "label": "OpenAI API key", "secret": { "env": "OPENAI_API_KEY" },
+          "hint": "Create a key on the API keys page of the OpenAI platform.",
+          "url": "https://platform.openai.com/api-keys",
+          "check": "opencode run --standalone --model \"openai/gpt-5.4-mini\" \"Reply OK\""
+        },
+        {
+          "id": "openrouter", "label": "OpenRouter API key", "secret": { "env": "OPENROUTER_API_KEY" },
+          "hint": "Create a key on the API keys page of OpenRouter.",
+          "url": "https://openrouter.ai/settings/keys",
+          "check": "opencode run --standalone --model \"openrouter/~anthropic/claude-haiku-latest\" \"Reply OK\""
+        },
+        {
+          "id": "opencode", "label": "OpenCode API key", "secret": { "env": "OPENCODE_API_KEY" },
+          "hint": "Sign in to the OpenCode Console, add credits under Billing and create an API key.",
+          "url": "https://opencode.ai/console",
+          "check": "opencode run --standalone --model \"opencode/claude-haiku-5-5\" \"Reply OK\""
+        }
       ]
     },
     "pi": {
       "install": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
       "logins": [
-        { "id": "anthropic", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" }, "check": "pi --no-session --model \"anthropic/claude-haiku-5-5\" -p \"Reply OK\"" },
-        { "id": "openai", "label": "OpenAI API key", "secret": { "env": "OPENAI_API_KEY" }, "check": "pi --no-session --model \"openai/gpt-5.4-mini\" -p \"Reply OK\"" },
-        { "id": "openrouter", "label": "OpenRouter API key", "secret": { "env": "OPENROUTER_API_KEY" }, "check": "pi --no-session --model \"openrouter/~anthropic/claude-haiku-latest\" -p \"Reply OK\"" },
-        { "id": "opencode", "label": "OpenCode Zen API key", "secret": { "env": "OPENCODE_API_KEY" }, "check": "pi --no-session --model \"opencode/claude-haiku-5-5\" -p \"Reply OK\"" },
-        { "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" }, "check": "pi --no-session --model \"google/gemini-flash-latest\" -p \"Reply OK\"" }
+        {
+          "id": "anthropic", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" },
+          "hint": "Create a key on the API keys page of the Claude Console.",
+          "url": "https://platform.claude.com/settings/keys",
+          "check": "pi --no-session --model \"anthropic/claude-haiku-5-5\" -p \"Reply OK\""
+        },
+        {
+          "id": "openai", "label": "OpenAI API key", "secret": { "env": "OPENAI_API_KEY" },
+          "hint": "Create a key on the API keys page of the OpenAI platform.",
+          "url": "https://platform.openai.com/api-keys",
+          "check": "pi --no-session --model \"openai/gpt-5.4-mini\" -p \"Reply OK\""
+        },
+        {
+          "id": "openrouter", "label": "OpenRouter API key", "secret": { "env": "OPENROUTER_API_KEY" },
+          "hint": "Create a key on the API keys page of OpenRouter.",
+          "url": "https://openrouter.ai/settings/keys",
+          "check": "pi --no-session --model \"openrouter/~anthropic/claude-haiku-latest\" -p \"Reply OK\""
+        },
+        {
+          "id": "opencode", "label": "OpenCode API key", "secret": { "env": "OPENCODE_API_KEY" },
+          "hint": "Sign in to the OpenCode Console, add credits under Billing and create an API key.",
+          "url": "https://opencode.ai/console",
+          "check": "pi --no-session --model \"opencode/claude-haiku-5-5\" -p \"Reply OK\""
+        },
+        {
+          "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" },
+          "hint": "Create a key on the API keys page of Google AI Studio.",
+          "url": "https://aistudio.google.com/apikey",
+          "check": "pi --no-session --model \"google/gemini-flash-latest\" -p \"Reply OK\""
+        }
       ]
     },
     "fx": {
       "install": "curl -fsSL https://fx.sh/setup.sh | bash",
       "logins": [
-        { "id": "ai-gateway", "label": "Vercel AI Gateway API key", "secret": { "env": "AI_GATEWAY_API_KEY" }, "check": "fx doctor auth" },
-        { "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" }, "env": { "FX_PROVIDER": "google" }, "check": "fx doctor auth" }
+        {
+          "id": "ai-gateway", "label": "Vercel AI Gateway API key", "secret": { "env": "AI_GATEWAY_API_KEY" },
+          "hint": "Create a key on the AI Gateway API Keys page of your Vercel dashboard, which this page links to.",
+          "url": "https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys",
+          "check": "fx doctor auth"
+        },
+        {
+          "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" }, "env": { "FX_PROVIDER": "google" },
+          "hint": "Create a key on the API keys page of Google AI Studio.",
+          "url": "https://aistudio.google.com/apikey",
+          "check": "fx doctor auth"
+        }
       ]
     },
     "kiro": {
       "install": "curl -fsSL https://cli.kiro.dev/install | bash -s -- --force",
       "logins": [
-        { "id": "api-key", "label": "Kiro API key", "secret": { "env": "KIRO_API_KEY" }, "check": "kiro-cli chat --no-interactive \"Reply OK\"" }
+        {
+          "id": "api-key", "label": "Kiro API key", "secret": { "env": "KIRO_API_KEY" },
+          "hint": "Sign in to the Kiro account page and create a key in the section API Keys. It needs a Kiro Pro, Pro+, Pro Max or Power subscription.",
+          "url": "https://app.kiro.dev",
+          "check": "kiro-cli chat --no-interactive \"Reply OK\""
+        }
       ]
     },
     "muse": {
       "install": "curl -fsSL https://dev.meta.ai/install.sh | bash",
       "logins": [
-        { "id": "api-key", "label": "Meta API key", "secret": { "env": "META_API_KEY" }, "check": "muse exec --list-models" }
+        {
+          "id": "api-key", "label": "Meta API key", "secret": { "env": "META_API_KEY" },
+          "hint": "Log in to the Meta Model API dashboard, open the tab API keys and create a key.",
+          "url": "https://dev.meta.ai/docs/authentication",
+          "check": "muse exec --list-models"
+        }
       ]
     },
     "antigravity": {
       "install": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
       "logins": [
-        { "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" }, "files": {"~/.gemini/antigravity-cli/settings.json": {"modelProvider": "gemini"}}, "check": "agy -p \"Reply OK\" --output-format json" }
+        {
+          "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" }, "files": { "~/.gemini/antigravity-cli/settings.json": { "modelProvider": "gemini" } },
+          "hint": "Create a key on the API keys page of Google AI Studio.",
+          "url": "https://aistudio.google.com/apikey",
+          "check": "agy -p \"Reply OK\" --output-format json"
+        }
       ]
     }
+  },
+  "githubToken": {
+    "hint": "Create a fine-grained token: select the repositories the workers need, and give it the repository permissions Contents (read and write), Pull requests (read and write) and Metadata (read), which also cover private repositories. Workflows (read and write) is optional, to change workflow files. Every worker can read this token.",
+    "url": "https://github.com/settings/personal-access-tokens/new"
   }
 }

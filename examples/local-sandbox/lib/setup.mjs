@@ -17,10 +17,11 @@ const INPUT = 'local-sandbox.setup expects {"driver", "login", "secretFile"} and
 const texts = value => isObject(value) && Object.values(value).every(text => typeof text === "string" && !text.includes("\n"));
 
 function validLogin(login) {
-  if (!isObject(login) || ![login.id, login.label, login.check].every(isText) || !isObject(login.secret)) return false;
+  if (!isObject(login) || ![login.id, login.label, login.hint, login.check].every(isText) || !isObject(login.secret)) return false;
   const { env, stdin } = login.secret;
   if (env === undefined ? !isText(stdin) : stdin !== undefined || !ENV_NAME.test(env)) return false;
-  const { env: further = {}, files = {} } = login;
+  const { env: further = {}, files = {}, url } = login;
+  if (url !== undefined && !(isText(url) && url.startsWith("https://"))) return false;
   return texts(further) && Object.keys(further).every(name => ENV_NAME.test(name)) && isObject(files) &&
     Object.entries(files).every(([path, content]) => /^~\/(?!.*\.\.(\/|$))./.test(path) && (typeof content === "string" || isObject(content)));
 }
@@ -39,7 +40,7 @@ function drivers(targets) {
 
 export function listLogins(targets) {
   return Object.entries(drivers(targets)).map(([driver, { command, logins }]) => ({
-    driver, command, inTemplate: holdsCommand(command), logins: logins.map(({ id, label }) => ({ id, label })),
+    driver, command, inTemplate: holdsCommand(command), logins: logins.map(({ id, label, hint, url }) => ({ id, label, hint, url })),
   }));
 }
 

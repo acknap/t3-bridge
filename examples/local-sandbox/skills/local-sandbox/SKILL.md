@@ -58,22 +58,29 @@ The secrets come only from the user, through `request_secret`. **Never copy a lo
         ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs check
         ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs install
 
-   `check` prints a line for Docker, the host setup, the image and the template. When the `Docker` line is not `ok`, give the user the command it names and wait: you do not install Docker. When the `Host setup` line is not `ok`, run `install`; it builds the image, so give the command at least ten minutes. It calls `sudo`: first run `sudo -n true`, and when that fails, ask for the `sudo` password with `request_secret` (`delivery` `file`) and add `--password-file <the file you got>` to `install`.
+   `check` prints a line for Docker, the host setup, the image and the template. When the `Docker` line is not `ok`, give the user the command it names and wait: you do not install Docker. When the `Host setup` line is not `ok`, run `install`; it builds the image, so give the command at least ten minutes. It calls `sudo`: first run `sudo -n true`, and when that fails, tell the user that you need the `sudo` password for this and that a message in the chat closes an open card, ask for it with `request_secret` (`delivery` `file`) and add `--password-file <the file you got>` to `install`.
 
 2. **Read the logins.**
 
         t3-bridge call local-sandbox.logins
 
-   It lists each driver with its command, its logins (`id` and `label`), and whether the template holds the command already. Take the driver of the provider instance you want to delegate to. When it has more than one login, ask the user which one to use; do not choose for them.
+   Under `drivers` it lists each driver with its command, whether the template holds that command already, and its logins (`id`, `label`, `hint` and `url`). Under `githubToken` it has the `hint` and `url` for the GitHub token. Take the driver of the provider instance you want to delegate to. When it has more than one login, ask the user which one to use; do not choose for them.
 
-3. **Ask for the secrets** in one `request_secret` card with `delivery` `file` and two `fields`: the secret of that login, with its `label`, and a GitHub token, with which workers clone and push. Say in `reason` that every worker can read both, so a token made for this purpose with few rights is best. When the user wants no GitHub token, ask for the first field alone.
+3. **Tell the user where the secrets come from.** Before you open any card, write in the chat:
 
-4. **Run the setup** with the paths of the files you got. Leave `githubTokenFile` out when there is none. `gitName` and `gitEmail` are optional: without them the Git identity comes from the GitHub account.
+   - for each secret, its `hint` and `url`: the chosen login's, and the GitHub token's, with which workers clone and push. The GitHub token is optional; ask whether they want to give one;
+   - that they do not write in the chat while a card is open, because a message in the chat closes the card. Questions come before the first card or between two cards.
+
+   Show this in full with `send_to_user`, or end your turn with it, and go on when the user is ready.
+
+4. **Ask for the secrets, one card at a time.** Ask for each secret in its own `request_secret` card: `delivery` `file`, the login's `label` as `label`, its `url` as `url`, and in `reason` that every worker can read it. Never put two secrets in one card with `fields`. Open the card for the GitHub token only when the first one has come back with its file. When a card comes back cancelled, ask what the user needs, then open that card again.
+
+5. **Run the setup** with the paths of the files you got. Leave `githubTokenFile` out when there is none. `gitName` and `gitEmail` are optional: without them the Git identity comes from the GitHub account.
 
         t3-bridge call local-sandbox.setup '{"driver": "<driver>", "login": "<id>", "secretFile": "<file>", "githubTokenFile": "<file>"}'
 
    It installs the command, stores the login and checks it with a real request, so give the command at least ten minutes. When it fails, the template is as it was before, and the message names the step: tell the user what it says. After a failed `check` step the secret is wrong or has expired: ask for a new one. After a failed `install` step, try it again once.
 
-5. **Repeat `local-sandbox.start`** as in step 2 of a delegation.
+6. **Repeat `local-sandbox.start`** as in step 2 of a delegation.
 
-Run steps 2 to 4 again for each further driver or login; every run keeps what the template holds.
+Run steps 2 to 5 again for each further driver or login; every run keeps what the template holds.

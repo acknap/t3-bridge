@@ -3,6 +3,7 @@
 // --single-threaded: at exit Node can wait forever for a V8 background thread (nodejs/node#54918, seen after `setup` had
 // already answered); with the flag there are no background tasks.
 import { readFileSync } from "node:fs";
+import { githubGuidance } from "../lib/bridge.mjs";
 import { isPluginCheck } from "../lib/common.mjs";
 import { parseConfig } from "../lib/config.mjs";
 import { removeLeftovers } from "../lib/leftovers.mjs";
@@ -22,7 +23,10 @@ async function run(request) {
   }
   if (name === "local-sandbox.list") return listRuns();
   // The programs a user runs directly get the bridge's targets this way (lib/bridge.mjs).
-  if (name === "local-sandbox.logins") return request.input?.targets === true ? request.targets : listLogins(request.targets);
+  if (name === "local-sandbox.logins") {
+    const githubToken = githubGuidance();
+    return request.input?.targets === true ? { targets: request.targets, githubToken } : { drivers: listLogins(request.targets), githubToken };
+  }
   if (isPluginCheck()) return { check: true, message: name + " did nothing under plugin check" };
   if (name === "local-sandbox.start" || name === "local-sandbox.stop") removeLeftovers();
   if (name === "local-sandbox.stop") return stopRun(request.input);

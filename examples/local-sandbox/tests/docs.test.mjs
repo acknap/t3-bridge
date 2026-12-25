@@ -19,6 +19,10 @@ test("the README begins with the two commands of the first use, names every conf
   }
   for (const name of Object.keys(manifest.commands)) assert.ok(readme.includes("| `" + name + "` |"), name);
   assert.match(readme, /bin\/template\.mjs/);
+  const { url } = readJson("config/targets.default.json").githubToken;
+  assert.ok(readme.includes(url), "the page that creates a GitHub token");
+  for (const permission of ["`Contents`", "`Pull requests`", "`Metadata`", "`Workflows`"]) assert.ok(readme.includes(permission), permission);
+  assert.match(readme, /every worker can read (the|this) token/i);
   assert.match(readme, /responsible for.*terms of the provider/);
   // The table names each driver by its place in providerCommands: the name lint forbids some of the ids.
   const drivers = Object.values(readJson("config/targets.default.json").providerCommands);
@@ -32,8 +36,9 @@ test("the skill gives the steps of a delegation, and no text of the plugin names
   const places = ["local-sandbox.status", "local-sandbox.start '", "isolation `shared`", "clones the repository", "local-sandbox.stop '"].map(text => skill.indexOf(text, skill.indexOf("## 1.")));
   assert.ok(places.every((at, index) => at > (places[index - 1] ?? 0)), String(places));
   const first = skill.slice(skill.indexOf("## The first setup"));
-  const steps = ["host-setup.mjs install", "call local-sandbox.logins", "ask the user which", "one `request_secret` card", "call local-sandbox.setup '", "Repeat `local-sandbox.start`"].map(text => first.indexOf(text));
+  const steps = ["host-setup.mjs install", "call local-sandbox.logins", "ask the user which", "Before you open any card", "`hint`", "do not write in the chat", "its own `request_secret` card", "`url`", "cancelled", "call local-sandbox.setup '", "Repeat `local-sandbox.start`"].reduce((found, text) => [...found, first.indexOf(text, found.at(-1) ?? 0)], []);
   assert.ok(steps.every((at, index) => at > (steps[index - 1] ?? 0)), String(steps));
+  assert.match(first, /Never put two secrets in one card/);
   assert.match(first, /Never copy a login of this machine/);
   assert.match(first, /--password-file/);
   assert.match(skill, /only the T3 tools `request_secret` and `send_to_user`/);

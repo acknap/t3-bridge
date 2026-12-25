@@ -886,7 +886,7 @@ test("commands and hooks receive providerSetup; an entry in targets.json replace
     assert.deepEqual(found, defaults);
     assert.deepEqual(Object.keys(found), drivers);
   }
-  const own = { install: "install-own", logins: [{ id: "key", label: "Key", secret: { env: "OWN_KEY" }, check: "own --check" }] };
+  const own = { install: "install-own", logins: [{ id: "key", label: "Key", secret: { env: "OWN_KEY" }, hint: "Ask Sam.", check: "own --check" }] };
   writeJson(join(state, "targets.json"), { providerSetup: { codex: own, newdriver: own } });
   for (const found of received()) assert.deepEqual(found, { ...defaults, codex: own, newdriver: own });
   for (const invalid of [[own], { codex: "install" }, { codex: null }, "install", null]) {
@@ -896,7 +896,7 @@ test("commands and hooks receive providerSetup; an entry in targets.json replace
   }
 });
 
-test("every driver with a command has setup data: an install command, and logins that each store a secret and have a check", () => {
+test("every driver with a command has setup data: an install command, and logins that each store a secret, say where it comes from and have a check", () => {
   const { providerCommands, providerSetup } = readJson(resolve("config/targets.default.json"));
   const text = value => typeof value === "string" && value.trim() !== "";
   assert.deepEqual(Object.keys(providerSetup), Object.keys(providerCommands));
@@ -904,7 +904,7 @@ test("every driver with a command has setup data: an install command, and logins
     assert.ok(text(install), driver);
     assert.ok(Array.isArray(logins) && logins.length > 0, driver);
     assert.equal(new Set(logins.map(login => login.id)).size, logins.length, driver);
-    for (const { id, label, secret, env = {}, files = {}, check, ...rest } of logins) {
+    for (const { id, label, secret, env = {}, files = {}, hint, url, check, ...rest } of logins) {
       const name = driver + " " + id;
       assert.ok(/^[a-z][a-z0-9-]*$/.test(id) && text(label), name);
       assert.deepEqual(Object.keys(secret).length, 1, name);
@@ -912,9 +912,17 @@ test("every driver with a command has setup data: an install command, and logins
       assert.ok(Object.values(env).every(text), name);
       assert.ok(Object.keys(files).every(path => path.startsWith("~/")), name);
       assert.ok(check.startsWith(providerCommands[driver] + " "), name);
+      assert.ok(text(hint), name + " has no hint");
+      if (url !== undefined) assert.equal(new URL(url).protocol, "https:", name);
       assert.deepEqual(rest, {}, name);
     }
   }
+});
+
+test("the default targets say how to create the GitHub token", () => {
+  const { hint, url } = readJson(resolve("config/targets.default.json")).githubToken;
+  assert.equal(url, "https://github.com/settings/personal-access-tokens/new");
+  for (const name of ["Contents", "Pull requests", "Metadata", "Workflows"]) assert.ok(hint.includes(name), name);
 });
 
 test("commands and hooks receive T3_BRIDGE_CLI, the absolute path of the bridge's CLI, which runs the bridge with Node", t => {

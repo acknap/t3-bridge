@@ -11,11 +11,13 @@ const ONE = "good-secret-of-driver-one-4711", GITHUB = "github-token-value-0815"
 /** Two drivers: `one` stores secrets in variables, with a further variable and files; `two` stores them with a command. */
 const SETUP = {
   one: { install: installProvider("onecli"), logins: [
-    { id: "key", label: "Key of one", secret: { env: "ONE_KEY" }, env: { EXTRA: "extra-value" }, files: { "~/.one/settings.json": { mode: "key" }, "~/.one/note": "text\n" }, check: "onecli --check ONE_KEY" },
-    { id: "plan", label: "Plan of one", secret: { env: "ONE_PLAN" }, check: "onecli --check ONE_PLAN" },
+    { id: "key", label: "Key of one", secret: { env: "ONE_KEY" }, hint: "Create it on the page of one.", url: "https://one.example/keys", env: { EXTRA: "extra-value" }, files: { "~/.one/settings.json": { mode: "key" }, "~/.one/note": "text\n" }, check: "onecli --check ONE_KEY" },
+    { id: "plan", label: "Plan of one", secret: { env: "ONE_PLAN" }, hint: "Run onecli plan.", check: "onecli --check ONE_PLAN" },
   ] },
-  two: { install: installProvider("twocli", ".local/bin"), logins: [{ id: "stored", label: "Key of two", secret: { stdin: "twocli --login" }, check: "twocli --check stored" }] },
+  two: { install: installProvider("twocli", ".local/bin"), logins: [{ id: "stored", label: "Key of two", secret: { stdin: "twocli --login" }, hint: "Ask two for it.", check: "twocli --check stored" }] },
 };
+
+const GUIDANCE = readJson("config/targets.default.json").githubToken;
 
 /** A prepared fake machine whose bridge knows the two drivers; without a template unless `template`. */
 async function machine(t, { template = false } = {}) {
@@ -46,18 +48,29 @@ const holders = (h, text) => readdirSync(h.root, { recursive: true, withFileType
 
 const full = h => ({ driver: "one", login: "key", secretFile: h.secret("one", ONE + "\n"), githubTokenFile: h.secret("github", GITHUB) });
 
-test("logins lists each driver that has setup data, with its command, its logins and whether the template holds the command", async t => {
+test("logins lists each driver that has setup data, with its command, its logins and where their secrets come from, and the GitHub token's guidance", async t => {
   const h = await machine(t);
   h.targets.providerSetup.absent = SETUP.one; // A targets.json that replaced providerCommands leaves such entries.
-  const logins = { one: [{ id: "key", label: "Key of one" }, { id: "plan", label: "Plan of one" }], two: [{ id: "stored", label: "Key of two" }] };
-  const list = async () => (await h.command("local-sandbox.logins")).output;
+  const logins = {
+    one: [{ id: "key", label: "Key of one", hint: "Create it on the page of one.", url: "https://one.example/keys" }, { id: "plan", label: "Plan of one", hint: "Run onecli plan." }],
+    two: [{ id: "stored", label: "Key of two", hint: "Ask two for it." }],
+  };
+  const answer = await h.command("local-sandbox.logins");
+  assert.deepEqual(Object.keys(answer.output), ["drivers", "githubToken"]);
+  assert.deepEqual(answer.output.githubToken, GUIDANCE);
+  assert.ok(GUIDANCE.hint && GUIDANCE.url);
+  // An older bridge, whose targets file has no guidance.
+  assert.equal((await h.command("local-sandbox.logins", {}, {}, { T3_BRIDGE_CLI: join(h.root, "old", "dist", "cli.js") })).output.githubToken, undefined);
+  const list = async () => (await h.command("local-sandbox.logins")).output.drivers;
   assert.deepEqual(await list(), [{ driver: "one", command: "onecli", inTemplate: false, logins: logins.one }, { driver: "two", command: "twocli", inTemplate: false, logins: logins.two }]);
   addCommand(h, "twocli");
   assert.deepEqual((await list()).map(item => item.inTemplate), [false, true]);
   delete h.targets.providerSetup;
   assert.deepEqual(await list(), []);
   h.targets = readJson("config/targets.default.json");
-  assert.deepEqual((await list()).map(item => [item.driver, item.command]), Object.entries(h.targets.providerCommands));
+  const defaults = await list();
+  assert.deepEqual(defaults.map(item => [item.driver, item.command]), Object.entries(h.targets.providerCommands));
+  for (const { driver, logins } of defaults) for (const login of logins) assert.ok(login.hint, driver + " " + login.id);
 });
 
 test("setup installs the command, stores the secret, logs in to GitHub, sets the Git identity and checks the login, in this order, and saves the template", async t => {
@@ -148,8 +161,11 @@ test("setup refuses wrong input before it creates a container, and never repeats
   await refused({ ...good, secretFile: h.secret("words", "two words\n") }, /secretFile.*one word/);
   await refused({ ...good, githubTokenFile: h.secret("empty", "\n") }, /githubTokenFile.*empty/);
   await refused({ ...good, gitName: "a\nb" }, /gitName/);
-  h.targets.providerSetup.one.logins[0].secret = { env: "ONE KEY" };
-  await refused(good, /providerSetup.*one/);
+  for (const wrong of [{ secret: { env: "ONE KEY" } }, { hint: "" }, { url: "http://one.example" }]) {
+    h.targets.providerSetup = structuredClone(SETUP);
+    Object.assign(h.targets.providerSetup.one.logins[0], wrong);
+    await refused(good, /providerSetup.*one/);
+  }
   delete h.targets.providerSetup;
   await refused(good, /no setup data.*one/);
   assert.equal(dockerCalls(h.dockerRoot).some(call => call.args[0] === "create"), false);
@@ -167,7 +183,7 @@ test("a setup for a second driver, or a second login, keeps what the template ho
   for (const [name, path, text] of kept) assert.equal(readFileSync(path, "utf8"), text, name);
   assert.equal(readFileSync(h.template(".login"), "utf8"), "template login");
   assert.equal(readFileSync(h.template(".twocli-login"), "utf8"), "good-two");
-  assert.deepEqual((await h.command("local-sandbox.logins")).output.map(item => item.inTemplate), [true, true]);
+  assert.deepEqual((await h.command("local-sandbox.logins")).output.drivers.map(item => item.inTemplate), [true, true]);
 
   // Another login of the first driver: its check does not see the first login's variables, the first login's secret
   // stays, its further variables go, and a note says that both logins are there.
@@ -189,8 +205,9 @@ test("the commands and setup.mjs run without V8's background tasks, whose thread
     assert.equal(readFileSync(join(plugin, "bin", name), "utf8").split("\n")[0], "#!/usr/bin/env -S node --single-threaded", name);
   }
   // As the bridge runs a command: the file itself, so its first line counts.
-  const answer = spawnSync(join(plugin, "bin", "local-sandbox.mjs"), { input: '{"type":"command","name":"local-sandbox.logins","input":{},"targets":{}}', encoding: "utf8" });
-  assert.deepEqual(JSON.parse(answer.stdout), { ok: true, output: [] }, answer.stderr);
+  const { T3_BRIDGE_CLI, ...env } = process.env;
+  const answer = spawnSync(join(plugin, "bin", "local-sandbox.mjs"), { env, input: '{"type":"command","name":"local-sandbox.logins","input":{},"targets":{}}', encoding: "utf8" });
+  assert.deepEqual(JSON.parse(answer.stdout), { ok: true, output: { drivers: [] } }, answer.stderr);
 });
 
 test("a missing default image is built by start and by setup; another missing image is not", async t => {
@@ -306,7 +323,7 @@ async function terminal(h, answers, env = {}) {
   }
 }
 
-test("setup.mjs asks for the driver, the login, the secret and the GitHub token, echoes no secret and saves the template", { skip: spawnSync("script", ["--version"]).status !== 0 }, async t => {
+test("setup.mjs asks for the driver, the login, the secret and the GitHub token, says first where each secret comes from, echoes none and saves the template", { skip: spawnSync("script", ["--version"]).status !== 0 }, async t => {
   const h = await machine(t);
   writeFileSync(join(h.dockerRoot, "probe"), ONE);
   const result = await terminal(h, [
@@ -316,6 +333,10 @@ test("setup.mjs asks for the driver, the login, the secret and the GitHub token,
     [/GitHub.*: $/, GITHUB + "\r"],
   ]);
   assert.equal(result.code, 0, result.output);
+  const order = ["Create it on the page of one.", "https://one.example/keys", "Key of one (not shown): ", GUIDANCE.hint, GUIDANCE.url, "GitHub token for gh and git"]
+    .reduce((found, text) => [...found, result.output.indexOf(text, found.at(-1) ?? 0)], []);
+  assert.ok(order.every((at, index) => at >= 0 && at > (order[index - 1] ?? -1)), order + " in " + result.output);
+  assert.equal(result.output.includes("Run onecli plan."), false, "only the chosen login's hint");
   for (const secret of [ONE, GITHUB]) assert.equal(result.output.includes(secret), false, "echoed");
   assert.equal(dockerCalls(h.dockerRoot).some(call => call.probe || call.args.join(" ").includes(GITHUB)), false);
   assert.deepEqual(holders(h, ONE).sort(), [h.template(".config", "t3-sandbox", "env"), join(h.dockerRoot, "probe")].sort());
