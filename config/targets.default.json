@@ -21,5 +21,65 @@
     "kiro": "kiro-cli",
     "muse": "muse",
     "antigravity": "agy"
+  },
+  "providerSetup": {
+    "claudeAgent": {
+      "install": "npm install -g @anthropic-ai/claude-code",
+      "logins": [
+        { "id": "subscription", "label": "Subscription token, which `claude setup-token` prints", "secret": { "env": "CLAUDE_CODE_OAUTH_TOKEN" }, "check": "claude -p \"Reply OK\" --output-format json" },
+        { "id": "api-key", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" }, "check": "claude -p \"Reply OK\" --output-format json" }
+      ]
+    },
+    "codex": {
+      "install": "npm install -g @openai/codex",
+      "logins": [
+        { "id": "api-key", "label": "OpenAI API key", "secret": { "stdin": "codex login --with-api-key" }, "check": "codex exec --skip-git-repo-check \"Reply OK\"" },
+        { "id": "access-token", "label": "Codex access token", "secret": { "stdin": "codex login --with-access-token" }, "check": "codex exec --skip-git-repo-check \"Reply OK\"" }
+      ]
+    },
+    "opencode": {
+      "install": "npm install -g @opencode/cli",
+      "logins": [
+        { "id": "anthropic", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" }, "check": "opencode run --standalone --model \"anthropic/claude-haiku-5-5\" \"Reply OK\"" },
+        { "id": "openai", "label": "OpenAI API key", "secret": { "env": "OPENAI_API_KEY" }, "check": "opencode run --standalone --model \"openai/gpt-5.4-mini\" \"Reply OK\"" },
+        { "id": "openrouter", "label": "OpenRouter API key", "secret": { "env": "OPENROUTER_API_KEY" }, "check": "opencode run --standalone --model \"openrouter/~anthropic/claude-haiku-latest\" \"Reply OK\"" },
+        { "id": "opencode", "label": "OpenCode Zen API key", "secret": { "env": "OPENCODE_API_KEY" }, "check": "opencode run --standalone --model \"opencode/claude-haiku-5-5\" \"Reply OK\"" }
+      ]
+    },
+    "pi": {
+      "install": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+      "logins": [
+        { "id": "anthropic", "label": "Anthropic API key", "secret": { "env": "ANTHROPIC_API_KEY" }, "check": "pi --no-session --model \"anthropic/claude-haiku-5-5\" -p \"Reply OK\"" },
+        { "id": "openai", "label": "OpenAI API key", "secret": { "env": "OPENAI_API_KEY" }, "check": "pi --no-session --model \"openai/gpt-5.4-mini\" -p \"Reply OK\"" },
+        { "id": "openrouter", "label": "OpenRouter API key", "secret": { "env": "OPENROUTER_API_KEY" }, "check": "pi --no-session --model \"openrouter/~anthropic/claude-haiku-latest\" -p \"Reply OK\"" },
+        { "id": "opencode", "label": "OpenCode Zen API key", "secret": { "env": "OPENCODE_API_KEY" }, "check": "pi --no-session --model \"opencode/claude-haiku-5-5\" -p \"Reply OK\"" },
+        { "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" }, "check": "pi --no-session --model \"google/gemini-flash-latest\" -p \"Reply OK\"" }
+      ]
+    },
+    "fx": {
+      "install": "curl -fsSL https://fx.sh/setup.sh | bash",
+      "logins": [
+        { "id": "ai-gateway", "label": "Vercel AI Gateway API key", "secret": { "env": "AI_GATEWAY_API_KEY" }, "check": "fx doctor auth" },
+        { "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" }, "env": { "FX_PROVIDER": "google" }, "check": "fx doctor auth" }
+      ]
+    },
+    "kiro": {
+      "install": "curl -fsSL https://cli.kiro.dev/install | bash -s -- --force",
+      "logins": [
+        { "id": "api-key", "label": "Kiro API key", "secret": { "env": "KIRO_API_KEY" }, "check": "kiro-cli chat --no-interactive \"Reply OK\"" }
+      ]
+    },
+    "muse": {
+      "install": "curl -fsSL https://dev.meta.ai/install.sh | bash",
+      "logins": [
+        { "id": "api-key", "label": "Meta API key", "secret": { "env": "META_API_KEY" }, "check": "muse exec --list-models" }
+      ]
+    },
+    "antigravity": {
+      "install": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+      "logins": [
+        { "id": "gemini", "label": "Gemini API key", "secret": { "env": "GEMINI_API_KEY" }, "files": {"~/.gemini/antigravity-cli/settings.json": {"modelProvider": "gemini"}}, "check": "agy -p \"Reply OK\" --output-format json" }
+      ]
+    }
   }
 }

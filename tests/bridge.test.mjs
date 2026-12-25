@@ -50,7 +50,7 @@ function defaultTargets({ home, env }) {
   const paths = entries => [...new Set(entries.map(entry => expand(typeof entry === "string" ? entry : entry.path)))];
   return {
     skillFolders: paths(defaults.skillFolders), instructionFiles: paths(defaults.instructionFiles),
-    providerCommands: defaults.providerCommands,
+    providerCommands: defaults.providerCommands, providerSetup: defaults.providerSetup,
   };
 }
 
@@ -852,7 +852,7 @@ test("commands and hooks receive the targets, expanded, with providerCommands; t
   for (const targets of received()) {
     assert.deepEqual(targets, {
       skillFolders: [join(home, ".agentrc", "skills")], instructionFiles: [join(home, ".agentrc", "INSTRUCTIONS.md")],
-      providerCommands: { fakedriver: "fakecli" },
+      providerCommands: { fakedriver: "fakecli" }, providerSetup: defaults.providerSetup,
     });
   }
   // An override replaces only the keys it sets.
@@ -865,6 +865,55 @@ test("commands and hooks receive the targets, expanded, with providerCommands; t
     writeJson(override, { providerCommands: invalid });
     assert.match(call(["call", "probe.request"], { code: 1 }).stderr, /Invalid target configuration: providerCommands/, JSON.stringify(invalid));
     assert.match(call(["emit", "probe.event", "{}"]).stderr, /Invalid target configuration: providerCommands/, JSON.stringify(invalid));
+  }
+});
+
+test("commands and hooks receive providerSetup; an entry in targets.json replaces or adds that driver's entry alone", t => {
+  const { root, state, call } = setup(t);
+  const plugin = fixture(root, "probe", {
+    hooks: { "probe.event": "handler" }, commands: { "probe.request": { run: "handler", description: "probe" } },
+  }, echo);
+  call(["install"]);
+  call(["enable", plugin]);
+  const received = () => {
+    const command = JSON.parse(call(["call", "probe.request"]).stdout);
+    call(["emit", "probe.event", "{}"]);
+    return [command.targets.providerSetup, records(state).filter(event => event.name === "probe.event").at(-1).targets.providerSetup];
+  };
+  const drivers = ["claudeAgent", "codex", "opencode", "pi", "fx", "kiro", "muse", "antigravity"];
+  const defaults = readJson(resolve("config/targets.default.json")).providerSetup;
+  for (const found of received()) {
+    assert.deepEqual(found, defaults);
+    assert.deepEqual(Object.keys(found), drivers);
+  }
+  const own = { install: "install-own", logins: [{ id: "key", label: "Key", secret: { env: "OWN_KEY" }, check: "own --check" }] };
+  writeJson(join(state, "targets.json"), { providerSetup: { codex: own, newdriver: own } });
+  for (const found of received()) assert.deepEqual(found, { ...defaults, codex: own, newdriver: own });
+  for (const invalid of [[own], { codex: "install" }, { codex: null }, "install", null]) {
+    writeJson(join(state, "targets.json"), { providerSetup: invalid });
+    assert.match(call(["call", "probe.request"], { code: 1 }).stderr, /Invalid target configuration: providerSetup/, JSON.stringify(invalid));
+    assert.match(call(["emit", "probe.event", "{}"]).stderr, /Invalid target configuration: providerSetup/, JSON.stringify(invalid));
+  }
+});
+
+test("every driver with a command has setup data: an install command, and logins that each store a secret and have a check", () => {
+  const { providerCommands, providerSetup } = readJson(resolve("config/targets.default.json"));
+  const text = value => typeof value === "string" && value.trim() !== "";
+  assert.deepEqual(Object.keys(providerSetup), Object.keys(providerCommands));
+  for (const [driver, { install, logins }] of Object.entries(providerSetup)) {
+    assert.ok(text(install), driver);
+    assert.ok(Array.isArray(logins) && logins.length > 0, driver);
+    assert.equal(new Set(logins.map(login => login.id)).size, logins.length, driver);
+    for (const { id, label, secret, env = {}, files = {}, check, ...rest } of logins) {
+      const name = driver + " " + id;
+      assert.ok(/^[a-z][a-z0-9-]*$/.test(id) && text(label), name);
+      assert.deepEqual(Object.keys(secret).length, 1, name);
+      assert.ok(/^[A-Z][A-Z0-9_]*$/.test(secret.env ?? "") || text(secret.stdin), name);
+      assert.ok(Object.values(env).every(text), name);
+      assert.ok(Object.keys(files).every(path => path.startsWith("~/")), name);
+      assert.ok(check.startsWith(providerCommands[driver] + " "), name);
+      assert.deepEqual(rest, {}, name);
+    }
   }
 });
 
@@ -1156,7 +1205,7 @@ test("an unconditional entry that does not expand to an absolute path is left ou
   assert.match(hello.stdout, /Hello from alpha/);
   const expected = {
     skillFolders: [join(home, ".always", "skills")], instructionFiles: [join(home, ".always", "RULES.md")],
-    providerCommands: { fakedriver: "fakecli" },
+    providerCommands: { fakedriver: "fakecli" }, providerSetup: readJson(resolve("config/targets.default.json")).providerSetup,
   };
   const command = call(["call", "probe.request"], { env, cwd });
   assert.equal(command.stderr, "");

@@ -69,6 +69,23 @@ The defaults cover the agents T3 0.1.14 drives: the skill folders and instructio
 
 The same file holds `providerCommands`, an object that maps a T3 driver to the command T3 runs for it by default, for example `{"<driver>": "<command>"}`. The defaults cover the drivers that T3 0.1.14 runs through their `binaryPath` setting. Each value is a non-empty string; any other `providerCommands` makes every command and hook fail with `Invalid target configuration: providerCommands`. A key you set in `$T3_BRIDGE_HOME/targets.json` replaces the whole default key, so to add one driver to `providerCommands`, copy the default entries you still need into your file. If removal fails because of filesystem permissions, fix the permissions and retry `disable` or `uninstall`.
 
+`providerSetup`, in the same file, maps a T3 driver to what a plugin needs to install that driver's command and log in to it on another system, such as a container:
+
+~~~json
+{
+  "providerSetup": {
+    "<driver>": {
+      "install": "<shell command>",
+      "logins": [
+        { "id": "<id>", "label": "<text>", "secret": { "env": "<NAME>" }, "check": "<shell command>" }
+      ]
+    }
+  }
+}
+~~~
+
+`install` installs the command for a user without root, also over an earlier installation. Each login has an `id`, a `label` for people, and `secret`, which says how the pasted secret is stored: `{"env": "<NAME>"}` in an environment variable, or `{"stdin": "<shell command>"}` by a command that reads it from its standard input. It can also have `env`, an object of further environment variables, and `files`, an object that maps a path starting with `~/` to its content: a string, or an object whose keys are set in that JSON file. `check` sends a request to the provider and exits 0 only when the login works. The defaults cover every driver of the default `providerCommands`. An entry in `$T3_BRIDGE_HOME/targets.json` replaces the default entry of that driver, or adds one, and the other drivers keep theirs. A `providerSetup` that is not an object of objects makes every command and hook fail with `Invalid target configuration: providerSetup`; the bridge does not check the entries further.
+
 ## Commands and hook protocol
 
     t3-bridge call greeter.hello '{"recipient":"Sam"}'
@@ -85,13 +102,14 @@ Every executable receives one JSON request on stdin.
   "targets": {
     "skillFolders": ["/home/sam/.agents/skills"],
     "instructionFiles": ["/home/sam/.agents/AGENTS.md"],
-    "providerCommands": { "<driver>": "<command>" }
+    "providerCommands": { "<driver>": "<command>" },
+    "providerSetup": { "<driver>": { "install": "<shell command>", "logins": [] } }
   },
   "input": { "recipient": "Sam" }
 }
 ~~~
 
-`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, each as a string, conditional or not, except an entry that does not expand to an absolute path, which is left out, and `providerCommands` (an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
+`targets` holds the bridge's [targets](#skills-and-activation) as they apply now: `skillFolders` and `instructionFiles` with every path expanded to an absolute path, each as a string, conditional or not, except an entry that does not expand to an absolute path, which is left out, `providerCommands` and `providerSetup` (each an empty object when neither file sets it). It reflects `$T3_BRIDGE_HOME/targets.json`, so a plugin that copies skills or runs a driver's command elsewhere can follow the user's targets.
 
 `plugin.dir` is the directory the plugin runs from, which is also the executable's working directory: its copy in `$T3_BRIDGE_HOME/plugins/<id>`, or, for a plugin enabled by path before t3-bridge copied plugins, the directory it was enabled from. Hook requests carry `type: "hook"` and use `event` in place of `input`. If you omit the CLI's JSON argument, the input or event is an empty object.
 
