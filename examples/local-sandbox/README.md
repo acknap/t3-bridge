@@ -16,7 +16,7 @@ If your bridge home is not `~/.t3-bridge`, use its path in these commands, and s
 
 ## What it is
 
-The child thread stays in this machine's T3, with its transcript and its history; only the provider's command runs in the container. The container and every file in it are deleted when the work ends, or when its lease runs out, so dependencies, build output and caches of a worker do not stay on your disk.
+The child thread stays in this machine's T3, with its transcript and its history; only the provider's command runs in the container. The container and every file in it are deleted when the work ends, or when its lease runs out, so dependencies, build output and caches of a worker do not stay on your disk. Nothing is kept for a finished sandbox: its provider instance in T3's settings and its record go too.
 
 For each delegation the agent that delegates:
 
@@ -29,8 +29,8 @@ For each delegation the agent that delegates:
 | --- | --- |
 | `local-sandbox.status` | Prints the machine's total and available memory, free swap, 1-minute load, CPU count, total and free space of the disk that holds Docker's data, and the number of active sandboxes |
 | `local-sandbox.start` | Input `{"target": {"providerInstanceId", "model", "options"}}`. Creates a sandbox and returns `{"sandbox", "target"}`: the same target with `providerInstanceId` `sandbox-<id>` |
-| `local-sandbox.stop` | Input `{"sandbox"}`. Detaches the instance's T3 sessions, disables the instance, and deletes the container, its volumes and the sandbox's data. After an error, run it again: it does what is left, and is done when it reports state `deleted` |
-| `local-sandbox.list` | Every sandbox with its state, provider instance, model, creation time and deadline |
+| `local-sandbox.stop` | Input `{"sandbox"}`. Detaches the instance's T3 sessions and deletes everything of the sandbox: the container, its volumes, its data and lease, its provider instance in T3's settings and its record. After an error, run it again: it does what is left, and is done when it reports state `deleted`. After that, `stop` fails with `No sandbox <id> exists on this machine`: a sandbox whose `stop` finished is no longer listed |
+| `local-sandbox.list` | Every sandbox that exists, with its state, provider instance, model, creation time and deadline: one that is starting (`starting`) or running (`active`), and one whose release has not finished (`ended`) |
 
 ## Requirements
 
@@ -133,8 +133,10 @@ A sandbox lives for one hour. While a T3 thread bound to it is running, its rela
 
 Besides what `enable` does for every plugin and what [Host setup](#host-setup) lists:
 
-- T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: `start` adds the provider instance `sandbox-<id>`, which T3 applies without a restart. `stop` sets it to `enabled: false`; it stays in the file so that the child thread keeps its provider's name. A `start` that fails removes it again;
-- `~/.t3-bridge/data/local-sandbox/`: the template, one record per sandbox in `runs/`, which stays after `stop`, and the leases.
+- T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: `start` adds the provider instance `sandbox-<id>`, which T3 applies without a restart. `stop`, the reaper and a `start` that fails delete it again;
+- `~/.t3-bridge/data/local-sandbox/`: the template, and for each sandbox that exists a record and a folder in `runs/` and its lease. The release of a sandbox deletes them.
+
+Each `start`, each `stop`, each run of the reaper and `disable` also remove what is left of finished sandboxes, for example by an earlier version of the plugin: their records, and provider instances `sandbox-<id>` that this plugin created and that have no record.
 
 The skill folders and instruction files of t3-bridge's targets that exist here are copied into each sandbox, without this plugin's own skill and block.
 
@@ -154,7 +156,7 @@ Stop your sandboxes (`t3-bridge call local-sandbox.list` shows them), then:
     ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs uninstall
     t3-bridge disable local-sandbox
 
-`uninstall` removes the units, the slice, the firewall rules, the network and the default image, and leaves Docker installed; it refuses while a sandbox exists. `disable` removes the skill, the instruction block and the plugin's copy, and stops sandboxes that still run, in the background (`~/.t3-bridge/data/local-sandbox/release.log`). The template with its logins and the records stay in `~/.t3-bridge/data/local-sandbox`: delete that folder yourself.
+`uninstall` removes the units, the slice, the firewall rules, the network and the default image, and leaves Docker installed; it refuses while a sandbox exists. `disable` removes the skill, the instruction block and the plugin's copy, and stops sandboxes that still run, in the background (`~/.t3-bridge/data/local-sandbox/release.log`). The template with its logins stays in `~/.t3-bridge/data/local-sandbox`: delete that folder yourself, once `release.log` shows that every sandbox was released.
 
 ## Tests
 

@@ -30,6 +30,11 @@ test("the skill gives the steps of a delegation, and no text of the plugin names
   const places = ["local-sandbox.status", "local-sandbox.start '", "isolation `shared`", "clones the repository", "local-sandbox.stop '"].map(text => skill.indexOf(text, skill.indexOf("## 1.")));
   assert.ok(places.every((at, index) => at > (places[index - 1] ?? 0)), String(places));
   assert.match(skill, /only the T3 tools `request_secret` and `send_to_user`/);
+  assert.match(skill, /nothing is kept for a finished sandbox/);
+  assert.match(skill, /no sandbox of that id exists on this machine.*no longer listed/);
+  const readme = read("README.md");
+  assert.match(readme, /Nothing is kept for a finished sandbox/);
+  assert.match(readme, /`No sandbox <id> exists on this machine`.*no longer listed/);
   const others = readdirSync("examples").filter(name => name !== "local-sandbox");
   const row = readFileSync("README.md", "utf8").split("\n").find(line => line.includes("(examples/local-sandbox)"));
   assert.ok(row?.startsWith("| **[local-sandbox](examples/local-sandbox)** | "), "the root README's table row");

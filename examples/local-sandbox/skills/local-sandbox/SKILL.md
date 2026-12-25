@@ -41,6 +41,8 @@ When the worker's result arrives, copy what you need from it into your own notes
 
     t3-bridge call local-sandbox.stop '{"sandbox": "<id>"}'
 
-Run `stop` also when the delegation failed or you abandon it. If `stop` reports an error, run it again: it does only what is left, and is done when it reports state `deleted`. `t3-bridge call local-sandbox.list` shows every sandbox with its state.
+Run `stop` also when the delegation failed or you abandon it. If `stop` reports an error, run it again: it does only what is left, and is done when it reports state `deleted`.
+
+`stop` deletes the container with every file in it, the sandbox's provider instance in T3 and its record: nothing is kept for a finished sandbox. The child thread and its messages stay in T3. `t3-bridge call local-sandbox.list` shows only the sandboxes that exist: those that are starting or running, and those whose release has not finished. When `stop` says that no sandbox of that id exists on this machine, a `stop` or the lease has already released it, or the id is wrong: a sandbox whose `stop` finished is no longer listed, and there is nothing left to do for it.
 
 A sandbox that nobody stops is deleted too: one hour after its start, or, while its thread is running, at the latest twelve hours after it (the defaults). Do not rely on that: a sandbox you leave behind takes memory and disk space from the next one.
