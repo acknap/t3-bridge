@@ -21,7 +21,8 @@ function setup(t) {
     chmodSync(join(tools, name), 0o755);
   }
   t.after(() => rmSync(root, { force: true, recursive: true }));
-  const env = { ...process.env, HOME: home, T3_BRIDGE_HOME: state, PATH: tools + ":" + process.env.PATH };
+  // T3CODE_HOME too: `disable` edits the settings of the T3 it names, which must never be this machine's.
+  const env = { ...process.env, HOME: home, T3_BRIDGE_HOME: state, T3CODE_HOME: join(home, ".t3"), PATH: tools + ":" + process.env.PATH };
   delete env.T3_BRIDGE_TIMEOUT_MS;
   delete env.T3_BRIDGE_MCP_TOKEN;
   // The variables the default targets expand, as this machine sets them: unset, so every default path lies under the

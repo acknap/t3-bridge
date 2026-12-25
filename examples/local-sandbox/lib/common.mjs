@@ -36,7 +36,8 @@ export function checkId(id) {
   return id;
 }
 
-export const instanceId = id => "sandbox-" + checkId(id);
+export const INSTANCE_PREFIX = "sandbox-";
+export const instanceId = id => INSTANCE_PREFIX + checkId(id);
 export const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /**

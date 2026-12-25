@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // The reaper: t3-sandbox-reaper.timer starts it every 60 s as the user who installed it. It releases, as
 // local-sandbox.stop does, every sandbox whose deadline has passed, whose lease record is missing or whose container is
-// not running, finishes releases that failed, and removes a sandbox's container that no run record names. It leaves a
-// run that `start` is still creating alone until its deadline. It prints one line for each sandbox it acts on.
+// not running, finishes releases that failed, and removes a sandbox's container that no run record names. Before that it
+// removes the leftovers of finished sandboxes. It leaves a run that `start` is still creating alone until its deadline.
+// It prints one line for each sandbox it acts on.
 import { bridgeHome, SANDBOX_ID } from "../lib/common.mjs";
 import { LABEL } from "../lib/container.mjs";
 import { dockerOk } from "../lib/engine.mjs";
 import { readLease } from "../lib/lease.mjs";
+import { removeLeftovers } from "../lib/leftovers.mjs";
 import { removeContainer, stopRun } from "../lib/release.mjs";
 import { allRuns, loadRun, RELEASED } from "../lib/runs.mjs";
 
@@ -35,6 +37,8 @@ async function act(id, why, work) {
     console.error(id + " not released (" + why + "): " + error.message);
   }
 }
+
+removeLeftovers(home);
 
 // The records are read before the containers: a run recorded as active then already had a running container.
 const runs = allRuns(home).filter(record => !RELEASED.has(record.state));

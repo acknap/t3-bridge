@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // The plugin.disabled hook. Hooks have a fixed 30 s timeout, and `disable` removes the plugin's copy right after this
 // hook, so the hook copies the programs it needs to $T3_BRIDGE_HOME/data/local-sandbox/release/, starts a detached
-// `release-all` from that copy, which stops every sandbox not yet released and logs to
-// $T3_BRIDGE_HOME/data/local-sandbox/release.log, and returns at once.
+// `release-all` from that copy, which stops every sandbox not yet released, removes leftovers and logs to
+// $T3_BRIDGE_HOME/data/local-sandbox/release.log, and returns at once. Without a sandbox to stop, it removes the
+// leftovers itself.
 import { spawn } from "node:child_process";
 import { closeSync, cpSync, openSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bridgeHome, dataDir, ensureDir, isPluginCheck } from "../lib/common.mjs";
+import { removeLeftovers } from "../lib/leftovers.mjs";
 import { allRuns, RELEASED } from "../lib/runs.mjs";
 
 process.umask(0o077);
@@ -17,8 +19,10 @@ try {
   readFileSync(0, "utf8");
   const home = bridgeHome();
   const pending = isPluginCheck() ? [] : allRuns(home).filter(record => !RELEASED.has(record.state)).map(record => record.sandbox);
-  if (!pending.length) respond({ ok: true, output: { releasing: [] } });
-  else {
+  if (!pending.length) {
+    if (!isPluginCheck()) removeLeftovers(home);
+    respond({ ok: true, output: { releasing: [] } });
+  } else {
     const plugin = dirname(dirname(fileURLToPath(import.meta.url)));
     const release = ensureDir(join(dataDir(home), "release"));
     for (const folder of ["bin", "lib", "sandbox"]) cpSync(join(plugin, folder), join(release, folder), { recursive: true, force: true, dereference: true });
