@@ -175,6 +175,7 @@ test("a setup for a second driver, or a second login, keeps what the template ho
   assert.equal(plan.ok, true, JSON.stringify(plan));
   assert.equal(readFileSync(h.template(".config", "t3-sandbox", "env"), "utf8"), "ONE_KEY=" + ONE + "\nONE_PLAN=good-plan\n");
   assert.match(plan.stderr, /ONE_KEY/);
+  assert.equal(readFileSync(h.template("steps.log"), "utf8").trimEnd().split("\n").at(-1), "onecli --check ONE_PLAN");
   assert.match(readFileSync(h.template(".gitconfig"), "utf8"), /name = Ada\n\s*email = ada@example\.com/);
   // The first login again, with a new key: its line is replaced and its JSON file keeps its other keys.
   const again = await h.command("local-sandbox.setup", { driver: "one", login: "key", secretFile: h.secret("new", "good-new-key") });

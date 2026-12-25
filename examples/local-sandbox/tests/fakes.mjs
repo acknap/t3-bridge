@@ -295,13 +295,14 @@ else if (args.join(" ") === "api user") {
 /**
  * The text of a fake provider command: `--version`, `--login` (keeps its input as the login), and `--check <name>`, which
  * succeeds when the variable <name>, or for <name> "stored" that login, starts with "good", and else refuses it as real ones do:
- * it repeats the key it was given.
+ * it repeats the key it was given. A check also logs every other ONE_* variable it sees.
  */
 export const FAKE_PROVIDER = String.raw`#!/usr/bin/env node
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 const [action, name] = process.argv.slice(2), self = basename(process.argv[1]), stored = join(process.env.HOME, "." + self + "-login");
-appendFileSync(join(process.env.HOME, "steps.log"), self + " " + process.argv.slice(2).join(" ") + (process.env.EXTRA ? " EXTRA=" + process.env.EXTRA : "") + "\n");
+appendFileSync(join(process.env.HOME, "steps.log"), self + " " + process.argv.slice(2).join(" ") + (process.env.EXTRA ? " EXTRA=" + process.env.EXTRA : "") +
+  Object.keys(process.env).filter(key => action === "--check" && key.startsWith("ONE_") && key !== name).map(key => " sees " + key).join("") + "\n");
 if (action === "--version") console.log("\n" + self + " 1.2.3");
 else if (action === "--login") {
   const key = readFileSync(0, "utf8").trim();
