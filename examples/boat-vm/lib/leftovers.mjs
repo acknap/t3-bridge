@@ -11,8 +11,8 @@ function unrecorded(vm, home) {
 }
 
 /**
- * Deletes every run record of a finished run with its run folder, then every provider instance boat-vm created that has
- * no run record: `start` writes the record first, so a run that is not finished always has one. Returns how many of each
+ * Deletes every run record of a finished run with its run folder, then every provider instance boat-vm created in this
+ * bridge home that has no run record: `start` writes the record first, so a run that is not finished always has one. Returns how many of each
  * it removed. Never throws: a problem is written to stderr, and the next pass tries again.
  */
 export function removeLeftovers(home = bridgeHome()) {

@@ -136,7 +136,7 @@ Besides what `enable` does for every plugin and what [Host setup](#host-setup) l
 - T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: `start` adds the provider instance `sandbox-<id>`, which T3 applies without a restart. `stop`, the reaper and a `start` that fails delete it again;
 - `~/.t3-bridge/data/local-sandbox/`: the template, and for each sandbox that exists a record and a folder in `runs/` and its lease. The release of a sandbox deletes them.
 
-Each `start`, each `stop`, each run of the reaper and `disable` also remove what is left of finished sandboxes, for example by an earlier version of the plugin: their records, and provider instances `sandbox-<id>` that this plugin created and that have no record.
+Each `start`, each `stop`, each run of the reaper and `disable` also remove what is left of finished sandboxes, for example by an earlier version of the plugin: their records, and the provider instances of this plugin that have no record. Those are the entries `sandbox-<id>` whose variable `T3_SANDBOX_RUN` names the same id and whose `binaryPath` is the wrapper in this bridge home, `$T3_BRIDGE_HOME/plugins/local-sandbox/bin/sandbox-provider.mjs`. The entries of a second bridge home that uses the same T3 are left alone.
 
 The skill folders and instruction files of t3-bridge's targets that exist here are copied into each sandbox, without this plugin's own skill and block.
 

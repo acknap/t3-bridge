@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 import { chmodSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { copySetup, copyTemplate } from "./bootstrap.mjs";
-import { bridgeHome, delay, ensureDir, exists, instanceId, isObject, isText, now, setting } from "./common.mjs";
+import { bridgeHome, delay, ensureDir, exists, instanceId, isObject, isText, now, setting, WRAPPER } from "./common.mjs";
 import { containerName, createArgs, LABEL, program, SOCKET_DIR } from "./container.mjs";
 import { docker, dockerOk } from "./engine.mjs";
 import { writeLease } from "./lease.mjs";
@@ -14,7 +14,6 @@ import { ACTIVE, recordPath, runDir, saveRun, updateRun } from "./runs.mjs";
 import { readSettings, setInstance, settingsPath } from "./settings.mjs";
 import { providerRows, rowModels } from "./t3.mjs";
 
-const WRAPPER = "sandbox-provider.mjs";
 /** T3 runs these drivers inside its own process, so no command of theirs can run in a sandbox. */
 const IN_PROCESS = new Set(["cursor", "acpRegistry"]);
 

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test from "node:test";
 import { boatCalls, FakeT3, failBoat, installFakes, t3Calls, vmPath } from "./boat-vm-fakes.mjs";
 import { withoutOwnBlock } from "../lib/bootstrap.mjs";
@@ -1197,13 +1197,24 @@ test("boat-vm.stop counts a VM Boat reports absent (404) as deleted, and boat-vm
 // Leftovers --------------------------------------------------------------------------------------------------------
 
 const environmentOf = vm => [{ name: "BOAT_VM_RUN", value: vm, sensitive: false }];
-const entryOf = (vm, enabled = false) => ({ driver: "fakedriver", displayName: "Boat " + vm, enabled, environment: environmentOf(vm), config: { binaryPath: "/x/boat-provider.mjs" } });
-/** Provider instances that look like boat-vm's and are not: no variable, another run's variable, no VM id. */
-const FOREIGN = {
-  "boat-bx_novariable": { ...entryOf("bx_novariable"), environment: [] },
-  "boat-bx_othervalue": { ...entryOf("bx_othervalue"), environment: environmentOf("bx_old1") },
-  "boat-mine": { ...entryOf("mine"), environment: environmentOf("mine") },
-  other: { driver: "fakedriver", enabled: false, environment: environmentOf("bx_norecord") },
+/** The provider wrapper of boat-vm's copy in the bridge home `bridge`. */
+const wrapperIn = bridge => join(bridge, "plugins", "boat-vm", "bin", "boat-provider.mjs");
+const entryOf = (vm, binaryPath, enabled = false) => ({ driver: "fakedriver", displayName: "Boat " + vm, enabled, environment: environmentOf(vm), config: { binaryPath } });
+/**
+ * Provider instances that look like boat-vm's and are not: no variable, another run's variable, no VM id, another key,
+ * and those of a plugin copy in another bridge home or elsewhere.
+ */
+const foreign = h => {
+  const own = wrapperIn(h.bridge);
+  return {
+    "boat-bx_novariable": { ...entryOf("bx_novariable", own), environment: [] },
+    "boat-bx_othervalue": { ...entryOf("bx_othervalue", own), environment: environmentOf("bx_old1") },
+    "boat-mine": { ...entryOf("mine", own), environment: environmentOf("mine") },
+    other: entryOf("bx_norecord", own),
+    "boat-bx_otherhome": entryOf("bx_otherhome", wrapperIn(join(h.root, "other", ".t3-bridge")), true),
+    "boat-bx_elsewhere": entryOf("bx_elsewhere", "/x/boat-provider.mjs", true),
+    "boat-bx_nobinary": { ...entryOf("bx_nobinary", own), config: undefined },
+  };
 };
 
 /** What earlier versions left for finished runs: records, run folders and disabled instances, one without a record. */
@@ -1213,8 +1224,8 @@ function plantLeftovers(h, running) {
     writeJson(runFile(h, vm), { ...readJson(runFile(h, running)), vm, instance: "boat-" + vm, state });
     writeJson(join(h.bridge, "data", "boat-vm", "runs", vm, "relay.log"), "log");
   }
-  for (const vm of ["bx_old1", "bx_old2", "bx_norecord"]) settings.providerInstances["boat-" + vm] = entryOf(vm);
-  Object.assign(settings.providerInstances, FOREIGN);
+  for (const vm of ["bx_old1", "bx_old2", "bx_norecord"]) settings.providerInstances["boat-" + vm] = entryOf(vm, wrapperIn(h.bridge));
+  Object.assign(settings.providerInstances, foreign(h));
   writeJson(h.settingsPath, settings);
 }
 
@@ -1260,7 +1271,7 @@ test("the disabled hook removes the leftovers, without and with a run to stop", 
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout).output;
   };
-  const clean = () => !readdirSync(join(h.bridge, "data", "boat-vm", "runs")).length && Object.keys(instances(h)).sort().join() === ["src", ...Object.keys(FOREIGN)].sort().join();
+  const clean = () => !readdirSync(join(h.bridge, "data", "boat-vm", "runs")).length && Object.keys(instances(h)).sort().join() === ["src", ...Object.keys(foreign(h))].sort().join();
   await startRun(h, "bx_hook1");
   plantLeftovers(h, "bx_hook1");
   assert.deepEqual(hook().releasing, ["bx_hook1"]);
@@ -1322,6 +1333,75 @@ test("disable boat-vm returns at once and a detached release then stops every ru
   assert.match(log, /bx_dis1.*deleted/);
   assert.match(log, /bx_dis2.*deleted/);
   assert.doesNotMatch(log, /bx_dis3/);
+});
+
+/** Installs t3-bridge in the bridge home `bridge` of the harness's machine and T3, and enables boat-vm there. */
+async function bridgeHome(h, bridge) {
+  const machine = { env: { ...h.env, T3_BRIDGE_HOME: bridge } }, agent = join(h.home, "agent-of-" + basename(bridge));
+  const cli = async (args, code = 0) => {
+    const result = await bridgeCli(machine, args);
+    assert.equal(result.code, code, args.join(" ") + ": " + result.stderr);
+    return result.stdout;
+  };
+  await cli(["install"]);
+  writeJson(join(bridge, "config.json"), { plugins: { "boat-vm": { environment: "test-env", t3Port: h.t3.port } } });
+  writeJson(join(bridge, "targets.json"), { skillFolders: [join(agent, "skills")], instructionFiles: [join(agent, "INSTRUCTIONS.md")], providerCommands: { fakedriver: "fakecli" } });
+  await cli(["enable", "boat-vm"]);
+  const runs = join(bridge, "data", "boat-vm", "runs");
+  return {
+    cli, runs,
+    async start(vm) {
+      writeFileSync(join(h.boatRoot, "next-id"), vm);
+      assert.equal(JSON.parse(await cli(["call", "boat-vm.start", JSON.stringify({ target: SOURCE })])).vm, vm);
+      const { pid } = readJson(join(runs, vm, "relay.pid"));
+      h.closers.push(() => { try { process.kill(pid, "SIGKILL"); } catch {} });
+    },
+    stop: (vm, code) => cli(["call", "boat-vm.stop", JSON.stringify({ vm })], code),
+  };
+}
+
+test("start, stop and disable in a second bridge home with the same T3 leave the first one's entries alone", async t => {
+  const h = await harness(t);
+  const first = await bridgeHome(h, h.bridge), second = await bridgeHome(h, join(h.root, "second"));
+  await first.start("bx_first");
+  // An entry of the first bridge home without a record is a leftover too, but not the second one's.
+  const settings = readJson(h.settingsPath);
+  settings.providerInstances["boat-bx_norecord"] = entryOf("bx_norecord", wrapperIn(h.bridge));
+  writeJson(h.settingsPath, settings);
+  const [kept, record] = [JSON.stringify(instances(h)), readFileSync(runFile(h, "bx_first"), "utf8")];
+  const assertKept = (what, own) => {
+    const now = instances(h);
+    if (own) delete now["boat-" + own];
+    assert.equal(JSON.stringify(now), kept, what);
+    assert.equal(readFileSync(runFile(h, "bx_first"), "utf8"), record, what);
+  };
+  await second.start("bx_second1");
+  assert.equal(instances(h)["boat-bx_second1"].config.binaryPath, wrapperIn(join(h.root, "second")));
+  assertKept("start", "bx_second1");
+  await second.stop("bx_second1");
+  assertKept("stop");
+  await second.start("bx_second2");
+  await second.cli(["disable", "boat-vm"]);
+  for (let i = 0; i < 300 && (Object.hasOwn(instances(h), "boat-bx_second2") || readdirSync(second.runs).length); i++) await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  assertKept("disable with a run to stop");
+  await second.cli(["enable", "boat-vm"]);
+  await second.cli(["disable", "boat-vm"]);
+  assertKept("disable without one");
+
+  await first.stop("bx_unknown", 1);
+  assert.deepEqual(Object.keys(instances(h)).sort(), ["boat-bx_first", "src"], "the first bridge home removes its own leftover");
+});
+
+test("an entry the enabled copy wrote is recognised as this bridge home's, also when a link leads to that home", async t => {
+  const h = await harness(t);
+  mkdirSync(join(h.root, "real", "folder"), { recursive: true });
+  symlinkSync(join(h.root, "real"), join(h.root, "link"));
+  const linked = await bridgeHome(h, join(h.root, "link", "folder", "bridge"));
+  await linked.start("bx_linked");
+  assert.equal(instances(h)["boat-bx_linked"].config.binaryPath, wrapperIn(join(h.root, "real", "folder", "bridge")));
+  rmSync(join(linked.runs, "bx_linked.json")); // Its record goes without its entry.
+  await linked.stop("bx_unknown", 1);
+  assert.deepEqual(Object.keys(instances(h)), ["src"]);
 });
 
 // boat-vm's own block in the VM copy: the same result as a real `disable boat-vm` ------------------------------------

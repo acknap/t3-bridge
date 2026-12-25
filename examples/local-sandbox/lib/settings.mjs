@@ -4,7 +4,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { dataDir, INSTANCE_PREFIX, isObject, RUN_ENV, SANDBOX_ID, withLock, writeAtomic } from "./common.mjs";
+import { dataDir, INSTANCE_PREFIX, isObject, RUN_ENV, SANDBOX_ID, withLock, wrapperPath, writeAtomic } from "./common.mjs";
 
 export function settingsPath() {
   return join(process.env.T3CODE_HOME || join(homedir(), ".t3"), "userdata", "settings.json");
@@ -93,13 +93,18 @@ export function removeInstance(record, home) {
   }, home);
 }
 
-/** Removes, in one write, every provider instance this plugin created whose sandbox is `stale(id)`; returns how many. */
+/**
+ * Removes, in one write, every provider instance this plugin created in the bridge home `home` whose sandbox is
+ * `stale(id)`; returns how many. An instance that runs another wrapper than this home's belongs to another bridge home
+ * that uses the same T3, which alone knows whether its sandbox still exists.
+ */
 export function removeStaleInstances(path, stale, home) {
+  const wrapper = wrapperPath(home);
   let count = 0;
   edit(path, "removal of the provider instances of finished sandboxes", settings => {
     for (const [key, entry] of Object.entries(settings.providerInstances ?? {})) {
       const id = key.startsWith(INSTANCE_PREFIX) ? key.slice(INSTANCE_PREFIX.length) : "";
-      if (!SANDBOX_ID.test(id) || !owned(entry, id) || !stale(id)) continue;
+      if (!SANDBOX_ID.test(id) || !owned(entry, id) || entry.config?.binaryPath !== wrapper || !stale(id)) continue;
       delete settings.providerInstances[key];
       count++;
     }

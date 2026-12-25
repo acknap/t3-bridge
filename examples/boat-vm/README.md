@@ -78,7 +78,7 @@ Each `start` then changes, outside the plugin:
 
 A `start` that fails at any step deletes its VM, its instance, its folder and its record before it reports the error. When Boat does not confirm the deletion of the VM, the run is not finished: `boat-vm.list` shows it, and `boat-vm.stop` completes it.
 
-Each `start`, each `stop` and `disable` also remove what is left of finished runs, for example by an earlier version of the plugin: their records and folders, and provider instances `boat-<vm>` that this plugin created and that have no record.
+Each `start`, each `stop` and `disable` also remove what is left of finished runs, for example by an earlier version of the plugin: their records and folders, and the provider instances of this plugin that have no record. Those are the entries `boat-<vm>` whose variable `BOAT_VM_RUN` names the same VM and whose `binaryPath` is the wrapper in this bridge home, `$T3_BRIDGE_HOME/plugins/boat-vm/bin/boat-provider.mjs`. The entries of a second bridge home that uses the same T3 are left alone.
 
 ## Set up the models
 

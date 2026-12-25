@@ -1,5 +1,5 @@
 // Paths, files, process identities and locks shared by every program of this plugin.
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync, fsyncSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync, fsyncSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -24,6 +24,17 @@ export function bridgeHome() {
 }
 
 export const dataDir = (home = bridgeHome()) => join(home, "data", PLUGIN_ID);
+/** The file name of the provider wrapper, the binaryPath of every provider instance this plugin creates. */
+export const WRAPPER = "sandbox-provider.mjs";
+/**
+ * The provider wrapper of this plugin's copy in the bridge home, as `start` writes it: with the links to that home
+ * resolved. It comes from the home and not from the running code, which `disable` runs from another folder.
+ */
+export function wrapperPath(home = bridgeHome()) {
+  let real = home;
+  try { real = realpathSync(home); } catch {}
+  return join(real, "plugins", PLUGIN_ID, "bin", WRAPPER);
+}
 export const runsDir = (home = bridgeHome()) => join(dataDir(home), "runs");
 
 /** `t3-bridge plugin check` runs each command with {} in a fresh temporary home and fails on ok:false. */

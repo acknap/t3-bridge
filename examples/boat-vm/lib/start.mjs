@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { copySetup } from "./bootstrap.mjs";
 import { createVm, remote } from "./boat.mjs";
-import { bridgeHome, delay, instanceId, isObject, isText, now, setting } from "./common.mjs";
+import { bridgeHome, delay, instanceId, isObject, isText, now, setting, WRAPPER } from "./common.mjs";
 import { ensureRelay } from "./relay.mjs";
 import { rollBack } from "./release.mjs";
 import { ACTIVE, saveRun, updateRun } from "./runs.mjs";
@@ -75,7 +75,7 @@ export function commandName(instance, source, targets, home = bridgeHome()) {
   let command, origin;
   if (source.binaryPath !== null) {
     command = basename(source.binaryPath);
-    if (command === "boat-provider.mjs") {
+    if (command === WRAPPER) {
       throw new Error("Provider instance " + instance + " runs on a boat-vm VM itself (its binaryPath is boat-vm's wrapper); start from a provider instance of this machine");
     }
     origin = "the binaryPath of provider instance " + instance;
@@ -105,7 +105,7 @@ export async function start(input, config, pluginDir, targets) {
     version: 1, vm, name, instance: instanceId(vm), source: target.providerInstanceId, driver, model: target.model,
     ...(target.options === undefined ? {} : { options: target.options }),
     environment, t3Port, settingsPath: path, secretsDir: join(dirname(path), "secrets", "files"),
-    binaryPath: join(realpathSync(pluginDir), "bin", "boat-provider.mjs"),
+    binaryPath: join(realpathSync(pluginDir), "bin", WRAPPER),
     cli, passEnv,
     // The bridge's CLI, which the relay runs for a worker's `t3-bridge call` on the VM (the bridge sets T3_BRIDGE_CLI).
     bridgeCli: process.env.T3_BRIDGE_CLI ?? null,
