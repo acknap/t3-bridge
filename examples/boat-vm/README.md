@@ -2,19 +2,19 @@
 
 ## What it is
 
-With this plugin enabled, every subagent delegated in a T3 chat runs its provider process on its own fresh Boat VM. The child thread stays in this machine's T3, with its transcript, its MCP tools and its history; only the provider CLI runs on the VM. After the result, the VM is deleted.
+With this plugin enabled, every subagent delegated in a T3 chat runs its provider process on its own fresh Boat VM. The child thread stays in this machine's T3, with its transcript, its MCP tools and its history; only the provider CLI runs on the VM. After the result, the VM is deleted, and nothing is kept for it on this machine.
 
 For each delegation the agent that delegates:
 
 1. runs `t3-bridge call boat-vm.start` with the target it would otherwise use. The plugin creates a VM, copies this machine's skills and instructions to it, adds a T3 provider instance `boat-<vm>` that runs the provider's command on the VM, and waits until T3 has checked that instance, which shows whether the command works and is logged in. It returns the target to delegate to;
 2. calls `delegate_task` with that target, isolation `shared`, and a brief that tells the worker to clone the repository on the VM;
-3. copies the result, then runs `t3-bridge call boat-vm.stop`, which retires the instance and deletes the VM.
+3. copies the result, then runs `t3-bridge call boat-vm.stop`, which deletes the VM, the instance and everything else kept for the run.
 
 | Command | Does |
 | --- | --- |
 | `boat-vm.start` | Input `{"target": {"providerInstanceId", "model", "options"}}`. Creates a VM and returns `{"vm", "target"}`: the same target with `providerInstanceId` `boat-<vm>` |
-| `boat-vm.stop` | Input `{"vm"}`. Detaches the instance's T3 sessions, disables the instance, stops its processes, deletes the VM and waits until Boat confirms the deletion. Safe to run again until it reports the deletion completed |
-| `boat-vm.list` | Every run with its VM, state, provider instance, model, creation time, retirement and deletion |
+| `boat-vm.stop` | Input `{"vm"}`. Detaches the instance's T3 sessions, stops its processes, deletes the VM and waits until Boat confirms the deletion; then deletes the provider instance in T3's settings, the run's folder with its relay's log, and its record. After an error, run it again: it resumes where it stopped, and is done when it reports state `deleted`. After that, `stop` fails with `No VM <vm> exists on this machine`: a VM whose `stop` finished is no longer listed |
+| `boat-vm.list` | Every run that is starting or running, or whose release has not finished, with its VM, state, provider instance, model, creation time, retirement and deletion |
 
 How the VM reaches T3. T3 hands each provider process its MCP endpoint and a bearer token. That token never leaves this machine: the VM gets an opaque credential of its own process, and a relay process per run forwards the VM's MCP requests through `boat forward --reverse` to a loopback proxy here. The proxy passes only `initialize`, `ping`, `tools/list`, and `tools/call` for `request_secret` and `send_to_user`; it adds T3's token on this side. A secret that `request_secret` delivers as a file is copied to the same path on the VM before the worker gets its answer.
 
@@ -71,12 +71,14 @@ Like every plugin, `enable` copies the plugin into `~/.t3-bridge/plugins/boat-vm
 
 Each `start` then changes, outside the plugin:
 
-- T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: it adds the provider instance `boat-<vm>`, whose binary is the plugin's `bin/boat-provider.mjs`. T3 applies the change live, without a restart. Every write replaces the file atomically and keeps all its other keys. `stop` sets the instance to `enabled: false`; it stays in the file so the child thread keeps its provider's name;
-- `~/.t3-bridge/data/boat-vm/runs/`: one record per run (`<vm>.json`) and a folder with its relay's log, files 0600 in folders 0700;
+- T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: it adds the provider instance `boat-<vm>`, whose binary is the plugin's `bin/boat-provider.mjs`. T3 applies the change live, without a restart. Every write replaces the file atomically and keeps all its other keys. `stop` deletes the instance again;
+- `~/.t3-bridge/data/boat-vm/runs/`: one record per run (`<vm>.json`) and a folder with its relay's log, files 0600 in folders 0700. `stop` deletes both;
 - the VM: `~/.local/bin/t3-bridge`, the script that forwards `t3-bridge call` to this machine, written by every `start` with mode 0755, replacing a file that is there;
 - your Boat account: one VM per delegation, of type `small`, named `t3-boat-vm-<random>`, without snapshots.
 
-A `start` that fails at any step deletes its VM and removes its instance before it reports the error.
+A `start` that fails at any step deletes its VM, its instance, its folder and its record before it reports the error. When Boat does not confirm the deletion of the VM, the run is not finished: `boat-vm.list` shows it, and `boat-vm.stop` completes it.
+
+Each `start`, each `stop` and `disable` also remove what is left of finished runs, for example by an earlier version of the plugin: their records and folders, and the provider instances of this plugin that have no record. Those are the entries `boat-<vm>` whose variable `BOAT_VM_RUN` names the same VM and whose `binaryPath` is the wrapper in this bridge home, `$T3_BRIDGE_HOME/plugins/boat-vm/bin/boat-provider.mjs`. The entries of a second bridge home that uses the same T3 are left alone.
 
 ## Set up the models
 
@@ -103,7 +105,7 @@ Here the relay runs `t3-bridge call <command> <json>`:
 - its folder and `PWD` are the folder T3 gave the worker's provider process here (for a delegation with isolation `shared`, the parent thread's project folder), and `T3CODE_THREAD_ID` is the worker's thread;
 - the folder the call was made from on the VM and the VM's ID reach the command as information, in `BOAT_VM_CALLER_DIR` and `BOAT_VM_CALLER_VM`.
 
-The relay log, `~/.t3-bridge/data/boat-vm/runs/<vm>/relay.log`, gets one line per call: the command name, the thread, the exit code and the duration, never the input or the output. After `stop`, calls are refused; a call in flight at `stop` ends here by its own time limit, and its answer is dropped.
+The relay log, `~/.t3-bridge/data/boat-vm/runs/<vm>/relay.log`, gets one line per call: the command name, the thread, the exit code and the duration, never the input or the output. `stop` deletes this log with the run's folder. After `stop`, calls are refused; a call in flight at `stop` ends here by its own time limit, and its answer is dropped.
 
 Limitations of calls from the VM:
 
@@ -122,7 +124,7 @@ The model is the target the delegating agent passes to `start`.
 
     t3-bridge disable boat-vm
 
-This removes the skill and the instruction block. Its `plugin.disabled` hook returns at once and starts, in the background, `boat-vm.stop` for every run whose VM is not deleted yet; it logs to `~/.t3-bridge/data/boat-vm/release.log`. The run records and the disabled `boat-<vm>` instances in T3's settings stay.
+This removes the skill and the instruction block. Its `plugin.disabled` hook returns at once and starts, in the background, `boat-vm.stop` for every run whose VM is not deleted yet; it logs to `~/.t3-bridge/data/boat-vm/release.log`. Nothing is kept for a run it released. A run whose release failed is not finished: enable the plugin again and run `boat-vm.stop` for it.
 
 ## Tests
 

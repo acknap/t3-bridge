@@ -1,5 +1,5 @@
-// boat-vm.list: every run this machine recorded.
-import { allRuns } from "./runs.mjs";
+// boat-vm.list: every run that exists: one that is starting or running, or whose release has not finished.
+import { allRuns, RELEASED } from "./runs.mjs";
 
 /** A deletion as one word: "-" (none requested), "<status>:<operation>", "deleted:<operation>" or "deleted:vm-absent". */
 function deletionSummary(deletion) {
@@ -9,7 +9,7 @@ function deletionSummary(deletion) {
 }
 
 export function listRuns(home) {
-  return allRuns(home).map(record => ({
+  return allRuns(home).filter(record => !RELEASED.has(record.state)).map(record => ({
     vm: record.vm,
     state: record.state ?? null,
     providerInstanceId: record.instance ?? null,

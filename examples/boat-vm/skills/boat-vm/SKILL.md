@@ -35,4 +35,6 @@ When the worker's result arrives, copy what you need from it into your own notes
 
     t3-bridge call boat-vm.stop '{"vm": "<vm>"}'
 
-Run `stop` also when the delegation failed or you abandon it. If `stop` reports an error, run it again: it resumes where it stopped and is done when it reports the deletion completed. `t3-bridge call boat-vm.list` shows every run and whether its VM is deleted.
+Run `stop` also when the delegation failed or you abandon it. If `stop` reports an error, run it again: it resumes where it stopped and is done when it reports state `deleted`.
+
+`stop` deletes the VM with everything on it, the VM's provider instance in T3, and the run's record and log on this machine: nothing is kept for a finished VM. The child thread and its messages stay in T3. `t3-bridge call boat-vm.list` shows only the VMs that exist: those that are starting or running, and those whose release has not finished. When `stop` says that no VM of that id exists on this machine, a `stop` has already finished for it, or the id is wrong: a VM whose `stop` finished is no longer listed, and there is nothing left to do for it.

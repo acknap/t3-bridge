@@ -12,6 +12,7 @@ t3-bridge installs a plugin's Agent Skills for the agents T3 Code runs, lets the
 | --- | --- |
 | **[mini-coding-team](examples/mini-coding-team)** | A team lead in every chat that runs a small coding team. |
 | **[boat-vm](examples/boat-vm)** | Runs each delegated subagent on its own fresh Boat VM. |
+| **[local-sandbox](examples/local-sandbox)** | Runs each delegated subagent in its own Docker container on your machine. |
 | **[memroot](examples/memroot)** | Shared engineering memory in [memroot.dev](https://memroot.dev). |
 
 To make your own plugin, see [Write your first plugin](docs/write-a-plugin.md).
