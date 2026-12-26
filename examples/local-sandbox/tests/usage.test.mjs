@@ -1,14 +1,15 @@
 // The usage source: the config key, the response T3 reads, the service that serves it and its entry in T3's settings.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parseConfig } from "../lib/config.mjs";
+import { removeUsageSource, setUsageSource } from "../lib/settings.mjs";
 import { usageResponse } from "../lib/usage.mjs";
-import { plugin, until, writeJson } from "./harness.mjs";
+import { plugin, readJson, until, writeJson } from "./harness.mjs";
 
 const NOW = Date.UTC(2030, 0, 2, 3, 4, 5) / 1000;
 
@@ -147,4 +148,64 @@ test("the service ends by itself once its program is gone, as after disable", as
   assert.equal(service.child.exitCode, null, "it runs while its program exists");
   rmSync(copy, { recursive: true });
   assert.deepEqual(await Promise.race([service.exit, new Promise(resolve => setTimeout(resolve, 5000, "still running"))]), { code: 0, signal: null });
+});
+
+// The entry in T3's settings ---------------------------------------------------------------------------------------
+
+const ENTRY = port => ({ kind: "http", label: "Local sandboxes", url: "http://127.0.0.1:" + port + "/usage", enabled: true });
+const OTHERS = { theme: "dark", nested: { keep: [1, { x: "y" }] }, providerInstances: { src: { driver: "d", enabled: true } } };
+
+/** A temporary T3 home, with `settings` when given, and bridge home for this process. */
+function t3(t, settings) {
+  const root = folder(t), before = process.env.T3CODE_HOME, path = join(root, "t3", "userdata", "settings.json");
+  process.env.T3CODE_HOME = join(root, "t3");
+  t.after(() => { if (before === undefined) delete process.env.T3CODE_HOME; else process.env.T3CODE_HOME = before; });
+  mkdirSync(join(path, ".."), { recursive: true });
+  if (settings) writeJson(path, settings);
+  return { path, home: join(root, "bridge") };
+}
+
+test("setUsageSource adds or updates exactly its own entry and removeUsageSource takes it away again", t => {
+  const other = { kind: "http", label: "Other", url: "http://127.0.0.1:1/x", enabled: false };
+  const before = { ...OTHERS, usageLimitSources: { other } };
+  const { path, home } = t3(t, before);
+  chmodSync(path, 0o640);
+  setUsageSource(37731, home);
+  const added = { ...OTHERS, usageLimitSources: { other, "local-sandbox": ENTRY(37731) } };
+  assert.deepEqual(readJson(path), added);
+  assert.equal(statSync(path).mode & 0o777, 0o640);
+  const { ino } = statSync(path);
+  setUsageSource(37731, home);
+  assert.equal(statSync(path).ino, ino, "the same entry is not written again");
+  setUsageSource(40000, home);
+  assert.deepEqual(readJson(path), { ...OTHERS, usageLimitSources: { other, "local-sandbox": ENTRY(40000) } });
+  removeUsageSource(home);
+  assert.deepEqual(readJson(path), before);
+  const removed = statSync(path).ino;
+  removeUsageSource(home);
+  assert.equal(statSync(path).ino, removed, "nothing to remove, nothing written");
+});
+
+test("removeUsageSource leaves the settings as they were before setUsageSource, with an empty usageLimitSources or without one", t => {
+  for (const before of [OTHERS, { ...OTHERS, usageLimitSources: {} }]) {
+    const { path, home } = t3(t, before);
+    for (let round = 0; round < 2; round++) {
+      setUsageSource(37731, home);
+      setUsageSource(37732, home);
+      assert.deepEqual(readJson(path), { ...OTHERS, usageLimitSources: { "local-sandbox": ENTRY(37732) } });
+      removeUsageSource(home);
+      assert.deepEqual(readJson(path), before);
+    }
+  }
+});
+
+test("without a settings file setUsageSource creates it and removeUsageSource does nothing; settings that are not valid are refused and left alone", t => {
+  const { path, home } = t3(t);
+  removeUsageSource(home);
+  assert.equal(existsSync(path), false);
+  setUsageSource(37731, home);
+  assert.deepEqual(readJson(path), { usageLimitSources: { "local-sandbox": ENTRY(37731) } });
+  writeJson(path, { usageLimitSources: [] });
+  assert.throws(() => setUsageSource(37731, home), /usageLimitSources must be an object/);
+  assert.deepEqual(readJson(path), { usageLimitSources: [] });
 });
