@@ -51,6 +51,8 @@ export function checkId(id) {
 
 export const INSTANCE_PREFIX = "sandbox-";
 export const instanceId = id => INSTANCE_PREFIX + checkId(id);
+/** `seconds` since the epoch as an ISO 8601 UTC time without fractions. */
+export const isoSeconds = seconds => new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 export const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /**
