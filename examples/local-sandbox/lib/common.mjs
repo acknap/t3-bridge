@@ -49,6 +49,9 @@ export function checkId(id) {
   return id;
 }
 
+/** Where bin/sandbox-usage.mjs serves the usage source, and where T3 fetches it. */
+export const usageUrl = port => "http://127.0.0.1:" + port + "/usage";
+
 export const INSTANCE_PREFIX = "sandbox-";
 export const instanceId = id => INSTANCE_PREFIX + checkId(id);
 /** `seconds` since the epoch as an ISO 8601 UTC time without fractions. */

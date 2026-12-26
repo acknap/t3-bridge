@@ -1,12 +1,14 @@
 // The usage source: the config key, the response T3 reads, the service that serves it and its entry in T3's settings.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parseConfig } from "../lib/config.mjs";
 import { usageResponse } from "../lib/usage.mjs";
-import { writeJson } from "./harness.mjs";
+import { plugin, until, writeJson } from "./harness.mjs";
 
 const NOW = Date.UTC(2030, 0, 2, 3, 4, 5) / 1000;
 
@@ -66,4 +68,83 @@ test("only starting and active sandboxes with a lease are listed, the earliest d
   assert.equal(JSON.stringify(usageResponse(home, NOW)), '{"version":1,"accounts":[]}');
   const late = plant(home, "a", NOW + 3000), early = plant(home, "b", NOW + 100, { state: "starting" });
   assert.deepEqual(usageResponse(home, NOW).accounts.map(account => account.id), [early, late]);
+});
+
+// The service ------------------------------------------------------------------------------------------------------
+
+/** A loopback port nothing listens on. */
+const freePort = () => new Promise((resolve, reject) => {
+  const server = createServer().on("error", reject).listen(0, "127.0.0.1", () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
+  });
+});
+
+/** Starts the service of the plugin in `dir` for the bridge home `home`; `exit` resolves with its exit code and signal. */
+function serve(t, home, env = {}, dir = plugin) {
+  const child = spawn(process.execPath, [join(dir, "bin", "sandbox-usage.mjs")], {
+    cwd: "/", env: { PATH: process.env.PATH, HOME: home, T3_BRIDGE_HOME: home, T3CODE_HOME: join(home, ".t3"), ...env }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const service = { child, out: "", err: "", lines: () => service.out.split("\n").filter(Boolean) };
+  child.stdout.on("data", data => { service.out += data; });
+  child.stderr.on("data", data => { service.err += data; });
+  service.exit = new Promise(resolve => child.on("close", (code, signal) => resolve({ code, signal })));
+  t.after(() => { child.kill("SIGKILL"); return service.exit; });
+  return service;
+}
+
+/** A bridge home whose config names a free usage port. */
+async function served(t) {
+  const home = folder(t), port = await freePort();
+  writeJson(join(home, "config.json"), { plugins: { "local-sandbox": { usagePort: port } } });
+  return { home, port, url: "http://127.0.0.1:" + port };
+}
+
+const refused = (host, port) => new Promise(resolve => {
+  const socket = connect({ host, port }).on("connect", () => { socket.destroy(); resolve(false); }).on("error", error => resolve(error.code === "ECONNREFUSED"));
+});
+
+test("the service answers GET /usage with the sandboxes of the moment, 404 for other paths and 405 for other methods, one log line each, on 127.0.0.1 only", async t => {
+  const { home, port, url } = await served(t);
+  const service = serve(t, home);
+  await until("the service listens", () => service.lines().length);
+  assert.deepEqual(service.lines(), ["Listening on " + url + "/usage"]);
+  const empty = await fetch(url + "/usage");
+  assert.deepEqual([empty.status, empty.headers.get("content-type"), await empty.text()], [200, "application/json", '{"version":1,"accounts":[]}']);
+  // Read on every request; the deadline has passed, so the answer does not depend on the time of the request.
+  plant(home, "a", NOW - 10 ** 9);
+  assert.deepEqual(await (await fetch(url + "/usage")).json(), usageResponse(home));
+  assert.equal(usageResponse(home).accounts.length, 1);
+  assert.equal((await fetch(url + "/other")).status, 404);
+  const post = await fetch(url + "/usage", { method: "POST", body: "{}" });
+  assert.deepEqual([post.status, post.headers.get("allow")], [405, "GET"]);
+  await until("the log lines", () => service.lines().length === 5);
+  assert.deepEqual(service.lines().slice(1), ["GET /usage 200", "GET /usage 200", "GET /other 404", "POST /usage 405"]);
+  assert.equal(await refused("127.0.0.1", port), false);
+  assert.equal(await refused("127.0.0.2", port), true, "another address of this machine");
+  service.child.kill("SIGTERM");
+  assert.deepEqual(await service.exit, { code: 0, signal: null });
+});
+
+test("a second service on the same port fails with a message that names the port", async t => {
+  const { home, port } = await served(t);
+  const first = serve(t, home);
+  await until("the first service listens", () => first.lines().length);
+  const second = serve(t, home);
+  assert.equal((await second.exit).code, 1);
+  assert.match(second.err, new RegExp("^.*127\\.0\\.0\\.1:" + port + ".*usagePort.*\n$"));
+  assert.equal(first.child.exitCode, null);
+});
+
+test("the service ends by itself once its program is gone, as after disable", async t => {
+  const { home } = await served(t);
+  const copy = join(home, "plugin");
+  cpSync(join(plugin, "bin"), join(copy, "bin"), { recursive: true });
+  cpSync(join(plugin, "lib"), join(copy, "lib"), { recursive: true });
+  const service = serve(t, home, { LOCAL_SANDBOX_USAGE_WATCH_MS: "100" }, copy);
+  await until("the service listens", () => service.lines().length);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(service.child.exitCode, null, "it runs while its program exists");
+  rmSync(copy, { recursive: true });
+  assert.deepEqual(await Promise.race([service.exit, new Promise(resolve => setTimeout(resolve, 5000, "still running"))]), { code: 0, signal: null });
 });
