@@ -54,3 +54,15 @@ test("the skill gives the steps of a delegation, and no text of the plugin names
   for (const path of texts) for (const other of others) assert.equal(readFileSync(path, "utf8").includes(other), false, path + " names " + other);
   for (const other of others) assert.equal(row.includes(other), false);
 });
+
+test("the README describes the usage source: its service, its entry, what T3 shows without a sandbox and how fresh it is; the skill says it does not block start", () => {
+  const readme = read("README.md");
+  const section = title => { const at = readme.indexOf("\n## " + title + "\n"); assert.ok(at >= 0, title); return readme.slice(at, readme.indexOf("\n## ", at + 1)); };
+  assert.match(section("Host setup"), /^\| .*`t3-sandbox-usage\.service`/m);
+  assert.match(section("The usage source"), /Usage → Limits/);
+  assert.match(section("What it changes"), /`usageLimitSources`/);
+  const limits = section("Limits");
+  for (const text of ["No accounts reported", "background-activity profile", "`performance`", "`balanced`", "run `host-setup.mjs install` again"]) assert.ok(limits.includes(text), text);
+  assert.match(section("Remove it"), /usage source/);
+  assert.match(read("skills", "local-sandbox", "SKILL.md"), /`Usage source` line.*does not (block|prevent) `local-sandbox\.start`/);
+});
