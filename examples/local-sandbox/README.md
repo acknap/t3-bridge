@@ -155,6 +155,7 @@ In `$T3_BRIDGE_HOME/config.json`, by default `~/.t3-bridge/config.json`:
 | --- | --- | --- |
 | `image` | The Docker image of new sandboxes | `t3-sandbox:latest` |
 | `t3Port` | The loopback port of this machine's T3 | `3773` |
+| `usagePort` | The loopback port of the [usage source](#the-usage-source). After a change, run `host-setup.mjs install` again | `37731` |
 | `passEnv` | Names of environment variables of T3's provider process that the command in the sandbox also gets, separated by commas or spaces. `T3CODE_THREAD_ID` is always passed | empty |
 | `leaseSeconds` | The lifetime of a new sandbox, and the lifetime a renewal gives it | `3600` |
 | `renewBelowSeconds` | A sandbox is renewed when at most this many seconds remain and its thread is running | `900` |
