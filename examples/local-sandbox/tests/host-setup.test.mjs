@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { dockerCalls, failDocker, hostCalls } from "./fakes.mjs";
-import { addCommand, collect, entries, harness, plugin, readJson, UNITS } from "./harness.mjs";
+import { addCommand, collect, entries, harness, plugin, readJson, UNITS, writeJson } from "./harness.mjs";
 
 const setup = (h, action, node = [], ...options) => collect(process.execPath, [...node, join(plugin, "bin", "host-setup.mjs"), action, ...options], { env: h.env });
 const unit = (h, name) => readFileSync(join(h.hostRoot, "etc", "systemd", "system", name), "utf8");
@@ -22,7 +22,7 @@ test("install writes the units, the slice for this machine's memory and the fire
   const before = await setup(h, "check");
   const lines = before.stdout.toString("utf8").trimEnd().split("\n");
   assert.equal(before.code, 1);
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 5);
   assert.equal(lines[0], "Docker: ok");
   assert.ok(lines[1].startsWith("Host setup: ") && lines[1].endsWith(" Run: " + join(plugin, "bin", "host-setup.mjs") + " install"), lines[1]);
   const first = await setup(h, "install");
@@ -30,7 +30,8 @@ test("install writes the units, the slice for this machine's memory and the fire
   const after = (await setup(h, "check")).stdout.toString("utf8").trimEnd().split("\n");
   assert.deepEqual(after.slice(0, 3), ["Docker: ok", "Host setup: ok", "Image: ok"]);
   assert.match(after[3], /^Template: .* Run: .*\/setup\.mjs$/);
-  assert.ok(first.stdout.toString("utf8").trimEnd().endsWith(after[3]), "install ends with the next step");
+  assert.deepEqual(after.slice(4), ["Usage source: ok"]);
+  assert.ok(first.stdout.toString("utf8").trimEnd().endsWith(after.slice(3).join("\n")), "install ends with the next step");
 
   // 8 GiB: half and three quarters of the memory are above 8 - 6 and 8 - 4 GiB.
   const slice = unit(h, "t3-sandbox.slice");
@@ -55,7 +56,7 @@ test("install writes the units, the slice for this machine's memory and the fire
   assert.doesNotMatch(firewall, /User=/);
   assert.equal(statSync(SCRIPT(h)).mode & 0o777, 0o755);
   for (const name of UNITS) assert.equal(statSync(join(h.hostRoot, "etc", "systemd", "system", name)).mode & 0o777, 0o644);
-  assert.deepEqual(readJson(join(h.hostRoot, "units.json")), { "t3-sandbox-firewall.service": { enabled: true, active: true }, "t3-sandbox-reaper.timer": { enabled: true, active: true } });
+  assert.deepEqual(readJson(join(h.hostRoot, "units.json")), { "t3-sandbox-firewall.service": { enabled: true, active: true }, "t3-sandbox-reaper.timer": { enabled: true, active: true }, "t3-sandbox-usage.service": { enabled: true, active: true } });
 
   const network = dockerCalls(h.dockerRoot).find(call => call.args[0] === "network" && call.args[1] === "create").args;
   for (const word of ["com.docker.network.bridge.name=br-t3sandbox", "com.docker.network.bridge.enable_icc=false", "--ipv6=false"]) assert.ok(network.includes(word), word);
@@ -183,6 +184,80 @@ FAKE_SUDO=1 exec "$@"
   assert.match(hostCalls(h.hostRoot)[before], /^(systemctl|sudo install -D )/);
   assert.ok(hostCalls(h.hostRoot).slice(before).every(call => !call.includes("-S")));
   for (const options of [["--password-file"], ["--password", file], ["--password-file", file, "more"]]) assert.equal((await setup(h, "install", [], ...options)).code, 2, options.join(" "));
+});
+
+const INSTALL = join(plugin, "bin", "host-setup.mjs") + " install";
+const usageLine = async h => {
+  const { code, stdout } = await setup(h, "check");
+  const lines = stdout.toString("utf8").trimEnd().split("\n");
+  assert.equal(lines.length, 5);
+  return { code, line: lines[4], others: lines.slice(0, 4) };
+};
+
+test("install runs the usage source as this user and enters it in T3's settings; uninstall removes both", async t => {
+  const h = await harness(t);
+  rmSync(join(h.hostRoot, "etc", "systemd"), { recursive: true });
+  rmSync(join(h.hostRoot, "units.json"));
+  writeJson(join(h.bridge, "config.json"), { plugins: { "local-sandbox": { usagePort: 40123 } } });
+  const before = readJson(h.settingsPath);
+  const installed = await setup(h, "install");
+  assert.equal(installed.code, 0, installed.stderr);
+  const service = unit(h, "t3-sandbox-usage.service"), program = join(plugin, "bin", "sandbox-usage.mjs");
+  const environment = text => text.split("\n").filter(line => line.startsWith("Environment="));
+  assert.ok(environment(service).length >= 4);
+  assert.deepEqual(environment(service), environment(unit(h, "t3-sandbox-reaper.service")));
+  for (const line of ["User=" + userInfo().username, "ConditionPathExists=" + program, 'ExecStart="' + process.execPath + '" "' + program + '"', "Restart=on-failure", "WantedBy=multi-user.target"]) {
+    assert.ok(service.split("\n").includes(line), line + " in " + service);
+  }
+  assert.equal(statSync(program).mode & 0o111, 0o111);
+  const calls = hostCalls(h.hostRoot).filter(call => call.startsWith("systemctl") && call.includes("t3-sandbox-usage.service"));
+  assert.deepEqual(calls.slice(0, 2), ["systemctl enable t3-sandbox-usage.service", "systemctl restart t3-sandbox-usage.service"]);
+  const after = { ...before, usageLimitSources: { "local-sandbox": { kind: "http", label: "Local sandboxes", url: "http://127.0.0.1:40123/usage", enabled: true } } };
+  assert.deepEqual(readJson(h.settingsPath), after);
+  assert.deepEqual(await usageLine(h), { code: 0, line: "Usage source: ok", others: ["Docker: ok", "Host setup: ok", "Image: ok", "Template: ok"] });
+  // A second install restarts the service, so that it runs the code of an updated plugin.
+  assert.equal((await setup(h, "install")).code, 0);
+  assert.equal(hostCalls(h.hostRoot).filter(call => call === "systemctl restart t3-sandbox-usage.service").length, 2);
+  assert.deepEqual(readJson(h.settingsPath), after);
+
+  assert.equal((await setup(h, "uninstall")).code, 0);
+  assert.deepEqual(readJson(h.settingsPath), before);
+  assert.equal(existsSync(join(h.hostRoot, "etc", "systemd", "system", "t3-sandbox-usage.service")), false);
+  assert.deepEqual(readJson(join(h.hostRoot, "units.json")), {});
+  assert.equal((await setup(h, "uninstall")).code, 0);
+  assert.deepEqual(readJson(h.settingsPath), before);
+});
+
+test("check names what the usage source lacks, and start works without it", async t => {
+  const h = await harness(t);
+  assert.equal((await setup(h, "install")).code, 0);
+  const units = join(h.hostRoot, "units.json"), all = readJson(units), settings = readJson(h.settingsPath);
+  const expectProblem = async reason => {
+    const { code, line, others } = await usageLine(h);
+    assert.equal(code, 1);
+    assert.match(line, reason);
+    assert.ok(line.startsWith("Usage source: ") && line.endsWith(". Run: " + INSTALL), line);
+    assert.deepEqual(others, ["Docker: ok", "Host setup: ok", "Image: ok", "Template: ok"]);
+  };
+  writeJson(units, { ...all, "t3-sandbox-usage.service": { enabled: true, active: false } });
+  await expectProblem(/t3-sandbox-usage\.service is not active.*journalctl -u t3-sandbox-usage\.service/);
+  writeJson(units, { ...all, "t3-sandbox-usage.service": { enabled: false, active: true } });
+  await expectProblem(/t3-sandbox-usage\.service is not enabled/);
+  writeJson(units, all);
+  writeJson(h.settingsPath, { ...settings, usageLimitSources: {} });
+  await expectProblem(/T3's settings/);
+  writeJson(h.settingsPath, settings);
+  // A changed usagePort needs another install too.
+  writeJson(join(h.bridge, "config.json"), { plugins: { "local-sandbox": { usagePort: 40124 } } });
+  await expectProblem(/T3's settings.*40124/);
+  rmSync(join(h.bridge, "config.json"));
+  // An install of an earlier version: neither unit nor entry.
+  const { "t3-sandbox-usage.service": _, ...earlier } = all;
+  writeJson(units, earlier);
+  rmSync(join(h.hostRoot, "etc", "systemd", "system", "t3-sandbox-usage.service"));
+  await expectProblem(/t3-sandbox-usage\.service is not installed/);
+  const id = await h.start();
+  assert.equal((await h.command("local-sandbox.stop", { sandbox: id })).output.state, "deleted");
 });
 
 // The template command -----------------------------------------------------------------------------------------------

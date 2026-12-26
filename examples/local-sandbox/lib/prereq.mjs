@@ -1,6 +1,7 @@
 // The four prerequisites of a sandbox. `host-setup.mjs check` prints a line for each: "<name>: ok", or what is missing
 // and the exact command that fixes it. `start` fails with the first line that is not ok, except that it builds a missing
-// default image itself and asks for the command of its own driver in the template.
+// default image itself and asks for the command of its own driver in the template. The usage source has a line of its own
+// that `start` never looks at: a sandbox does not need it.
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
@@ -10,11 +11,13 @@ import { bridgeHome, dataDir, hostPath, isObject, quote } from "./common.mjs";
 import { DEFAULT_IMAGE } from "./config.mjs";
 import { NETWORK, SLICE } from "./container.mjs";
 import { docker, inDockerGroup } from "./engine.mjs";
+import { hasUsageSource } from "./settings.mjs";
 
 export const UNIT_DIR = "/etc/systemd/system";
 export const TIMER = "t3-sandbox-reaper.timer";
 export const SERVICE = "t3-sandbox-reaper.service";
 export const FIREWALL = "t3-sandbox-firewall.service";
+export const USAGE = "t3-sandbox-usage.service";
 export const FIREWALL_SCRIPT = "/usr/local/lib/t3-sandbox/firewall.sh";
 export const SETUP_FILES = [...[TIMER, SERVICE, SLICE, FIREWALL].map(name => join(UNIT_DIR, name)), FIREWALL_SCRIPT];
 
@@ -78,6 +81,22 @@ export function hostPrerequisites(image) {
 /** All four prerequisites; `commands` returns the commands of T3's drivers, and is called only when the template holds any. */
 export function prerequisites(image, commands) {
   return [...hostPrerequisites(image), item("Template", checkTemplate(commands))];
+}
+
+function checkUsage(port) {
+  if (!existsSync(hostPath(join(UNIT_DIR, USAGE)))) return USAGE + " is not installed";
+  for (const [verb, state] of [["is-enabled", "enabled"], ["is-active", "active"]]) {
+    const answer = (spawnSync("systemctl", [verb, USAGE], { encoding: "utf8", timeout: 20_000 }).stdout ?? "").trim();
+    if (answer !== state) return USAGE + " is not " + state + (state === "active" ? " (journalctl -u " + USAGE + " says why)" : "");
+  }
+  try { return hasUsageSource(port) ? null : "T3's settings do not name it on port " + port; }
+  catch (error) { return error.message; }
+}
+
+/** The state of the usage source on `port`, as {name, ok, line}. No sandbox needs it, so it is not a prerequisite. */
+export function usageSource(port) {
+  const problem = checkUsage(port);
+  return item("Usage source", problem && [problem, INSTALL()]);
 }
 
 /** The commands of the drivers in the bridge's targets. */
