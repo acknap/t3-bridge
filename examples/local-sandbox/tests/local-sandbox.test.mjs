@@ -8,7 +8,7 @@ import { addCommand, collect, entries, harness, MEMINFO, plugin, readJson, SOURC
 
 // Prerequisites, engine and status --------------------------------------------------------------------------------
 
-/** The four lines `host-setup.mjs check` prints on this fake machine. */
+/** The lines `host-setup.mjs check` prints on this fake machine. */
 async function check(h) {
   const result = await collect(process.execPath, [join(plugin, "bin", "host-setup.mjs"), "check"], { env: h.env });
   return { code: result.code, lines: result.stdout.toString("utf8").trimEnd().split("\n"), stderr: result.stderr };
@@ -16,8 +16,9 @@ async function check(h) {
 
 test("each missing prerequisite gives a line with the command that fixes it, and start fails with the line of Docker or the host setup", async t => {
   const h = await harness(t);
+  writeJson(h.settingsPath, { ...readJson(h.settingsPath), usageLimitSources: { "local-sandbox": { kind: "http", label: "Local sandboxes", url: "http://127.0.0.1:37731/usage", enabled: true } } });
   const ok = await check(h);
-  assert.deepEqual(ok.lines, ["Docker: ok", "Host setup: ok", "Image: ok", "Template: ok"], ok.stderr);
+  assert.deepEqual(ok.lines, ["Docker: ok", "Host setup: ok", "Image: ok", "Template: ok", "Usage source: ok"], ok.stderr);
   assert.equal(ok.code, 0);
   const install = join(plugin, "bin", "host-setup.mjs") + " install";
   const group = readFileSync(join(h.hostRoot, "etc", "group"), "utf8");
@@ -44,7 +45,7 @@ test("each missing prerequisite gives a line with the command that fixes it, and
     h.env.PATH = path;
     undo();
     assert.equal(code, 1, name);
-    assert.equal(lines.length, 4, name + ": " + lines.join("\n"));
+    assert.equal(lines.length, 5, name + ": " + lines.join("\n"));
     assert.match(lines[index], pattern, name);
     for (const line of lines) assert.ok(/: ok$/.test(line) || / Run: \S/.test(line), name + ": " + line);
     if (!response) continue;
