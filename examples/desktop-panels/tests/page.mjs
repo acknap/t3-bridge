@@ -78,4 +78,9 @@ export function connect(page, id = "env-1", label = "Server", url = "wss://host.
 
 export const exit = (requestId, value) => ({ _tag: "Exit", requestId, exit: { _tag: "Success", value } });
 export const entries = (...names) => ({ entries: names.map(name => name.endsWith("/") ? { path: name.slice(0, -1), kind: "directory" } : { path: name, kind: "file" }), truncated: false });
-export const loadavg = contents => ({ relativePath: "/proc/loadavg", contents, byteLength: contents.length, truncated: false });
+/** What the server 0.1.18 answered to server.getHostResources (0.1.15 answers with the same fields), with other figures on request. */
+export const host = figures => ({
+  sampledAt: 1798405323300, cpuUtilization: 0.5403225806451613, cpuCount: 6, availableMemoryBytes: 6269415424, totalMemoryBytes: 12244230144,
+  diskFreeBytes: 10345467904, diskTotalBytes: 62269743104, disks: [{ mount: "/", freeBytes: 10345467904, totalBytes: 62269743104, isT3Storage: true }],
+  ...figures,
+});

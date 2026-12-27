@@ -35,10 +35,10 @@ T3 Code warns that a custom frontend runs with the app's permissions. That holds
 
 The `Panels` button is next to `Usage` at the bottom of the sidebar. If you have hidden `Usage` there, `Panels` is not shown either. For each environment the app is connected to, the window has two rows. They are refreshed every 10 seconds while it is open.
 
-- **File read** sends two requests over the connection the app already has. They list `~/.t3-bridge/data/local-sandbox/runs` and read `/proc/loadavg` on the server; the script reads nothing else there. The row shows `OK` with the number of sandbox records and the load average, `t3-bridge not found` when the folder does not exist, or the error.
+- **File read** sends two requests over the connection the app already has: one lists the folder `~/.t3-bridge/data/local-sandbox/runs` on the server, the other asks T3 Code for the server's own figures (`server.getHostResources`). The script sends no other request to the server and reads no other path there. The row shows `OK` with the number of sandbox records, the CPU use and the free memory, `t3-bridge not found` when the folder does not exist, or the error.
 - **Port forward** asks the app to forward the probe port of the server to this computer and requests `/` there over HTTP. The row shows `OK` with the HTTP status, or why it failed. The forward ends when you close the window.
 
-T3 Code 0.1.18 does not forward the port on which its own server is reached, so with the default port 3773 this row can fail although forwarding works. To test forwarding itself, name the port of another web service on the server with `--probe-port`.
+T3 Code refuses to forward the port on which it is itself reached. With the default port 3773 the row therefore shows that refusal, as `no HTTP answer through the forwarded port`, even where forwarding works. To test forwarding, run the install command with `--probe-port` and the port of another web service on the server.
 
 The script does not store, log or send credentials.
 

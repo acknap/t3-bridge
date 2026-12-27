@@ -226,9 +226,9 @@ function panels(window, config) {
 
   // --- The two rows ---
   const readFiles = async connection => {
-    const [listed, load] = await Promise.all([
+    const [listed, figures] = await Promise.all([
       request(connection, "projects.listEntries", { cwd: "~/.t3-bridge/data/local-sandbox/runs", directoryPath: "" }),
-      request(connection, "projects.readFile", { cwd: "/", relativePath: "/proc/loadavg" }),
+      request(connection, "server.getHostResources", {}),
     ]);
     const failure = exit => {
       const [cause] = [exit.cause ?? []].flat();
@@ -238,11 +238,13 @@ function panels(window, config) {
     if (listed._tag !== "Success") {
       return listed.cause?.[0]?.error?.failure === "workspace_root_not_found" ? "t3-bridge not found" : failure(listed);
     }
-    if (load._tag !== "Success") return failure(load);
-    const [average] = load.value.contents.split(" ");
-    if (!average) return "the server returned an empty /proc/loadavg";
+    if (figures._tag !== "Success") return failure(figures);
+    // T3 Code reports a CPU use of null when it could not measure it.
+    const { cpuUtilization, availableMemoryBytes } = figures.value ?? {};
+    if (![cpuUtilization, availableMemoryBytes].every(Number.isFinite)) return "the server did not report its CPU use and free memory";
     const count = listed.value.entries.filter(({ path, kind }) => kind !== "directory" && /^sb_[^/\\]{10}\.json$/.test(path)).length;
-    return "OK, " + count + " sandbox record" + (count === 1 ? "" : "s") + ", load " + average;
+    return "OK, " + count + " sandbox record" + (count === 1 ? "" : "s")
+      + ", CPU " + Math.round(cpuUtilization * 100) + "%, " + (availableMemoryBytes / 2 ** 30).toFixed(1) + " GiB memory free";
   };
 
   const forwards = new Set(); // the environments whose forward the script started
