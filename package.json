@@ -20,8 +20,10 @@
     "semver": "^7.7.2"
   },
   "devDependencies": {
+    "@electron/asar": "^4.3.4",
     "@types/node": "^24.0.0",
     "@types/semver": "^7.7.0",
+    "linkedom": "^0.18.15",
     "typescript": "^5.9.3"
   }
 }
