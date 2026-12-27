@@ -245,6 +245,42 @@ function panels(window, config) {
     return "OK, " + count + " sandbox record" + (count === 1 ? "" : "s") + ", load " + average;
   };
 
+  const forwards = new Set(); // the environments whose forward the script started
+  const starting = new Map();
+  const stopForward = async id => {
+    if (!forwards.delete(id)) return;
+    try { await window.desktopBridge.preview.stopPortForward(id, config.probePort); } catch { /* the app stops it when it quits */ }
+  };
+  const startForward = async id => {
+    const preview = window.desktopBridge?.preview;
+    if (!preview?.forwardPort) throw new Error("port forwarding needs the desktop app");
+    let known = [];
+    try { known = await preview.listPortForwards(); } catch { /* then the forward counts as the script's own */ }
+    if (!known.some(({ environmentId, remotePort }) => environmentId === id && remotePort === config.probePort)) forwards.add(id);
+    return (await preview.forwardPort(id, config.probePort)).localPort;
+  };
+  const forwardPort = async id => {
+    if (!starting.has(id)) {
+      // Starting can outlast the window: the forward is then stopped as soon as it is there.
+      starting.set(id, startForward(id).finally(() => {
+        starting.delete(id);
+        if (!view) stopForward(id);
+      }));
+    }
+    let localPort;
+    try { localPort = await starting.get(id); }
+    // The app's main process hands its errors over as "Error invoking remote method '<name>': <Type>Error: <text>".
+    catch (error) { throw new Error(String(error?.message ?? error).replace(/^Error invoking remote method '[^']*':\s*(\w*Error:\s*)?/, "")); }
+    const get = mode => window.fetch("http://127.0.0.1:" + localPort + "/", { mode, cache: "no-store", credentials: "omit", signal: window.AbortSignal.timeout(limit) });
+    try { return "OK, HTTP " + (await get("cors")).status; }
+    catch (error) {
+      // Without a CORS header the page may not see the answer, but it can still learn that there was one.
+      const answered = await get("no-cors").then(() => true, () => false);
+      return answered ? "the port answered, but without a CORS header, so its HTTP status is hidden from the page"
+        : "no HTTP answer through the forwarded port (" + error.message + ")";
+    }
+  };
+
   // --- The window ---
   let view;
   const environments = () => {
@@ -262,7 +298,7 @@ function panels(window, config) {
     const list = element("dl", { style: "display:grid;grid-template-columns:110px 1fr;gap:2px 12px;margin:4px 0 12px" });
     const node = element("section", { "data-panels-environment": id ?? "" },
       element("h3", { text: id ? label + " (" + id + ")" : connection.host, style: "margin:0;font-size:14px;font-weight:600;overflow-wrap:anywhere" }), list);
-    return { node, file: row(list, "File read") };
+    return { node, file: row(list, "File read"), port: row(list, "Port forward") };
   };
   const refresh = () => {
     const current = view;
@@ -270,9 +306,11 @@ function panels(window, config) {
     for (const connection of environments()) {
       const key = connection.environment?.id ?? connection;
       sections.set(key, view.sections.get(key) ?? section(connection));
-      const { file } = sections.get(key);
+      const { file, port } = sections.get(key);
       const show = (cell, answer) => answer.catch(error => error?.message ?? String(error)).then(text => { if (view === current) cell.textContent = text; });
       show(file, readFiles(connection));
+      const id = connection.environment?.id;
+      show(port, id ? inTime(forwardPort(id)) : Promise.resolve("the server has not named its environment yet"));
     }
     view.sections = sections;
     view.body.replaceChildren(...sections.size ? [...sections.values()].map(({ node }) => node) : [element("p", { text: "The app is connected to no environment." })]);
@@ -283,16 +321,28 @@ function panels(window, config) {
     window.clearInterval(view.timer);
     view.dialog.remove();
     view = undefined;
+    for (const id of forwards) if (!starting.has(id)) stopForward(id);
+  };
+  const showAppVersion = async (cell, versions) => {
+    const { currentVersion } = await window.desktopBridge.getUpdateState();
+    cell.textContent = currentVersion ?? "unknown";
+    if (currentVersion && currentVersion !== config.installedAppVersion) {
+      versions.after(element("p", { text: "T3 Code was updated. Run the install command again.", style: "margin:0 0 12px;font-weight:600" }));
+    }
   };
   const open = () => {
     if (view) return;
     const button = element("button", { type: "button", "aria-label": "Close", text: "✕", style: "border:0;background:none;color:inherit;font-size:16px;cursor:pointer;padding:4px 8px" });
+    const versions = element("dl", { "data-panels-versions": "", style: "display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:0 0 12px" });
+    const appVersion = row(versions, "App version");
+    row(versions, "Script version").textContent = config.scriptVersion;
+    row(versions, "App version at install").textContent = config.installedAppVersion;
     const body = element("div");
     const dialog = element("div", {
       role: "dialog", "aria-label": "Panels",
       style: "position:fixed;top:10vh;left:50%;transform:translateX(-50%);z-index:2147483000;box-sizing:border-box;width:min(640px,calc(100vw - 32px));max-height:80vh;overflow:auto;padding:16px 20px;border:1px solid var(--border,#8884);border-radius:12px;background:var(--popover,#fff);color:var(--popover-foreground,#111);box-shadow:0 16px 48px #0006;font-size:14px;line-height:1.5;-webkit-app-region:no-drag;user-select:text",
     }, element("header", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" },
-      element("h2", { text: "Panels", style: "margin:0;font-size:16px;font-weight:600" }), button), body);
+      element("h2", { text: "Panels", style: "margin:0;font-size:16px;font-weight:600" }), button), versions, body);
     const onKey = quietly(event => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
@@ -303,6 +353,7 @@ function panels(window, config) {
     window.addEventListener("keydown", onKey, true);
     document.body.append(dialog);
     refresh();
+    showAppVersion(appVersion, versions).catch(() => { appVersion.textContent = "unknown"; });
   };
 
   // --- The sidebar's item ---

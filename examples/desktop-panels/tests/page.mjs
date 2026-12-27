@@ -47,7 +47,7 @@ export function openPage({ fixture = "sidebar", desktopBridge, fetch = () => Pro
   const { document, MutationObserver } = parseHTML(readFileSync(new URL("fixtures/" + fixture + ".html", import.meta.url), "utf8"));
   prepare(document);
   const window = {
-    document, MutationObserver, desktopBridge, fetch, WebSocket, URL, AbortController,
+    document, MutationObserver, desktopBridge, fetch, WebSocket, URL, AbortSignal,
     setTimeout: clock.setTimeout, setInterval: clock.setInterval, clearTimeout: clock.clear, clearInterval: clock.clear,
     addEventListener() {}, removeEventListener() {},
   };
