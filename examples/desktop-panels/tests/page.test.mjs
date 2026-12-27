@@ -53,8 +53,9 @@ test("without a Usage item nothing is added and nothing throws", async t => {
   const note = error => rejections.push(error);
   process.on("unhandledRejection", note);
   t.after(() => process.off("unhandledRejection", note));
-  const page = openPage({ fixture: "sidebar-without-usage" });
-  const before = page.document.toString();
+  let before;
+  const page = openPage({ fixture: "sidebar-without-usage", prepare: document => { before = document.toString(); } });
+  assert.equal(page.document.toString(), before);
   page.document.getElementById("root").append(page.document.createElement("i"));
   await settle();
   page.document.querySelector("i").remove();
