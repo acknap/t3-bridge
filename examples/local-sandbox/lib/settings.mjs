@@ -1,11 +1,10 @@
 // T3's settings file, ${T3CODE_HOME:-~/.t3}/userdata/settings.json, which T3 watches and applies live. Every write
 // replaces the whole file atomically (a temporary file in the same folder, then one rename) and keeps every other key:
 // T3 drops all provider instances while the file is truncated or invalid.
-import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import { dataDir, exists, INSTANCE_PREFIX, isObject, PLUGIN_ID, RUN_ENV, SANDBOX_ID, usageUrl, withLock, wrapperPath, writeAtomic } from "./common.mjs";
+import { dataDir, INSTANCE_PREFIX, isObject, RUN_ENV, SANDBOX_ID, withLock, wrapperPath, writeAtomic } from "./common.mjs";
 
 export function settingsPath() {
   return join(process.env.T3CODE_HOME || join(homedir(), ".t3"), "userdata", "settings.json");
@@ -112,47 +111,4 @@ export function removeStaleInstances(path, stale, home) {
     return count > 0;
   }, home);
   return count;
-}
-
-// The usage source: the entry through which T3 fetches the sandboxes from bin/sandbox-usage.mjs ---------------------
-
-/** T3 may discard its whole settings when an entry holds anything its schema does not know, so it holds only these fields. */
-const usageEntry = port => ({ kind: "http", label: "Local sandboxes", url: usageUrl(port), enabled: true });
-/** Exists while the settings hold a usageLimitSources that this plugin created, which goes with its last entry. */
-const createdSources = home => join(dataDir(home), "usage-sources-created");
-
-function usageSources(settings, path) {
-  const sources = settings.usageLimitSources;
-  if (sources !== undefined && !isObject(sources)) throw new Error(path + ": usageLimitSources must be an object");
-  return sources;
-}
-
-/** Adds the usage source on `port` to T3's settings, or updates it. */
-export function setUsageSource(port, home) {
-  const path = settingsPath(), entry = usageEntry(port);
-  edit(path, "addition of the usage source", settings => {
-    const sources = usageSources(settings, path);
-    if (isDeepStrictEqual(sources?.[PLUGIN_ID], entry)) return false;
-    if (!sources) writeFileSync(createdSources(home), "", { mode: 0o600 });
-    settings.usageLimitSources = { ...sources, [PLUGIN_ID]: entry };
-    return true;
-  }, home);
-}
-
-/** Removes the usage source from T3's settings, if it is there. */
-export function removeUsageSource(home) {
-  const path = settingsPath();
-  edit(path, "removal of the usage source", settings => {
-    const sources = usageSources(settings, path);
-    if (sources?.[PLUGIN_ID] === undefined) return false;
-    delete sources[PLUGIN_ID];
-    if (!Object.keys(sources).length && exists(createdSources(home))) delete settings.usageLimitSources;
-    return true;
-  }, home);
-  rmSync(createdSources(home), { force: true });
-}
-
-/** Whether T3's settings hold the usage source on `port`. */
-export function hasUsageSource(port) {
-  return readSettings(settingsPath()).usageLimitSources?.[PLUGIN_ID]?.url === usageUrl(port);
 }

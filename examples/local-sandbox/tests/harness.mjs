@@ -36,7 +36,7 @@ export function collect(command, args, { input, ...options } = {}) {
 }
 
 export const MEMINFO = { MemTotal: 12_000_000, MemFree: 1_000_000, MemAvailable: 8_000_000, SwapTotal: 4_000_000, SwapFree: 3_000_000 };
-export const UNITS = ["t3-sandbox-reaper.timer", "t3-sandbox-reaper.service", "t3-sandbox.slice", "t3-sandbox-firewall.service", "t3-sandbox-usage.service"];
+export const UNITS = ["t3-sandbox-reaper.timer", "t3-sandbox-reaper.service", "t3-sandbox.slice", "t3-sandbox-firewall.service"];
 
 export async function harness(t, { ready = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), "lsb-"));
@@ -125,8 +125,7 @@ export function prepare(h) {
   for (const name of UNITS) writeFileSync(join(units, name), "[Unit]\n");
   mkdirSync(join(h.hostRoot, "usr", "local", "lib", "t3-sandbox"), { recursive: true });
   writeFileSync(join(h.hostRoot, "usr", "local", "lib", "t3-sandbox", "firewall.sh"), "#!/bin/sh\n");
-  const running = { enabled: true, active: true };
-  writeJson(join(h.hostRoot, "units.json"), { "t3-sandbox-reaper.timer": running, "t3-sandbox-firewall.service": running, "t3-sandbox-usage.service": running });
+  writeJson(join(h.hostRoot, "units.json"), { "t3-sandbox-reaper.timer": { enabled: true, active: true }, "t3-sandbox-firewall.service": { enabled: true, active: true } });
   writeJson(join(h.dockerRoot, "images.json"), ["t3-sandbox:latest"]);
   writeJson(join(h.dockerRoot, "networks.json"), ["t3-sandbox"]);
   mkdirSync(h.data, { recursive: true, mode: 0o700 });
