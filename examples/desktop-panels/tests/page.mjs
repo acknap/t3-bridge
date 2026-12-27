@@ -64,3 +64,18 @@ export function openPage({ fixture = "sidebar", desktopBridge, fetch = () => Pro
     })),
   };
 }
+
+export const environment = (environmentId, label) => ({ _tag: "Chunk", requestId: 2, values: [{ version: 1, sequence: 1, type: "welcome", payload: { environment: { environmentId, label, platform: { os: "linux", arch: "x64" }, serverVersion: "0.1.18" }, cwd: "/work" } }] });
+
+/** Connects a socket as the app does and lets the server name its environment. */
+export function connect(page, id = "env-1", label = "Server", url = "wss://host.example/ws?clientSurface=desktop&frameParts=1&ackWindow=4") {
+  const socket = new page.window.WebSocket(url);
+  socket.app = [];
+  socket.addEventListener("message", event => socket.app.push(event.data));
+  if (id) socket.receive(environment(id, label));
+  return socket;
+}
+
+export const exit = (requestId, value) => ({ _tag: "Exit", requestId, exit: { _tag: "Success", value } });
+export const entries = (...names) => ({ entries: names.map(name => name.endsWith("/") ? { path: name.slice(0, -1), kind: "directory" } : { path: name, kind: "file" }), truncated: false });
+export const loadavg = contents => ({ relativePath: "/proc/loadavg", contents, byteLength: contents.length, truncated: false });

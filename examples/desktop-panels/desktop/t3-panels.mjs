@@ -156,31 +156,153 @@ function panels(window, config) {
     return made;
   };
 
+  const limit = 8_000; // milliseconds for one answer: less than the time between two refreshes
+  const refreshEvery = 10_000;
+  const inTime = promise => new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("timed out")), limit);
+    promise.then(resolve, reject).finally(() => window.clearTimeout(timer));
+  });
+
+  // --- The app's connections ---
+  // The app opens one WebSocket per environment and speaks JSON on it. The script sends its own requests on that socket.
+  // Its listener comes before the app's, so it can keep the replies to its own requests from the app.
+  const ownIds = "t3-panels-" + Math.random().toString(36).slice(2) + "-"; // the app's ids are numbers
+  let requests = 0;
+  const connections = new Set();
+  const watch = (socket, url) => {
+    // Only the sockets of environments carry this parameter; previews, devices and dictation have sockets of their own.
+    const address = new window.URL(url);
+    if (!address.searchParams.has("frameParts")) return;
+    const connection = { socket, host: address.host, environment: undefined, waiting: new Map(), parts: undefined };
+    connections.add(connection);
+    socket.addEventListener("message", quietly(event => { if (receive(connection, event.data)) event.stopImmediatePropagation(); }));
+    socket.addEventListener("close", quietly(() => {
+      connections.delete(connection);
+      for (const { reject } of connection.waiting.values()) reject(new Error("the connection closed"));
+    }));
+  };
+  /** Whether a frame belongs to the script. A long message comes in parts, each but the last after a record separator. */
+  const receive = (connection, data) => {
+    if (typeof data !== "string") return false;
+    const more = data[0] === "\u001e";
+    const text = more ? data.slice(1) : data;
+    // The id stands at the start of a reply. Inside a string its quotes would be escaped, so a chat cannot imitate it.
+    const parts = connection.parts ?? { own: text.slice(0, 200).includes('"requestId":"' + ownIds), text: "" };
+    connection.parts = more ? parts : undefined;
+    if (!parts.own) {
+      connection.environment ??= identify(text);
+      return false;
+    }
+    parts.text += text;
+    if (!more) {
+      const { requestId, exit } = JSON.parse(parts.text);
+      if (exit) connection.waiting.get(requestId)?.resolve(exit);
+    }
+    return true;
+  };
+  /** The server names its environment itself, in the first configuration and in its welcome, on every connection. */
+  const identify = text => {
+    const [, id, label] = /"type":"(?:snapshot|compactSnapshot|welcome|ready)","(?:config|payload)":\{(?:"at":"[^"]*",)?"environment":\{"environmentId":"([^"\\]+)","label":("(?:[^"\\]|\\.)*")/.exec(text) ?? [];
+    return id && { id, label: JSON.parse(label) };
+  };
+  const request = (connection, tag, payload) => {
+    const id = ownIds + ++requests;
+    return inTime(new Promise((resolve, reject) => {
+      connection.waiting.set(id, { resolve, reject });
+      connection.socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+    })).finally(() => connection.waiting.delete(id));
+  };
+  quietly(() => {
+    const Native = window.WebSocket;
+    const Watched = new Proxy(Native, {
+      construct(target, values, made) {
+        const socket = Reflect.construct(target, values, made === Watched ? target : made);
+        quietly(watch)(socket, String(values[0]));
+        return socket;
+      },
+    });
+    window.WebSocket = Watched;
+  })();
+
+  // --- The two rows ---
+  const readFiles = async connection => {
+    const [listed, load] = await Promise.all([
+      request(connection, "projects.listEntries", { cwd: "~/.t3-bridge/data/local-sandbox/runs", directoryPath: "" }),
+      request(connection, "projects.readFile", { cwd: "/", relativePath: "/proc/loadavg" }),
+    ]);
+    const failure = exit => {
+      const [cause] = [exit.cause ?? []].flat();
+      const error = cause?.error ?? cause?.defect;
+      return error?.message ?? (typeof error === "string" ? error : "the server answered with an error");
+    };
+    if (listed._tag !== "Success") {
+      return listed.cause?.[0]?.error?.failure === "workspace_root_not_found" ? "t3-bridge not found" : failure(listed);
+    }
+    if (load._tag !== "Success") return failure(load);
+    const [average] = load.value.contents.split(" ");
+    if (!average) return "the server returned an empty /proc/loadavg";
+    const count = listed.value.entries.filter(({ path, kind }) => kind !== "directory" && /^sb_[^/\\]{10}\.json$/.test(path)).length;
+    return "OK, " + count + " sandbox record" + (count === 1 ? "" : "s") + ", load " + average;
+  };
+
   // --- The window ---
   let view;
+  const environments = () => {
+    const open = [...connections].filter(({ socket }) => socket.readyState === 1);
+    // After a reconnect the newest connection of an environment counts.
+    return [...new Map(open.map(connection => [connection.environment?.id ?? connection, connection])).values()];
+  };
+  const row = (list, name) => {
+    const value = element("dd", { text: "…", style: "margin:0;overflow-wrap:anywhere" });
+    list.append(element("dt", { text: name, style: "opacity:.7" }), value);
+    return value;
+  };
+  const section = connection => {
+    const { id, label } = connection.environment ?? {};
+    const list = element("dl", { style: "display:grid;grid-template-columns:110px 1fr;gap:2px 12px;margin:4px 0 12px" });
+    const node = element("section", { "data-panels-environment": id ?? "" },
+      element("h3", { text: id ? label + " (" + id + ")" : connection.host, style: "margin:0;font-size:14px;font-weight:600;overflow-wrap:anywhere" }), list);
+    return { node, file: row(list, "File read") };
+  };
+  const refresh = () => {
+    const current = view;
+    const sections = new Map();
+    for (const connection of environments()) {
+      const key = connection.environment?.id ?? connection;
+      sections.set(key, view.sections.get(key) ?? section(connection));
+      const { file } = sections.get(key);
+      const show = (cell, answer) => answer.catch(error => error?.message ?? String(error)).then(text => { if (view === current) cell.textContent = text; });
+      show(file, readFiles(connection));
+    }
+    view.sections = sections;
+    view.body.replaceChildren(...sections.size ? [...sections.values()].map(({ node }) => node) : [element("p", { text: "The app is connected to no environment." })]);
+  };
   const close = () => {
     if (!view) return;
     window.removeEventListener("keydown", view.onKey, true);
+    window.clearInterval(view.timer);
     view.dialog.remove();
     view = undefined;
   };
   const open = () => {
     if (view) return;
     const button = element("button", { type: "button", "aria-label": "Close", text: "✕", style: "border:0;background:none;color:inherit;font-size:16px;cursor:pointer;padding:4px 8px" });
+    const body = element("div");
     const dialog = element("div", {
       role: "dialog", "aria-label": "Panels",
       style: "position:fixed;top:10vh;left:50%;transform:translateX(-50%);z-index:2147483000;box-sizing:border-box;width:min(640px,calc(100vw - 32px));max-height:80vh;overflow:auto;padding:16px 20px;border:1px solid var(--border,#8884);border-radius:12px;background:var(--popover,#fff);color:var(--popover-foreground,#111);box-shadow:0 16px 48px #0006;font-size:14px;line-height:1.5;-webkit-app-region:no-drag;user-select:text",
     }, element("header", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" },
-      element("h2", { text: "Panels", style: "margin:0;font-size:16px;font-weight:600" }), button));
+      element("h2", { text: "Panels", style: "margin:0;font-size:16px;font-weight:600" }), button), body);
     const onKey = quietly(event => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
       close();
     });
-    view = { dialog, onKey };
+    view = { dialog, body, onKey, sections: new Map(), timer: window.setInterval(quietly(refresh), refreshEvery) };
     button.addEventListener("click", quietly(close));
     window.addEventListener("keydown", onKey, true);
     document.body.append(dialog);
+    refresh();
   };
 
   // --- The sidebar's item ---
