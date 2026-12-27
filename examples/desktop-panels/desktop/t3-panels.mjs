@@ -133,10 +133,91 @@ export function install({ app, out = join(homedir(), "t3-panels-frontend"), prob
   return { folder, appVersion };
 }
 
-/** The text of t3-panels.js: the functions below, called in the page with what was known at install. */
+/** The text of t3-panels.js: the function below, called in the page with what was known at install. */
 export function browserScript({ probePort, appVersion }) {
-  return "// Made by t3-panels.mjs; unofficial, not part of T3 Code.\n(() => {\n"
-    + "const config = " + JSON.stringify({ probePort, installedAppVersion: appVersion, scriptVersion }) + ";\n})();\n";
+  return "// Made by t3-panels.mjs; unofficial, not part of T3 Code.\n\"use strict\";\n(" + panels + ")(window, "
+    + JSON.stringify({ probePort, installedAppVersion: appVersion, scriptVersion }) + ");\n";
+}
+
+/**
+ * Runs in the app's page, as source text: it uses nothing from outside itself. Nothing it does may stop the app, so every
+ * entry point (at load, from the observer, from an event or a timer) goes through `quietly`.
+ */
+function panels(window, config) {
+  const { document } = window;
+  const quietly = work => (...values) => { try { return work(...values); } catch { return undefined; } };
+
+  const element = (name, { style, text, ...attributes } = {}, ...children) => {
+    const made = document.createElement(name);
+    for (const [key, value] of Object.entries(attributes)) made.setAttribute(key, value);
+    if (style) made.setAttribute("style", style);
+    if (text !== undefined) made.textContent = text;
+    made.append(...children);
+    return made;
+  };
+
+  // --- The window ---
+  let view;
+  const close = () => {
+    if (!view) return;
+    window.removeEventListener("keydown", view.onKey, true);
+    view.dialog.remove();
+    view = undefined;
+  };
+  const open = () => {
+    if (view) return;
+    const button = element("button", { type: "button", "aria-label": "Close", text: "✕", style: "border:0;background:none;color:inherit;font-size:16px;cursor:pointer;padding:4px 8px" });
+    const dialog = element("div", {
+      role: "dialog", "aria-label": "Panels",
+      style: "position:fixed;top:10vh;left:50%;transform:translateX(-50%);z-index:2147483000;box-sizing:border-box;width:min(640px,calc(100vw - 32px));max-height:80vh;overflow:auto;padding:16px 20px;border:1px solid var(--border,#8884);border-radius:12px;background:var(--popover,#fff);color:var(--popover-foreground,#111);box-shadow:0 16px 48px #0006;font-size:14px;line-height:1.5;-webkit-app-region:no-drag;user-select:text",
+    }, element("header", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" },
+      element("h2", { text: "Panels", style: "margin:0;font-size:16px;font-weight:600" }), button));
+    const onKey = quietly(event => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      close();
+    });
+    view = { dialog, onKey };
+    button.addEventListener("click", quietly(close));
+    window.addEventListener("keydown", onKey, true);
+    document.body.append(dialog);
+  };
+
+  // --- The sidebar's item ---
+  const findUsage = () => [...document.querySelectorAll('[data-sidebar="footer"] [data-sidebar="menu-item"]')]
+    // The label is translated with the app's language, the icon is not.
+    .find(entry => entry.querySelector('button[aria-label="Usage"], button svg.lucide-chart-no-axes-column'));
+  const makeItem = usage => {
+    const like = (model, name) => {
+      const made = element(name);
+      for (const key of ["class", "type", "data-sidebar", "data-slot", "data-size"]) if (model.hasAttribute(key)) made.setAttribute(key, model.getAttribute(key));
+      return made;
+    };
+    const button = like(usage.querySelector("button"), "button");
+    button.setAttribute("aria-label", "Panels");
+    button.setAttribute("title", "Panels");
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [key, value] of Object.entries({ width: 24, height: 24, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "aria-hidden": true })) icon.setAttribute(key, value);
+    for (const d of ["M4 4h7v16H4z", "M15 4h5v6h-5z", "M15 14h5v6h-5z"]) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", d);
+      icon.append(path);
+    }
+    button.append(icon);
+    button.addEventListener("click", quietly(open));
+    const made = like(usage, "li");
+    made.append(button);
+    return made;
+  };
+  let item;
+  const place = quietly(() => {
+    const usage = findUsage();
+    if (!usage) { item?.remove(); return; }
+    item ??= makeItem(usage);
+    if (usage.nextElementSibling !== item) usage.after(item);
+  });
+  quietly(() => new window.MutationObserver(place).observe(document, { childList: true, subtree: true }))();
+  place();
 }
 
 const usage = `Usage: node t3-panels.mjs install [--app <path>] [--out <folder>] [--probe-port <port>]
