@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { containerDir, dockerCalls, failDocker } from "./fakes.mjs";
+import { containerDir, engineCallCount, failDocker } from "./fakes.mjs";
 import { collect, entries, harness, plugin, readJson, SOURCE, until, writeJson } from "./harness.mjs";
 
 const alive = pid => { try { return !/\) Z /.test(readFileSync("/proc/" + pid + "/stat", "utf8")); } catch { return false; } };
@@ -70,11 +70,11 @@ test("stop deletes everything of the sandbox, its instance and its record too, a
   assert.deepEqual(volumes(h), ["v-" + other, "unrelated"]);
   await provider(h, other);
 
-  const calls = dockerCalls(h.dockerRoot).length;
+  const calls = engineCallCount(h.dockerRoot);
   const again = await stop(h, id);
   assert.equal(again.ok, false);
   assert.match(again.error.message, NOT_LISTED(id));
-  assert.equal(dockerCalls(h.dockerRoot).length, calls, "a released sandbox asks the engine nothing");
+  assert.equal(engineCallCount(h.dockerRoot), calls, "a released sandbox asks the engine nothing");
   const list = (await h.command("local-sandbox.list")).output;
   assert.deepEqual(list.map(run => [run.sandbox, run.state, run.providerInstanceId, run.model, run.created]),
     [[other, "active", "sandbox-" + other, "model-a", h.record(other).created]]);
