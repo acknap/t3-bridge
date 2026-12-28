@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandboxes</title>
+<style>
+  /* The colours, fonts and radius come from the program that shows this page; the values here stand in for missing ones. */
+  :root { color-scheme: light dark; --bg0: #fff; --fg0: #1c1c1f; --mf0: #6b6b73; --bd0: #dedee3; --ok0: #178a4c; --wn0: #b36b00; --ds0: #d13438; }
+  @media (prefers-color-scheme: dark) { :root { --bg0: #161618; --fg0: #ececf0; --mf0: #9a9aa3; --bd0: #323238; --ok0: #3ecf7f; --wn0: #f0a93a; --ds0: #f2606a; } }
+  :root {
+    --bg: var(--background, var(--bg0)); --fg: var(--foreground, var(--fg0)); --mf: var(--muted-foreground, var(--mf0)); --bd: var(--border, var(--bd0));
+    --sc: color-mix(in srgb, var(--mf) 16%, transparent); --ok: var(--success, var(--ok0)); --wn: var(--warning, var(--wn0)); --ds: var(--destructive, var(--ds0));
+    --rd: var(--radius, 10px); --mono: var(--font-mono, ui-monospace, monospace);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-sans, system-ui, sans-serif); }
+  .note { margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--wn); border-radius: var(--rd); color: var(--wn); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .card, .box { border: 1px solid var(--bd); border-radius: var(--rd); background: var(--card, var(--bg)); }
+  .card { padding: 10px 12px; }
+  .lab { font-size: 12px; color: var(--mf); }
+  .big { margin-top: 2px; font-size: 22px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .big small { margin-left: 4px; font-size: 12px; font-weight: 400; color: var(--mf); }
+  .sub { margin-top: 5px; font-size: 11px; color: var(--mf); }
+  .meter { height: 6px; margin-top: 9px; border-radius: 999px; background: var(--sc); overflow: hidden; }
+  .meter i { display: block; height: 100%; border-radius: 999px; }
+  .box { padding: 12px; }
+  .none { padding: 28px 12px; text-align: center; color: var(--mf); }
+  .cap { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 12px; font-weight: 500; color: var(--mf); }
+  .row, .axis { display: grid; grid-template-columns: 172px 1fr 82px; gap: 12px; }
+  .row { align-items: center; padding: 10px 0; border-bottom: 1px solid var(--bd); }
+  .row > *, .th b { min-width: 0; }
+  .name { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 3px 9px 3px 7px; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); border-radius: 8px;
+    background: color-mix(in srgb, var(--c) 16%, transparent); color: color-mix(in oklab, var(--c) 60%, var(--fg)); font: 600 12.5px/1.45 var(--mono); }
+  .name i { flex: none; width: 9px; height: 9px; border-radius: 3px; background: var(--c); }
+  .name span, .model, .th b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dim { font-size: 12px; color: var(--mf); }
+  .model { margin-top: 4px; }
+  .th { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+  .th b { font-weight: 500; }
+  .st { flex: none; padding: 0 7px; border: 1px solid var(--bd); border-radius: 999px; font-size: 11px; color: var(--mf); }
+  .st.run { border-color: color-mix(in srgb, var(--ok) 55%, transparent); color: var(--ok); }
+  .track { position: relative; height: 14px; border-radius: 999px; background: var(--sc); }
+  .track i { position: absolute; top: 0; bottom: 0; }
+  .track .past { border-radius: 999px 0 0 999px; background: color-mix(in srgb, var(--mf) 45%, transparent); }
+  .track .fut { border-radius: 0 999px 999px 0; }
+  .track .now { top: -4px; bottom: -4px; left: 50%; width: 2px; border-radius: 2px; background: var(--fg); }
+  .rt { text-align: right; white-space: nowrap; }
+  .left { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .left.ok { color: var(--ok); } .left.warn { color: var(--wn); } .left.late { color: var(--ds); }
+  .fut.ok, .meter .ok { background: var(--ok); } .fut.warn, .meter .warn { background: var(--wn); } .fut.late, .meter .late { background: var(--ds); }
+  .axis { margin-top: 4px; font-size: 11px; color: var(--mf); }
+  .axis div { grid-column: 2; display: flex; justify-content: space-between; }
+  @media (max-width: 560px) { .row, .axis { grid-template-columns: 118px 1fr 70px; gap: 8px; } }
+</style>
+</head>
+<body>
+<main id="page"></main>
+<script>
+"use strict";
+// A message is {"version": 1, "now": <epoch ms>, "data": {"status.json": <the status file, or null>}, ...}. The page
+// asks for nothing: it draws the last message it got, and counts the time left down by itself.
+const HOUR = 3600;
+const isObject = value => typeof value === "object" && value !== null && !Array.isArray(value);
+const ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const escape = text => String(text).replace(/[&<>"']/g, found => ENTITIES[found]);
+const div = (name, ...parts) => '<div class="' + name + '">' + parts.join("") + "</div>";
+const percent = part => String(Math.round(Math.min(1, Math.max(0, part)) * 1000) / 10);
+const two = number => String(number).padStart(2, "0");
+
+/** One card. `used`, when known, is the share of the resource in use, from 0 to 1. */
+function card(label, value, unit, used, sub) {
+  const urgency = used >= 0.95 ? "late" : used >= 0.8 ? "warn" : "ok";
+  return div("card", div("lab", label), div("big", value, unit ? "<small>" + unit + "</small>" : ""),
+    Number.isFinite(used) ? div("meter", '<i class="' + urgency + '" style="width:' + percent(used) + '%"></i>') : "", sub ? div("sub", sub) : "");
+}
+
+function spaceCard(label, figures, free) {
+  const gib = mib => (mib / 1024).toFixed(1);
+  if (!isObject(figures) || !Number.isFinite(figures.totalMiB) || !Number.isFinite(figures[free])) return card(label, "–");
+  return card(label, gib(figures[free]), "of " + gib(figures.totalMiB) + " GiB", 1 - figures[free] / figures.totalMiB);
+}
+
+/** A colour for each sandbox: from its name, and another one where an older sandbox has that colour. */
+function colours(sandboxes) {
+  const taken = new Set(), found = new Map();
+  for (const { sandbox } of [...sandboxes].sort((a, b) => String(a.created).localeCompare(String(b.created)))) {
+    let hash = 0;
+    for (const letter of String(sandbox)) hash = (hash * 31 + letter.charCodeAt(0)) >>> 0;
+    // Eight hues far apart, then those between them, then a third set.
+    const hues = [0, 22.5, 11.25].flatMap(shift => Array.from({ length: 8 }, (_, i) => ((hash + i) % 8) * 45 + shift));
+    const hue = hues.find(hue => !taken.has(hue)) ?? hash % 360;
+    taken.add(hue);
+    found.set(sandbox, "hsl(" + hue + " 75% 58%)");
+  }
+  return found;
+}
+
+const STATES = new Map([[true, "working"], [null, "unknown"]]);
+/** `working`, `idle`, or `unknown` when a thread is bound and its status could not be read. */
+const stateOf = ({ thread }) => (thread ? STATES.get(thread.working) : undefined) ?? "idle";
+
+function row(entry, colour, now) {
+  const { sandbox, model, created, deadline, thread } = entry;
+  const known = Number.isFinite(deadline);
+  const left = known ? Math.max(0, Math.floor(deadline - now)) : 0;
+  const urgency = !known ? "" : left < 360 ? "late" : left < 900 ? "warn" : "ok";
+  const age = Math.min(HOUR, Math.max(0, now - Date.parse(created) / 1000)) || 0;
+  const part = (name, from, length) => '<i class="' + name + '" style="left:' + percent(from / (2 * HOUR)) + "%;width:" + percent(length / (2 * HOUR)) + '%"></i>';
+  const end = new Date(deadline * 1000);
+  const state = stateOf(entry);
+  const title = thread ? thread.title ?? "Thread title unknown" : "No thread";
+  return div("row",
+    '<div><div class="name" style="--c:' + colour + '"><i></i><span>' + escape(sandbox) + "</span></div>" + div("dim model", escape(model ?? "–")) + "</div>",
+    "<div>" + div("th", '<b title="' + escape(title) + '">' + escape(title) + "</b>", '<span class="st' + (state === "working" ? " run" : "") + '">' + state + "</span>") +
+      div("track", part("past", HOUR - age, age), known ? part("fut " + urgency, HOUR, Math.min(HOUR, left)) : "", '<i class="now"></i>') + "</div>",
+    div("rt", div("left " + urgency, known ? Math.floor(left / 60) + ":" + two(left % 60) : "–"), known ? div("dim", "until " + two(end.getHours()) + ":" + two(end.getMinutes())) : ""));
+}
+
+/** The markup for `message` at `nowMs`, the time of day in epoch milliseconds. */
+function view(message, nowMs) {
+  const status = message?.data?.["status.json"];
+  if (!isObject(status) || status.version !== 1 || !Array.isArray(status.sandboxes)) return div("box none", "No status yet");
+  const { sandboxes } = status;
+  const count = state => sandboxes.filter(entry => stateOf(entry) === state).length;
+  const unknown = count("unknown");
+  const old = nowMs - Date.parse(status.written) > 180_000;
+  const load = Number.isFinite(status.load1);
+  const colour = colours(sandboxes);
+  return (old ? div("note", "Status is older than 3 minutes") : "") + div("grid",
+    card("Sandboxes", sandboxes.length, "", undefined, count("working") + " working · " + count("idle") + " idle" + (unknown ? " · " + unknown + " unknown" : "")),
+    spaceCard("Memory free", status.memory, "availableMiB"),
+    spaceCard("Disk free", status.disk, "freeMiB"),
+    card("Load", load ? status.load1.toFixed(2) : "–", Number.isFinite(status.cpus) ? status.cpus + " cores" : "", load ? status.load1 / status.cpus : undefined),
+  ) + (sandboxes.length ? div("box", div("cap", "<span>Sandbox lifetime</span><span>2-hour window</span>"),
+    ...sandboxes.map(entry => row(entry, colour.get(entry.sandbox), nowMs / 1000)),
+    '<div class="axis"><div><span>−1 h</span><span>now</span><span>+1 h</span></div></div>') : div("box none", "No sandboxes are running"));
+}
+
+/** Makes `node` like `wanted` and touches only what differs, so that a selection or a tooltip outlives a second. */
+function patch(node, wanted) {
+  if (node.nodeName !== wanted.nodeName) return node.replaceWith(wanted);
+  if (node.nodeType === 3) { if (node.data !== wanted.data) node.data = wanted.data; return; }
+  for (const { name } of [...node.attributes]) if (!wanted.hasAttribute(name)) node.removeAttribute(name);
+  for (const { name, value } of wanted.attributes) if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  const [have, want] = [[...node.childNodes], [...wanted.childNodes]];
+  want.forEach((child, index) => { if (have[index]) patch(have[index], child); else node.append(child); });
+  for (const child of have.slice(want.length)) child.remove();
+}
+
+if (typeof document !== "undefined") {
+  let last = null, at = 0;
+  const draw = () => {
+    const wanted = document.createElement("main");
+    wanted.id = "page";
+    // The time of day the last message gave, and the time since.
+    if (last) wanted.innerHTML = view(last, last.now + performance.now() - at);
+    patch(document.getElementById("page"), wanted);
+  };
+  addEventListener("message", ({ source, data }) => {
+    if (source !== parent || data?.version !== 1) return;
+    [last, at] = [data, performance.now()];
+    draw();
+  });
+  setInterval(draw, 1000);
+}
+</script>
+</body>
+</html>
