@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Adds a "Widgets" window to a copy of the T3 Code desktop app's own interface. Unofficial, not affiliated with T3 Code.
+// Adds the pages of enabled bridge plugins to a copy of the T3 Code desktop app's own interface. Unofficial, not affiliated with T3 Code.
 // One file without dependencies, for Node.js 20 or later:  node t3-widgets.mjs install
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const scriptVersion = "0.1.0";
+export const scriptVersion = "0.2.0";
 const clientFolder = "apps/server/dist/client/";
 const scriptName = "t3-widgets.js";
 const recordName = ".t3-widgets.json";
@@ -156,8 +156,16 @@ function widgets(window, config) {
     return made;
   };
 
-  const limit = 8_000; // milliseconds for one answer: less than the time between two refreshes
-  const refreshEvery = 10_000;
+  // The script's own simple drawings, as SVG paths; "box" stands for every other name.
+  const icons = {
+    box: ["M4 8l8-4 8 4v8l-8 4-8-4z", "M4 8l8 4 8-4", "M12 12v8"],
+    chart: ["M4 4v16h16", "M8 15l4-5 3 3 5-7"],
+    clock: ["M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18", "M12 7v5l3 3"],
+    list: ["M9 6h11", "M9 12h11", "M9 18h11", "M4 6h1", "M4 12h1", "M4 18h1"],
+    server: ["M4 4h16v7H4z", "M4 13h16v7H4z", "M8 7.5h.01", "M8 16.5h.01"],
+  };
+
+  const limit = 8_000; // milliseconds for one answer
   const inTime = promise => new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => reject(new Error("timed out")), limit);
     promise.then(resolve, reject).finally(() => window.clearTimeout(timer));
@@ -179,6 +187,7 @@ function widgets(window, config) {
     socket.addEventListener("close", quietly(() => {
       connections.delete(connection);
       for (const { reject } of connection.waiting.values()) reject(new Error("the connection closed"));
+      sync();
     }));
   };
   /** Whether a frame belongs to the script. A long message comes in parts, each but the last after a record separator. */
@@ -190,7 +199,7 @@ function widgets(window, config) {
     const parts = connection.parts ?? { own: text.slice(0, 200).includes('"requestId":"' + ownIds), text: "" };
     connection.parts = more ? parts : undefined;
     if (!parts.own) {
-      connection.environment ??= identify(text);
+      if (!connection.environment && (connection.environment = identify(text))) Promise.resolve().then(() => sync());
       return false;
     }
     parts.text += text;
@@ -224,123 +233,347 @@ function widgets(window, config) {
     window.WebSocket = Watched;
   })();
 
+  // --- What is read on a server ---
+  const ledgerPath = "~/.t3-bridge/ledger.json";
+  const figures = "server.getHostResources";
   const failure = exit => {
     const [cause] = [exit.cause ?? []].flat();
     const error = cause?.error ?? cause?.defect;
     return error?.message ?? (typeof error === "string" ? error : "the server answered with an error");
   };
-  const readHost = async connection => {
-    const exit = await request(connection, "server.getHostResources", {});
+  const ask = async (connection, tag, payload) => {
+    const exit = await request(connection, tag, payload);
     if (exit._tag !== "Success") throw new Error(failure(exit));
     return exit.value;
   };
+  /** The text of a file, at most `most` bytes of it. An error marked `answered` is the file's own; another one says nothing about it. */
+  const readText = async (connection, path, most, name) => {
+    const answered = message => Object.assign(new Error(message), { answered: true });
+    const reply = await ask(connection, "projects.readFile", { cwd: "~/.t3-bridge", relativePath: path, allowMissing: true });
+    if (reply?.exists === false) throw answered("missing");
+    if (typeof reply?.contents !== "string") throw answered("the server's reply has no text");
+    if (reply.truncated || reply.byteLength > most) throw answered("longer than " + name);
+    return reply.contents;
+  };
+  const parse = text => { try { return JSON.parse(text); } catch { throw new Error("not JSON"); } };
+  const checkManifest = value => {
+    if (value?.version !== 1) throw new Error("not used: version is not 1");
+    const { label, icon, data } = value;
+    if (typeof label !== "string" || label === "" || [...label].length > 24) throw new Error("not used: label is not a text of 1 to 24 characters");
+    if (!Array.isArray(data) || data.length > 8) throw new Error("not used: data is not a list of at most 8 names");
+    if (!data.every(name => typeof name === "string" && name !== "" && !name.includes("..") && !/^[/~]/.test(name))) {
+      throw new Error("not used: a name in data is not a relative path without \"..\"");
+    }
+    return { label, icon: Object.hasOwn(icons, icon) ? icon : "box", names: data };
+  };
+  /**
+   * Reads what one server has: the enabled plugins with a page and, when `full`, also each page's text and data and the
+   * server's figures. What a request that got no answer would have told stays as it was; `reads` keeps every result.
+   */
+  const readServer = async (server, full) => {
+    const { connection } = server;
+    const reads = new Map();
+    const note = (path, result) => reads.set(path, new Date().toLocaleTimeString("en-GB") + " " + result);
+    const noted = async (path, work) => {
+      try {
+        const value = await work();
+        note(path, "OK");
+        return { value };
+      } catch (error) {
+        note(path, error?.message ?? String(error));
+        return { answered: !!error?.answered };
+      }
+    };
+    /** A file's checked content; for a file that breaks a rule nothing, for a request that failed `before`. */
+    const content = async (path, most, name, check, before) => {
+      const { value, answered } = await noted(path, async () => {
+        const text = await readText(connection, path, most, name);
+        try { return check(text); } catch (error) { throw Object.assign(error, { answered: true }); }
+      });
+      return value ?? (answered ? undefined : before);
+    };
+    const readPage = async ([id, { dir }]) => {
+      const before = server.pages.get(id);
+      const manifest = await content(dir + "/page/page.json", 2 ** 20, "1 MiB", text => checkManifest(parse(text)), before?.manifest);
+      if (!manifest) return;
+      const data = {};
+      const [html] = await Promise.all([
+        full || before === undefined ? content(dir + "/page/page.html", 2 ** 18, "256 KiB", text => ({ text }), before?.html) : before.html,
+        ...full ? manifest.names.map(async name => {
+          const path = "~/.t3-bridge/data/" + id + "/page/" + name;
+          data[name] = (await content(path, 2 ** 20, "1 MiB", text => ({ parsed: parse(text) })))?.parsed ?? null;
+        }) : [],
+      ]);
+      if (html) return [id, { manifest, html, data: Object.fromEntries(manifest.names.map(name => [name, data[name] ?? null])) }];
+    };
+    const [enabled, host] = await Promise.all([
+      content(ledgerPath, 2 ** 20, "1 MiB", text => Object.entries(parse(text)?.plugins ?? {})
+        .filter(([id, entry]) => /^[a-z0-9][a-z0-9-]*$/.test(id) && entry?.status === "enabled" && /^\//.test(entry.dir)), "unknown"),
+      full ? noted(figures, () => ask(connection, figures, {})) : {},
+    ]);
+    const pages = enabled === "unknown" ? [...server.pages] : (await Promise.all((enabled ?? []).map(readPage))).filter(Boolean);
+    Object.assign(server, { pages: new Map(pages), reads, host: host.value ?? null, ready: server.ready || full });
+  };
 
-  // --- The window ---
-  let view;
+  // --- The servers ---
+  const servers = new Map(); // by environment: its connection, its pages and what was read last
   const environments = () => {
     const open = [...connections].filter(({ socket }) => socket.readyState === 1);
     // After a reconnect the newest connection of an environment counts.
-    return [...new Map(open.map(connection => [connection.environment?.id ?? connection, connection])).values()];
+    return new Map(open.map(connection => [connection.environment?.id ?? connection, connection]));
   };
-  const row = (list, name) => {
-    const value = element("dd", { text: "…", style: "margin:0;overflow-wrap:anywhere" });
-    list.append(element("dt", { text: name, style: "opacity:.7" }), value);
+  const update = async (server, full, again) => {
+    if (server.busy) { server.again ||= again && { full }; return; }
+    server.busy = true;
+    for (let next = { full }; next; next = server.again) {
+      server.again = undefined;
+      try { await readServer(server, next.full); } catch { /* what was read before stays */ }
+      if (servers.get(server.key) !== server) return;
+      quietly(render)(server);
+    }
+    server.busy = false;
+  };
+  /** Takes up new connections, forgets closed ones, and reads: every server when `all`, else only the new ones. */
+  const sync = quietly(all => {
+    const open = environments();
+    for (const key of servers.keys()) if (!open.has(key)) servers.delete(key);
+    for (const [key, connection] of open) {
+      const known = servers.get(key);
+      const server = known ?? { key, pages: new Map(), reads: new Map(), host: null, ready: false };
+      const fresh = server.connection !== connection;
+      server.connection = connection;
+      server.label = connection.environment?.label ?? connection.host;
+      servers.set(key, server);
+      if (all || fresh) update(server, !!view, fresh);
+    }
+    render();
+  });
+  /** The pages of all servers by plugin id, in the order of the ids; the first server that has a page names its item. */
+  const allPages = () => {
+    const pages = new Map();
+    for (const server of servers.values()) for (const [id, page] of server.pages) if (!pages.has(id)) pages.set(id, page);
+    return new Map([...pages].sort(([one], [other]) => one < other ? -1 : 1));
+  };
+  let timer;
+  const schedule = () => {
+    window.clearInterval(timer);
+    timer = window.setInterval(() => sync(true), view ? 10_000 : 60_000);
+  };
+
+  // --- The isolated page ---
+  // Two nested frames, as T3 Code shows a pull request's page. The sandbox takes the app's origin from both. The outer
+  // frame's policy, which the inner frame inherits, forbids requests and also decides where the inner frame may navigate.
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; worker-src 'none'; form-action 'none'; base-uri 'none'";
+  const variables = ["background", "foreground", "card", "card-foreground", "popover", "popover-foreground", "primary", "primary-foreground", "secondary", "secondary-foreground", "muted", "muted-foreground",
+    "accent", "accent-foreground", "border", "input", "ring", "destructive", "success", "warning", "info", "radius", "font-sans", "font-mono"].map(name => "--" + name);
+  /** The app's colours and fonts as rules for a page. A frame is see-through only when its color-scheme is the app's. */
+  const readTheme = () => {
+    const style = window.getComputedStyle(document.documentElement);
+    const rules = variables.map(name => [name, style.getPropertyValue(name).trim()]);
+    if (/^[a-z][a-z ]*$/.test(style.colorScheme)) rules.push(["color-scheme", style.colorScheme]);
+    // A "<" can stand only inside a text or an address there, where this escape means the same.
+    return rules.filter(([, value]) => value).map(([name, value]) => name + ":" + value.replaceAll("<", "\\3c ") + ";").join("");
+  };
+  const frameDocument = (html, theme) => {
+    const page = "<!doctype html><style>:root{" + theme + "}</style>" + html;
+    const relay = 'addEventListener("message", event => { if (event.source === parent) document.querySelector("iframe").contentWindow.postMessage(event.data, "*"); });';
+    return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + policy + '">'
+      + "<style>:root{" + theme + "}html,body{height:100%;margin:0;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}</style>"
+      + '<body><iframe sandbox="allow-scripts" srcdoc="' + page.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;") + '"></iframe><script>' + relay + "</script>";
+  };
+  const makeFrame = (html, theme, title, height) => element("iframe", {
+    sandbox: "allow-scripts", title, srcdoc: frameDocument(html, theme), style: "display:block;box-sizing:border-box;width:100%;border:0;background:transparent;" + height,
+  });
+  // The check of `Details`: a page like any other. An attempt to navigate the page itself would replace its four lines, so a
+  // frame inside it tries: it stands under the same policy. Only a violation that the browser reports counts as blocked.
+  const isolationCheck = `<style>body{margin:0;font:13px/1.6 var(--font-sans,sans-serif);color:var(--foreground)}p{margin:0}</style><body><script>
+    const address = "https://example.invalid/";
+    const lines = ["Reach the app's page", "Send a network request", "Navigate away", "Use storage"].map(name => {
+      const line = document.body.appendChild(document.createElement("p"));
+      line.textContent = name + ": …";
+      return reachable => { line.textContent = name + ": " + (reachable ? "REACHABLE" : "blocked"); };
+    });
+    const succeeds = attempt => { try { attempt(); return true; } catch { return false; } };
+    const allowed = directive => new Promise(resolve => {
+      document.addEventListener("securitypolicyviolation", event => {
+        if (event.effectiveDirective === directive && (event.blockedURI + "/").startsWith(address)) resolve(false);
+      });
+      setTimeout(resolve, 4000, true);
+    });
+    lines[0]([() => parent.document.title, () => top.document.title, () => top.desktopBridge].some(succeeds));
+    allowed("connect-src").then(lines[1]);
+    fetch(address, { mode: "no-cors" }).catch(() => {});
+    allowed("frame-src").then(lines[2]);
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.srcdoc = "<script>location.href = '" + address + "'</" + "script>";
+    document.body.append(frame);
+    lines[3]([() => { localStorage.setItem("t3-widgets-check", "1"); localStorage.removeItem("t3-widgets-check"); }, () => sessionStorage.length, () => document.cookie].some(succeeds));
+  </script>`;
+
+  // --- The window ---
+  let view;
+  const row = (list, name, text) => {
+    const value = element("dd", { text, style: "margin:0;overflow-wrap:anywhere" });
+    list.append(element("dt", { text: name, style: "opacity:.7;overflow-wrap:anywhere" }), value);
     return value;
   };
-  const section = connection => {
-    const { id, label } = connection.environment ?? {};
-    const list = element("dl", { style: "display:grid;grid-template-columns:110px 1fr;gap:2px 12px;margin:4px 0 12px" });
-    const node = element("section", { "data-widgets-environment": id ?? "" },
-      element("h3", { text: id ? label + " (" + id + ")" : connection.host, style: "margin:0;font-size:14px;font-weight:600;overflow-wrap:anywhere" }), list);
-    return { node, figures: row(list, "Server figures") };
-  };
-  const refresh = () => {
-    const current = view;
-    const sections = new Map();
-    for (const connection of environments()) {
-      const key = connection.environment?.id ?? connection;
-      sections.set(key, view.sections.get(key) ?? section(connection));
-      const { figures } = sections.get(key);
-      readHost(connection).then(() => "OK", error => error?.message ?? String(error)).then(text => { if (view === current) figures.textContent = text; });
+  const rows = () => element("dl", { style: "display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:2px 12px;margin:0 0 12px" });
+  const renderPart = (server, page, theme, wasRead) => {
+    let part = view.parts.get(server.key);
+    if (!part) {
+      const heading = element("h3", { style: "flex:none;margin:0 0 6px;font-size:13px;font-weight:600;opacity:.7;overflow-wrap:anywhere" });
+      const space = element("div", { text: "Loading…", style: "flex:1;min-height:0" });
+      part = { heading, space, node: element("section", { "data-widgets-environment": "", style: "flex:1 0 320px;display:flex;flex-direction:column" }, heading, space) };
+      view.parts.set(server.key, part);
+      view.body.append(part.node);
     }
-    view.sections = sections;
-    view.body.replaceChildren(...sections.size ? [...sections.values()].map(({ node }) => node) : [element("p", { text: "The app is connected to no environment." })]);
+    part.heading.textContent = server.label;
+    if (!server.ready) return;
+    part.data = page.data;
+    const send = () => part.frame.contentWindow.postMessage({ version: 1, now: Date.now(), environment: { label: server.label }, host: server.host, data: part.data }, "*");
+    if (part.html === page.html.text && part.theme === theme) {
+      if (part.loaded && wasRead) send();
+      return;
+    }
+    const frame = makeFrame(page.html.text, theme, view.label, "height:100%");
+    Object.assign(part, { html: page.html.text, theme, frame, loaded: false });
+    frame.addEventListener("load", quietly(() => {
+      if (part.frame !== frame) return;
+      part.loaded = true;
+      send();
+    }));
+    part.space.replaceChildren(frame);
+  };
+  const renderDetails = () => {
+    if (!view.details.hasAttribute("open")) return;
+    view.files.replaceChildren(...[...servers.values()].map(({ label, reads }) => {
+      const list = rows();
+      for (const [path, result] of reads) row(list, path, result);
+      return element("div", {}, element("h4", { text: "Read on " + label, style: "margin:0 0 2px;font-size:13px;font-weight:600;overflow-wrap:anywhere" }), list);
+    }));
+  };
+  /** Brings the window up to date; `read` is the server that has just been read, whose page gets the new data. */
+  const renderWindow = read => {
+    view.theme = readTheme();
+    for (const server of servers.values()) {
+      const page = server.pages.get(view.id);
+      if (page) quietly(renderPart)(server, page, view.theme, server === read);
+    }
+    // The parts are never moved: a browser loads a frame anew when its place in the page changes.
+    for (const [key, { node }] of view.parts) if (!servers.get(key)?.pages.has(view.id)) { node.remove(); view.parts.delete(key); }
+    if (view.parts.size) view.empty.remove(); else view.body.append(view.empty);
+    renderDetails();
+  };
+  const toggleDetails = () => {
+    view.versions.replaceChildren();
+    view.check.replaceChildren();
+    if (!view.details.hasAttribute("open")) return;
+    const list = rows(), { versions } = view;
+    const appVersion = row(list, "App version", "…");
+    row(list, "Script version", config.scriptVersion);
+    row(list, "App version at install", config.installedAppVersion);
+    versions.append(list);
+    (async () => (await window.desktopBridge.getUpdateState()).currentVersion)().catch(() => undefined).then(quietly(version => {
+      appVersion.textContent = typeof version === "string" ? version : "unknown";
+      if (typeof version === "string" && version !== config.installedAppVersion) {
+        list.after(element("p", { text: "T3 Code was updated. The background task will rebuild this folder.", style: "margin:0 0 12px;font-weight:600" }));
+      }
+    }));
+    view.check.append(element("h4", { text: "Isolation check", style: "margin:0 0 2px;font-size:13px;font-weight:600" }), makeFrame(isolationCheck, readTheme(), "Isolation check", "height:88px"));
+    renderDetails();
   };
   const close = () => {
     if (!view) return;
     window.removeEventListener("keydown", view.onKey, true);
-    window.clearInterval(view.timer);
+    view.themes.disconnect();
     view.dialog.remove();
     view = undefined;
+    schedule();
   };
-  const showAppVersion = async (cell, versions) => {
-    const { currentVersion } = await window.desktopBridge.getUpdateState();
-    cell.textContent = currentVersion ?? "unknown";
-    if (currentVersion && currentVersion !== config.installedAppVersion) {
-      versions.after(element("p", { text: "T3 Code was updated. Run the install command again.", style: "margin:0 0 12px;font-weight:600" }));
-    }
-  };
-  const open = () => {
-    if (view) return;
+  const open = id => {
+    if (view?.id === id) return;
+    close();
+    const { label } = allPages().get(id).manifest;
     const button = element("button", { type: "button", "aria-label": "Close", text: "✕", style: "border:0;background:none;color:inherit;font-size:16px;cursor:pointer;padding:4px 8px" });
-    const versions = element("dl", { "data-widgets-versions": "", style: "display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:0 0 12px" });
-    const appVersion = row(versions, "App version");
-    row(versions, "Script version").textContent = config.scriptVersion;
-    row(versions, "App version at install").textContent = config.installedAppVersion;
-    const body = element("div");
+    const body = element("div", { style: "flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px" });
+    const [versions, files, check] = [element("div"), element("div"), element("div")];
+    const details = element("details", { style: "flex:none;max-height:50%;overflow:auto;margin-top:10px;font-size:13px" },
+      element("summary", { text: "Details", style: "cursor:pointer;opacity:.7" }), element("div", { style: "padding-top:8px" }, versions, check, files));
     const dialog = element("div", {
-      role: "dialog", "aria-label": "Widgets",
-      style: "position:fixed;top:10vh;left:50%;transform:translateX(-50%);z-index:2147483000;box-sizing:border-box;width:min(640px,calc(100vw - 32px));max-height:80vh;overflow:auto;padding:16px 20px;border:1px solid var(--border,#8884);border-radius:12px;background:var(--popover,#fff);color:var(--popover-foreground,#111);box-shadow:0 16px 48px #0006;font-size:14px;line-height:1.5;-webkit-app-region:no-drag;user-select:text",
-    }, element("header", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" },
-      element("h2", { text: "Widgets", style: "margin:0;font-size:16px;font-weight:600" }), button), versions, body);
+      role: "dialog", "aria-label": label,
+      style: "position:fixed;top:8vh;left:50%;transform:translateX(-50%);z-index:2147483000;box-sizing:border-box;display:flex;flex-direction:column;width:min(760px,calc(100vw - 32px));height:min(720px,84vh);padding:14px 20px;border:1px solid var(--border,#8884);border-radius:12px;background:var(--popover,#fff);color:var(--popover-foreground,#111);box-shadow:0 16px 48px #0006;font-size:14px;line-height:1.5;-webkit-app-region:no-drag;user-select:text",
+    }, element("header", { style: "flex:none;display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" },
+      element("h2", { text: label, style: "margin:0;font-size:16px;font-weight:600;overflow-wrap:anywhere" }), button), body, details);
     const onKey = quietly(event => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
       close();
     });
-    view = { dialog, body, onKey, sections: new Map(), timer: window.setInterval(quietly(refresh), refreshEvery) };
+    const themes = new window.MutationObserver(quietly(() => { if (view && readTheme() !== view.theme) renderWindow(); }));
+    view = { id, label, dialog, body, details, versions, files, check, onKey, themes, parts: new Map(), empty: element("p", { text: "No connected server has this page.", style: "margin:0" }) };
     button.addEventListener("click", quietly(close));
+    details.addEventListener("toggle", quietly(toggleDetails));
     window.addEventListener("keydown", onKey, true);
     document.body.append(dialog);
-    refresh();
-    showAppVersion(appVersion, versions).catch(() => { appVersion.textContent = "unknown"; });
+    themes.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+    schedule();
+    for (const server of servers.values()) {
+      server.ready = false; // what was read for an earlier window is old: the page waits for this window's first read
+      update(server, true, true);
+    }
+    renderWindow();
   };
 
-  // --- The sidebar's item ---
+  // --- The sidebar's items ---
   const findUsage = () => [...document.querySelectorAll('[data-sidebar="footer"] [data-sidebar="menu-item"]')]
     // The label is translated with the app's language, the icon is not.
     .find(entry => entry.querySelector('button[aria-label="Usage"], button svg.lucide-chart-no-axes-column'));
-  const makeItem = usage => {
+  const makeItem = (usage, id, { label, icon }) => {
     const like = (model, name) => {
       const made = element(name);
       for (const key of ["class", "type", "data-sidebar", "data-slot", "data-size"]) if (model.hasAttribute(key)) made.setAttribute(key, model.getAttribute(key));
       return made;
     };
     const button = like(usage.querySelector("button"), "button");
-    button.setAttribute("aria-label", "Widgets");
-    button.setAttribute("title", "Widgets");
-    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    for (const [key, value] of Object.entries({ width: 24, height: 24, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "aria-hidden": true })) icon.setAttribute(key, value);
-    for (const d of ["M4 4h7v16H4z", "M15 4h5v6h-5z", "M15 14h5v6h-5z"]) {
+    button.setAttribute("aria-label", label);
+    button.setAttribute("title", label);
+    const drawing = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [key, value] of Object.entries({ width: 24, height: 24, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": true })) drawing.setAttribute(key, value);
+    for (const d of icons[icon]) {
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
       path.setAttribute("d", d);
-      icon.append(path);
+      drawing.append(path);
     }
-    button.append(icon);
-    button.addEventListener("click", quietly(open));
+    button.append(drawing);
+    button.addEventListener("click", quietly(() => open(id)));
     const made = like(usage, "li");
     made.append(button);
     return made;
   };
-  let item;
+  const items = new Map();
   const place = quietly(() => {
-    const usage = findUsage();
-    if (!usage) { item?.remove(); return; }
-    item ??= makeItem(usage);
-    if (usage.nextElementSibling !== item) usage.after(item);
+    const usage = findUsage(), pages = allPages();
+    for (const [id, { node, label, icon }] of items) {
+      const manifest = pages.get(id)?.manifest;
+      if (usage && manifest?.label === label && manifest.icon === icon) continue;
+      node.remove();
+      items.delete(id);
+    }
+    let last = usage;
+    if (usage) for (const [id, { manifest }] of pages) {
+      if (!items.has(id)) items.set(id, { node: makeItem(usage, id, manifest), label: manifest.label, icon: manifest.icon });
+      const { node } = items.get(id);
+      if (last.nextElementSibling !== node) last.after(node);
+      last = node;
+    }
   });
+  const render = read => {
+    place();
+    if (view) quietly(renderWindow)(read);
+  };
   quietly(() => new window.MutationObserver(place).observe(document, { childList: true, subtree: true }))();
-  place();
+  quietly(schedule)();
 }
 
 const usage = `Usage: node t3-widgets.mjs install [--app <path>] [--out <folder>]
