@@ -30,8 +30,8 @@ switch (args[0].toUpperCase()) {
   case "/RUN": {
     if (mode === "idle") break;
     const xml = readFileSync(file, "utf16le"), one = name => text(new RegExp("<" + name + ">([^<]*)<").exec(xml)[1]);
-    // The scheduler returns at once and starts the program a little later.
-    spawn(process.execPath, ["-e", "setTimeout(() => { require('node:child_process').spawnSync(process.argv[1], process.argv.slice(2), { cwd: '/' }); require('node:fs').writeFileSync(process.env.FAKE_STATE + '/ended', ''); }, 100)",
+    // The scheduler returns at once and starts the program a little later; when held, as soon as the test lets go.
+    spawn(process.execPath, ["-e", "const fs = require('node:fs'), { FAKE_STATE: state, FAKE_MODE: mode } = process.env; const start = () => { if (mode === 'held' && !fs.existsSync(state + '/go')) return setTimeout(start, 20); require('node:child_process').spawnSync(process.argv[1], process.argv.slice(2), { cwd: '/' }); fs.writeFileSync(state + '/ended-' + process.pid, ''); }; setTimeout(start, 100)",
       one("Command").replace(/\\.exe$/, ""), ...parts(one("Arguments"))], { detached: true, stdio: "ignore" }).unref();
     break;
   }
@@ -78,9 +78,10 @@ export function schedulers(root, mode) {
     writeFileSync(join(bin, name), common + body);
     chmodSync(join(bin, name), 0o755);
   }
+  const calls = () => existsSync(join(state, "calls")) ? readFileSync(join(state, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
   return {
+    calls,
     env: { PATH: bin, FAKE_STATE: state, ...mode && { FAKE_MODE: mode } },
-    calls: () => existsSync(join(state, "calls")) ? readFileSync(join(state, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [],
     tasks: () => readdirSync(state).filter(name => name.startsWith("task-")),
     /** The registered task as a document, with the text of its elements by name. */
     task: () => {
@@ -89,6 +90,8 @@ export function schedulers(root, mode) {
       const document = new DOMParser().parseFromString(xml.slice(xml.indexOf("<Task")), "text/xml");
       return { bytes, xml, all: name => [...document.querySelectorAll(name)].map(({ textContent }) => textContent) };
     },
-    ended: () => existsSync(join(state, "ended")),
+    letGo: () => writeFileSync(join(state, "go"), ""),
+    /** Whether every program that the fake task scheduler started has ended. */
+    quiet: () => readdirSync(state).filter(name => name.startsWith("ended-")).length === calls().filter(([, action]) => action === "/Run").length,
   };
 }

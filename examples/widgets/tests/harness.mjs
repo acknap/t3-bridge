@@ -7,7 +7,7 @@ export const inner = "apps/server/dist/client/";
 
 export function temporary(t) {
   const folder = mkdtempSync(join(tmpdir(), "widgets-test-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return folder;
 }
 

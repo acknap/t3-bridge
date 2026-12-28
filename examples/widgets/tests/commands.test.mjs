@@ -127,7 +127,7 @@ test("Windows: install registers the task for the current user, starts it once t
   assert.equal(code, 0);
   assert.match(printed, /^Background refresh: works$/m);
   assert.ok(printed.includes(out));
-  await until(fake.ended);
+  await until(fake.quiet);
   const { xml, bytes, all } = fake.task();
   assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xfe]); // UTF-16 with its mark, as the text's first line says
   assert.match(xml, /^\ufeff<\?xml version="1\.0" encoding="UTF-16"\?>/);
@@ -170,6 +170,18 @@ test("macOS: a former agent that is still on its way out does not stop the new o
   assert.equal(fake.calls().filter(([, action]) => action === "bootstrap").length, 2);
 });
 
+test("a refresh that fails when the scheduler runs it makes install say why", async t => {
+  const { app: path, fake, install } = await computer(t, "win32", { mode: "held" });
+  const running = install();
+  await until(() => fake.calls().some(([, action]) => action === "/Run"));
+  rmSync(path, { recursive: true });
+  fake.letGo();
+  const { code, out } = await running;
+  assert.equal(code, 0);
+  assert.match(out, /^Background refresh: failed: No T3 Code desktop app at/m);
+  await until(fake.quiet);
+});
+
 for (const platform of ["win32", "darwin"]) {
   test(platform + ": when the scheduler does not run the task, or refuses it, install says why and still installs", async t => {
     for (const [mode, reason, limit] of [["idle", /^Background refresh: failed: .*did not run.*$/m, 300], ["refused", /^Background refresh: failed: .*(Access is denied|Domain does not support).*$/m, 20_000]]) {
@@ -185,26 +197,12 @@ for (const platform of ["win32", "darwin"]) {
     }
   });
 
-  test(platform + ": a refresh that fails in the background makes install say why", async t => {
-    const { own, app: path, install } = await computer(t, platform);
-    // The app goes away between the install and the start of the task: the proof comes from the scheduler's own run.
-    const { code, out } = await (async () => {
-      const running = install();
-      await until(() => existsSync(join(own, "options.json")));
-      rmSync(path, { recursive: true, force: true });
-      return running;
-    })();
-    assert.equal(code, 0);
-    if (platform === "win32") assert.match(out, /^Background refresh: failed: No T3 Code desktop app at/m);
-    else assert.match(out, /^Background refresh: (works|failed: No T3 Code desktop app at.*)$/m); // the fake runs it at once
-  });
-
   test(platform + ": status names the folder, both versions and the task; a second install keeps one task; uninstall removes it", async t => {
     const { root, home, own, out, fake, install, run } = await computer(t, platform);
     const first = (await run("status")).out;
     assert.match(first, /Background task: none/);
     await install();
-    if (platform === "win32") await until(fake.ended);
+    if (platform === "win32") await until(fake.quiet);
     await app(root, client, { version: "0.1.19" });
     const { code, out: printed } = await run("status");
     assert.equal(code, 0);
@@ -215,7 +213,7 @@ for (const platform of ["win32", "darwin"]) {
 
     await install();
     assert.equal(platform === "win32" ? fake.tasks().length : readdirSync(join(home, "Library", "LaunchAgents")).length, 1);
-    await new Promise(done => setTimeout(done, platform === "win32" ? 1_000 : 0)); // the fake's program ends
+    if (platform === "win32") await until(fake.quiet);
 
     const removed = await run("uninstall");
     assert.equal(removed.code, 0);
