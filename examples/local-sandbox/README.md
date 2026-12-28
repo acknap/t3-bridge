@@ -52,7 +52,7 @@ Members of the `docker` group can become root on this machine. That holds for yo
 
 | What | Where |
 | --- | --- |
-| The reaper: every 60 seconds, as your user, it deletes the sandboxes whose lease has run out | `t3-sandbox-reaper.timer` and `t3-sandbox-reaper.service` in `/etc/systemd/system` |
+| The reaper: every 60 seconds, as your user, it deletes the sandboxes whose lease has run out, and writes the file of [the status page](#the-status-page) | `t3-sandbox-reaper.timer` and `t3-sandbox-reaper.service` in `/etc/systemd/system` |
 | The slice all sandboxes share: `CPUWeight=10`, `IOWeight=10`, `MemoryHigh` at the larger of RAM − 6 GiB and half the RAM, `MemoryMax` at the larger of RAM − 4 GiB and three quarters of it | `t3-sandbox.slice`, and `t3.slice.d/t3-sandbox.conf`: systemd puts this slice below `t3.slice`, which needs the same weights for them to count |
 | The firewall rules, applied at boot and whenever Docker starts | `t3-sandbox-firewall.service` and `/usr/local/lib/t3-sandbox/firewall.sh` |
 | A Docker network of its own | `t3-sandbox`, on the bridge `br-t3sandbox` |
@@ -178,12 +178,22 @@ A sandbox lives for one hour. While a T3 thread bound to it is running, its rela
 
 `journalctl -u t3-sandbox-reaper.service` shows what the reaper did.
 
+## The status page
+
+`page/page.html` shows the sandboxes of this machine: how many there are and how many of them work, the free memory and disk space and the load, and for each sandbox its model, the title of its T3 thread, whether that thread is running, and how long its lease still lasts. The page only shows: nothing can be started or stopped from it. A desktop add-on that reads plugin pages can display it; `page/page.json` gives such a program the page's label, its icon and the file it reads. Without such a program nothing shows the page, and nothing else depends on it.
+
+The page reads one file, `~/.t3-bridge/data/local-sandbox/page/status.json`. The reaper writes it every minute, and each `start` and each `stop` begins to write it in the background when it is done, so it is a few seconds behind them. Writing it never makes any of them fail or wait. A figure that could not be read is `null` in the file. To write it by hand and see why that fails:
+
+    ~/.t3-bridge/plugins/local-sandbox/bin/write-status.mjs
+
+`thread` is `null` for a sandbox to which no thread is bound. To learn a thread's title and status, the plugin runs `t3 thread show`, which takes about three seconds of processor time for each sandbox, every minute.
+
 ## What it changes
 
 Besides what `enable` does for every plugin and what [Host setup](#host-setup) lists:
 
 - T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: `start` adds the provider instance `sandbox-<id>`, which T3 applies without a restart. `stop`, the reaper and a `start` that fails delete it again;
-- `~/.t3-bridge/data/local-sandbox/`: the template, and for each sandbox that exists a record and a folder in `runs/` and its lease. The release of a sandbox deletes them.
+- `~/.t3-bridge/data/local-sandbox/`: the template, and for each sandbox that exists a record and a folder in `runs/` and its lease. The release of a sandbox deletes them. `page/status.json` there is the file of [the status page](#the-status-page).
 
 Each `start`, each `stop`, each run of the reaper and `disable` also remove what is left of finished sandboxes, for example by an earlier version of the plugin: their records, and the provider instances of this plugin that have no record. Those are the entries `sandbox-<id>` whose variable `T3_SANDBOX_RUN` names the same id and whose `binaryPath` is the wrapper in this bridge home, `$T3_BRIDGE_HOME/plugins/local-sandbox/bin/sandbox-provider.mjs`. The entries of a second bridge home that uses the same T3 are left alone.
 
