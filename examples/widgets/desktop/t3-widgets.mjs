@@ -96,7 +96,7 @@ function addScript(html) {
 }
 
 /** Copies the app's web client with the script added into `out`; returns the folder and the app's version. */
-export function install({ app, out = join(homedir(), "t3-widgets-frontend"), probePort = 3773 } = {}, {
+export function install({ app, out = join(homedir(), "t3-widgets-frontend") } = {}, {
   write = writeFileSync, remove = path => rmSync(path, { force: true }),
 } = {}) {
   const folder = resolve(out);
@@ -127,16 +127,16 @@ export function install({ app, out = join(homedir(), "t3-widgets-frontend"), pro
   // app reloads when it changes; the files only the previous page needed go after that.
   put(recordName, JSON.stringify({ appVersion, scriptVersion, files, removed }, null, 2) + "\n");
   for (const name of names) if (name !== "index.html") put(name, archive.read(clientFolder + name));
-  put(scriptName, browserScript({ probePort, appVersion }));
+  put(scriptName, browserScript({ appVersion }));
   put("index.html", index);
   for (const name of removed) remove(join(folder, ...name.split("/")));
   return { folder, appVersion };
 }
 
 /** The text of t3-widgets.js: the function below, called in the page with what was known at install. */
-export function browserScript({ probePort, appVersion }) {
+export function browserScript({ appVersion }) {
   return "// Made by t3-widgets.mjs; unofficial, not part of T3 Code.\n\"use strict\";\n(" + widgets + ")(window, "
-    + JSON.stringify({ probePort, installedAppVersion: appVersion, scriptVersion }) + ");\n";
+    + JSON.stringify({ installedAppVersion: appVersion, scriptVersion }) + ");\n";
 }
 
 /**
@@ -224,63 +224,15 @@ function widgets(window, config) {
     window.WebSocket = Watched;
   })();
 
-  // --- The two rows ---
-  const readFiles = async connection => {
-    const [listed, figures] = await Promise.all([
-      request(connection, "projects.listEntries", { cwd: "~/.t3-bridge/data/local-sandbox/runs", directoryPath: "" }),
-      request(connection, "server.getHostResources", {}),
-    ]);
-    const failure = exit => {
-      const [cause] = [exit.cause ?? []].flat();
-      const error = cause?.error ?? cause?.defect;
-      return error?.message ?? (typeof error === "string" ? error : "the server answered with an error");
-    };
-    if (listed._tag !== "Success") {
-      return listed.cause?.[0]?.error?.failure === "workspace_root_not_found" ? "t3-bridge not found" : failure(listed);
-    }
-    if (figures._tag !== "Success") return failure(figures);
-    // T3 Code reports a CPU use of null when it could not measure it.
-    const { cpuUtilization, availableMemoryBytes } = figures.value ?? {};
-    if (![cpuUtilization, availableMemoryBytes].every(Number.isFinite)) return "the server did not report its CPU use and free memory";
-    const count = listed.value.entries.filter(({ path, kind }) => kind !== "directory" && /^sb_[^/\\]{10}\.json$/.test(path)).length;
-    return "OK, " + count + " sandbox record" + (count === 1 ? "" : "s")
-      + ", CPU " + Math.round(cpuUtilization * 100) + "%, " + (availableMemoryBytes / 2 ** 30).toFixed(1) + " GiB memory free";
+  const failure = exit => {
+    const [cause] = [exit.cause ?? []].flat();
+    const error = cause?.error ?? cause?.defect;
+    return error?.message ?? (typeof error === "string" ? error : "the server answered with an error");
   };
-
-  const forwards = new Set(); // the environments whose forward the script started
-  const starting = new Map();
-  const stopForward = async id => {
-    if (!forwards.delete(id)) return;
-    try { await window.desktopBridge.preview.stopPortForward(id, config.probePort); } catch { /* the app stops it when it quits */ }
-  };
-  const startForward = async id => {
-    const preview = window.desktopBridge?.preview;
-    if (!preview?.forwardPort) throw new Error("port forwarding needs the desktop app");
-    let known = [];
-    try { known = await preview.listPortForwards(); } catch { /* then the forward counts as the script's own */ }
-    if (!known.some(({ environmentId, remotePort }) => environmentId === id && remotePort === config.probePort)) forwards.add(id);
-    return (await preview.forwardPort(id, config.probePort)).localPort;
-  };
-  const forwardPort = async id => {
-    if (!starting.has(id)) {
-      // Starting can outlast the window: the forward is then stopped as soon as it is there.
-      starting.set(id, startForward(id).finally(() => {
-        starting.delete(id);
-        if (!view) stopForward(id);
-      }));
-    }
-    let localPort;
-    try { localPort = await starting.get(id); }
-    // The app's main process hands its errors over as "Error invoking remote method '<name>': <Type>Error: <text>".
-    catch (error) { throw new Error(String(error?.message ?? error).replace(/^Error invoking remote method '[^']*':\s*(\w*Error:\s*)?/, "")); }
-    const get = mode => window.fetch("http://127.0.0.1:" + localPort + "/", { mode, cache: "no-store", credentials: "omit", signal: window.AbortSignal.timeout(limit) });
-    try { return "OK, HTTP " + (await get("cors")).status; }
-    catch (error) {
-      // Without a CORS header the page may not see the answer, but it can still learn that there was one.
-      const answered = await get("no-cors").then(() => true, () => false);
-      return answered ? "the port answered, but without a CORS header, so its HTTP status is hidden from the page"
-        : "no HTTP answer through the forwarded port (" + error.message + ")";
-    }
+  const readHost = async connection => {
+    const exit = await request(connection, "server.getHostResources", {});
+    if (exit._tag !== "Success") throw new Error(failure(exit));
+    return exit.value;
   };
 
   // --- The window ---
@@ -300,7 +252,7 @@ function widgets(window, config) {
     const list = element("dl", { style: "display:grid;grid-template-columns:110px 1fr;gap:2px 12px;margin:4px 0 12px" });
     const node = element("section", { "data-widgets-environment": id ?? "" },
       element("h3", { text: id ? label + " (" + id + ")" : connection.host, style: "margin:0;font-size:14px;font-weight:600;overflow-wrap:anywhere" }), list);
-    return { node, file: row(list, "File read"), port: row(list, "Port forward") };
+    return { node, figures: row(list, "Server figures") };
   };
   const refresh = () => {
     const current = view;
@@ -308,11 +260,8 @@ function widgets(window, config) {
     for (const connection of environments()) {
       const key = connection.environment?.id ?? connection;
       sections.set(key, view.sections.get(key) ?? section(connection));
-      const { file, port } = sections.get(key);
-      const show = (cell, answer) => answer.catch(error => error?.message ?? String(error)).then(text => { if (view === current) cell.textContent = text; });
-      show(file, readFiles(connection));
-      const id = connection.environment?.id;
-      show(port, id ? inTime(forwardPort(id)) : Promise.resolve("the server has not named its environment yet"));
+      const { figures } = sections.get(key);
+      readHost(connection).then(() => "OK", error => error?.message ?? String(error)).then(text => { if (view === current) figures.textContent = text; });
     }
     view.sections = sections;
     view.body.replaceChildren(...sections.size ? [...sections.values()].map(({ node }) => node) : [element("p", { text: "The app is connected to no environment." })]);
@@ -323,7 +272,6 @@ function widgets(window, config) {
     window.clearInterval(view.timer);
     view.dialog.remove();
     view = undefined;
-    for (const id of forwards) if (!starting.has(id)) stopForward(id);
   };
   const showAppVersion = async (cell, versions) => {
     const { currentVersion } = await window.desktopBridge.getUpdateState();
@@ -395,27 +343,21 @@ function widgets(window, config) {
   place();
 }
 
-const usage = `Usage: node t3-widgets.mjs install [--app <path>] [--out <folder>] [--probe-port <port>]
+const usage = `Usage: node t3-widgets.mjs install [--app <path>] [--out <folder>]
 
-  --app         the installed T3 Code desktop app, when it is not at its default place
-  --out         the folder to write, by default t3-widgets-frontend in your home folder
-  --probe-port  the server port the "Port forward" row asks for, by default 3773`;
+  --app  the installed T3 Code desktop app, when it is not at its default place
+  --out  the folder to write, by default t3-widgets-frontend in your home folder`;
 
 export function parseArguments([command, ...rest]) {
   const refuse = message => { throw new Error(message + "\n\n" + usage); };
   if (command !== "install") refuse(command === undefined ? "Name the command: install" : "Unknown command: " + command);
-  const names = { "--app": "app", "--out": "out", "--probe-port": "probePort" };
+  const names = { "--app": "app", "--out": "out" };
   const options = {};
   for (let index = 0; index < rest.length; index += 2) {
     const [option, value] = [rest[index], rest[index + 1]];
     if (!Object.hasOwn(names, option)) refuse("Unknown option: " + option);
     if (!value) refuse(option + " needs a value");
     options[names[option]] = value;
-  }
-  if (options.probePort !== undefined) {
-    const port = /^\d{1,5}$/.test(options.probePort) ? Number(options.probePort) : 0;
-    if (port < 1 || port > 65535) refuse("--probe-port must be a port number from 1 to 65535, not " + options.probePort);
-    options.probePort = port;
   }
   return options;
 }

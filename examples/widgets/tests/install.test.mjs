@@ -122,23 +122,26 @@ test("the app is searched at the installers' default places, on Windows and on m
   assert.throws(() => findApp(undefined, { platform: "linux", env: {}, home: root }), /--app/);
 });
 
-test("--probe-port reaches the script, and a wrong option or port is refused with a message", async t => {
+test("a wrong command or option is refused with a message, --probe-port among them", async t => {
   const root = temporary(t);
   const { app: path } = await app(root, client);
-  const script = out => readFileSync(join(out, "t3-widgets.js"), "utf8");
-  assert.equal(run(root, "install", "--app", path, "--out", join(root, "a")).status, 0);
-  assert.match(script(join(root, "a")), /"probePort":3773\b/);
-  assert.equal(run(root, "install", "--app", path, "--out", join(root, "b"), "--probe-port", "8080").status, 0);
-  assert.match(script(join(root, "b")), /"probePort":8080\b/);
   for (const [args, message] of [
     [["install", "--other"], /--other/], [["install", "--out"], /--out/], [["install", "stray"], /stray/], [["remove"], /remove/], [[], /install/],
-    ...["0", "65536", "80.5", "port", "", "-1", "1e3"].map(port => [["install", "--probe-port", port], /--probe-port/]),
+    [["install", "--app", path, "--out", join(root, "out"), "--probe-port", "8080"], /Unknown option: --probe-port/],
   ]) {
     assert.throws(() => parseArguments(args), message, args.join(" "));
     const result = run(root, ...args);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, message);
   }
+  assert.throws(() => tree(join(root, "out")));
+});
+
+test("the script names no plugin and forwards no port", async t => {
+  const root = temporary(t);
+  const { app: path } = await app(root, client);
+  install({ app: path, out: join(root, "out") });
+  assert.doesNotMatch(readFileSync(join(root, "out", "t3-widgets.js"), "utf8"), /local-sandbox|forwardPort|probePort/);
 });
 
 test("index.html gains exactly one line: a plain script tag in the head before the app's first script", async t => {

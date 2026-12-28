@@ -43,21 +43,21 @@ export class FakeSocket extends EventTarget {
 }
 
 /** Runs the installed script, exactly as it is written to t3-widgets.js, on a fixture page. */
-export function openPage({ fixture = "sidebar", desktopBridge, fetch = () => Promise.reject(new TypeError("Failed to fetch")), clock = fakeClock(), WebSocket = FakeSocket, probePort = 3773, appVersion = "0.1.18", prepare = () => {} } = {}) {
+export function openPage({ fixture = "sidebar", desktopBridge, clock = fakeClock(), WebSocket = FakeSocket, appVersion = "0.1.18", prepare = () => {} } = {}) {
   const { document, MutationObserver } = parseHTML(readFileSync(new URL("fixtures/" + fixture + ".html", import.meta.url), "utf8"));
   prepare(document);
   const window = {
-    document, MutationObserver, desktopBridge, fetch, WebSocket, URL, AbortSignal,
+    document, MutationObserver, desktopBridge, WebSocket, URL,
     setTimeout: clock.setTimeout, setInterval: clock.setInterval, clearTimeout: clock.clear, clearInterval: clock.clear,
     addEventListener() {}, removeEventListener() {},
   };
-  runInNewContext(browserScript({ probePort, appVersion }), { window });
+  runInNewContext(browserScript({ appVersion }), { window });
   const item = () => document.querySelector('button[aria-label="Widgets"]');
   return {
     window, document, clock, item,
     dialog: () => document.querySelector('[role="dialog"]'),
     open: async () => { item().click(); await settle(); },
-    /** The rows of each environment, as the window shows them: {heading, "File read", "Port forward"}. */
+    /** The rows of each environment, as the window shows them: {heading, "Server figures"}. */
     rows: () => [...document.querySelectorAll("[data-widgets-environment]")].map(section => ({
       heading: section.querySelector("h3").textContent,
       ...Object.fromEntries([...section.querySelectorAll("dt")].map(name => [name.textContent, name.nextElementSibling.textContent])),
