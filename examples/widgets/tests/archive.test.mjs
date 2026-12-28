@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { openArchive } from "../desktop/t3-panels.mjs";
+import { openArchive } from "../desktop/t3-widgets.mjs";
 import { app, inner, temporary } from "./harness.mjs";
 
 const client = {

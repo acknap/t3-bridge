@@ -6,7 +6,7 @@ import { createPackageWithOptions } from "@electron/asar";
 export const inner = "apps/server/dist/client/";
 
 export function temporary(t) {
-  const folder = mkdtempSync(join(tmpdir(), "desktop-panels-test-"));
+  const folder = mkdtempSync(join(tmpdir(), "widgets-test-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   return folder;
 }

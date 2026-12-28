@@ -102,7 +102,7 @@ test("the window shows the three versions, and the notice only when the app is n
     const page = openPage({ desktopBridge: fakeBridge({ version }), appVersion: "0.1.18" });
     await settle();
     await page.open();
-    const shown = Object.fromEntries([...page.dialog().querySelectorAll("[data-panels-versions] dt")].map(name => [name.textContent, name.nextElementSibling.textContent]));
+    const shown = Object.fromEntries([...page.dialog().querySelectorAll("[data-widgets-versions] dt")].map(name => [name.textContent, name.nextElementSibling.textContent]));
     assert.deepEqual(shown, { "App version": version, "Script version": "0.1.0", "App version at install": "0.1.18" });
     assert.equal([...page.dialog().querySelectorAll("p")].some(({ textContent }) => textContent === notice), updated);
   }

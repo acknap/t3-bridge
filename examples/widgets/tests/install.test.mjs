@@ -3,10 +3,10 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { findApp, install, parseArguments } from "../desktop/t3-panels.mjs";
+import { findApp, install, parseArguments } from "../desktop/t3-widgets.mjs";
 import { app, put, temporary, tree } from "./harness.mjs";
 
-const command = resolve("examples/desktop-panels/desktop/t3-panels.mjs");
+const command = resolve("examples/widgets/desktop/t3-widgets.mjs");
 // Shaped like the index.html of the v0.1.18 client: an inline script first, then the app's module, then one in the body.
 const index = `<!doctype html>
 <html lang="en">
@@ -44,19 +44,19 @@ test("a first install writes the client, the script and a record, into a missing
     assert.ok(result.stdout.includes(out));
     assert.match(result.stdout, /View → Use Custom Frontend…/);
     const written = tree(out);
-    assert.deepEqual(Object.keys(written).sort(), [...Object.keys(client), "t3-panels.js", ".t3-panels.json"].sort());
+    assert.deepEqual(Object.keys(written).sort(), [...Object.keys(client), "t3-widgets.js", ".t3-widgets.json"].sort());
     for (const name of Object.keys(client)) if (name !== "index.html") assert.equal(written[name].toString(), client[name]);
-    const record = JSON.parse(written[".t3-panels.json"]);
+    const record = JSON.parse(written[".t3-widgets.json"]);
     assert.equal(record.appVersion, "0.1.18");
-    assert.deepEqual(record.files, Object.keys(written).filter(name => name !== ".t3-panels.json").sort());
+    assert.deepEqual(record.files, Object.keys(written).filter(name => name !== ".t3-widgets.json").sort());
   }
 });
 
-test("without --out the folder is t3-panels-frontend in the home folder", async t => {
+test("without --out the folder is t3-widgets-frontend in the home folder", async t => {
   const root = temporary(t);
   const { app: path } = await app(root, client);
   assert.equal(run(root, "install", "--app", path).status, 0);
-  assert.ok(tree(join(root, "t3-panels-frontend"))["index.html"]);
+  assert.ok(tree(join(root, "t3-widgets-frontend"))["index.html"]);
 });
 
 test("a second install replaces the files, writes index.html after every other file, and only then deletes the stale one", async t => {
@@ -79,11 +79,11 @@ test("a second install replaces the files, writes index.html after every other f
   assert.equal(written["assets/new-2.js"].toString(), "new");
   assert.equal(written["assets/old-1.js"], undefined);
   assert.equal(written["added-by-hand.txt"].toString(), "kept");
-  assert.equal(JSON.parse(written[".t3-panels.json"]).appVersion, "0.1.19");
-  assert.equal(written["index.html"].toString().split("t3-panels.js").length, 2);
+  assert.equal(JSON.parse(written[".t3-widgets.json"]).appVersion, "0.1.19");
+  assert.equal(written["index.html"].toString().split("t3-widgets.js").length, 2);
 });
 
-test("a non-empty folder without .t3-panels.json is refused and stays as it was", async t => {
+test("a non-empty folder without .t3-widgets.json is refused and stays as it was", async t => {
   const root = temporary(t);
   const { app: path } = await app(root, client);
   const out = join(root, "foreign");
@@ -125,7 +125,7 @@ test("the app is searched at the installers' default places, on Windows and on m
 test("--probe-port reaches the script, and a wrong option or port is refused with a message", async t => {
   const root = temporary(t);
   const { app: path } = await app(root, client);
-  const script = out => readFileSync(join(out, "t3-panels.js"), "utf8");
+  const script = out => readFileSync(join(out, "t3-widgets.js"), "utf8");
   assert.equal(run(root, "install", "--app", path, "--out", join(root, "a")).status, 0);
   assert.match(script(join(root, "a")), /"probePort":3773\b/);
   assert.equal(run(root, "install", "--app", path, "--out", join(root, "b"), "--probe-port", "8080").status, 0);
@@ -150,8 +150,8 @@ test("index.html gains exactly one line: a plain script tag in the head before t
     install({ app: path, out });
     const end = name === "lf" ? "\n" : "\r\n";
     const before = source.split(end), after = readFileSync(join(out, "index.html"), "utf8").split(end);
-    const at = after.findIndex(line => line.includes("t3-panels.js"));
-    assert.equal(after[at].trim(), '<script src="/t3-panels.js"></script>');
+    const at = after.findIndex(line => line.includes("t3-widgets.js"));
+    assert.equal(after[at].trim(), '<script src="/t3-widgets.js"></script>');
     assert.equal(at, before.findIndex(line => line.includes("<script")));
     assert.deepEqual(after.toSpliced(at, 1), before);
   }

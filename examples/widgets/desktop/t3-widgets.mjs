@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Adds a "Panels" window to a copy of the T3 Code desktop app's own interface. Unofficial, not affiliated with T3 Code.
-// One file without dependencies, for Node.js 20 or later:  node t3-panels.mjs install
+// Adds a "Widgets" window to a copy of the T3 Code desktop app's own interface. Unofficial, not affiliated with T3 Code.
+// One file without dependencies, for Node.js 20 or later:  node t3-widgets.mjs install
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -8,8 +8,8 @@ import { pathToFileURL } from "node:url";
 
 export const scriptVersion = "0.1.0";
 const clientFolder = "apps/server/dist/client/";
-const scriptName = "t3-panels.js";
-const recordName = ".t3-panels.json";
+const scriptName = "t3-widgets.js";
+const recordName = ".t3-widgets.json";
 
 /** Reads `length` bytes at `position`, or as many as the file holds. */
 function readAt(file, length, position) {
@@ -96,7 +96,7 @@ function addScript(html) {
 }
 
 /** Copies the app's web client with the script added into `out`; returns the folder and the app's version. */
-export function install({ app, out = join(homedir(), "t3-panels-frontend"), probePort = 3773 } = {}, {
+export function install({ app, out = join(homedir(), "t3-widgets-frontend"), probePort = 3773 } = {}, {
   write = writeFileSync, remove = path => rmSync(path, { force: true }),
 } = {}) {
   const folder = resolve(out);
@@ -133,9 +133,9 @@ export function install({ app, out = join(homedir(), "t3-panels-frontend"), prob
   return { folder, appVersion };
 }
 
-/** The text of t3-panels.js: the function below, called in the page with what was known at install. */
+/** The text of t3-widgets.js: the function below, called in the page with what was known at install. */
 export function browserScript({ probePort, appVersion }) {
-  return "// Made by t3-panels.mjs; unofficial, not part of T3 Code.\n\"use strict\";\n(" + panels + ")(window, "
+  return "// Made by t3-widgets.mjs; unofficial, not part of T3 Code.\n\"use strict\";\n(" + widgets + ")(window, "
     + JSON.stringify({ probePort, installedAppVersion: appVersion, scriptVersion }) + ");\n";
 }
 
@@ -143,7 +143,7 @@ export function browserScript({ probePort, appVersion }) {
  * Runs in the app's page, as source text: it uses nothing from outside itself. Nothing it does may stop the app, so every
  * entry point (at load, from the observer, from an event or a timer) goes through `quietly`.
  */
-function panels(window, config) {
+function widgets(window, config) {
   const { document } = window;
   const quietly = work => (...values) => { try { return work(...values); } catch { return undefined; } };
 
@@ -166,7 +166,7 @@ function panels(window, config) {
   // --- The app's connections ---
   // The app opens one WebSocket per environment and speaks JSON on it. The script sends its own requests on that socket.
   // Its listener comes before the app's, so it can keep the replies to its own requests from the app.
-  const ownIds = "t3-panels-" + Math.random().toString(36).slice(2) + "-"; // the app's ids are numbers
+  const ownIds = "t3-widgets-" + Math.random().toString(36).slice(2) + "-"; // the app's ids are numbers
   let requests = 0;
   const connections = new Set();
   const watch = (socket, url) => {
@@ -298,7 +298,7 @@ function panels(window, config) {
   const section = connection => {
     const { id, label } = connection.environment ?? {};
     const list = element("dl", { style: "display:grid;grid-template-columns:110px 1fr;gap:2px 12px;margin:4px 0 12px" });
-    const node = element("section", { "data-panels-environment": id ?? "" },
+    const node = element("section", { "data-widgets-environment": id ?? "" },
       element("h3", { text: id ? label + " (" + id + ")" : connection.host, style: "margin:0;font-size:14px;font-weight:600;overflow-wrap:anywhere" }), list);
     return { node, file: row(list, "File read"), port: row(list, "Port forward") };
   };
@@ -335,16 +335,16 @@ function panels(window, config) {
   const open = () => {
     if (view) return;
     const button = element("button", { type: "button", "aria-label": "Close", text: "✕", style: "border:0;background:none;color:inherit;font-size:16px;cursor:pointer;padding:4px 8px" });
-    const versions = element("dl", { "data-panels-versions": "", style: "display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:0 0 12px" });
+    const versions = element("dl", { "data-widgets-versions": "", style: "display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:0 0 12px" });
     const appVersion = row(versions, "App version");
     row(versions, "Script version").textContent = config.scriptVersion;
     row(versions, "App version at install").textContent = config.installedAppVersion;
     const body = element("div");
     const dialog = element("div", {
-      role: "dialog", "aria-label": "Panels",
+      role: "dialog", "aria-label": "Widgets",
       style: "position:fixed;top:10vh;left:50%;transform:translateX(-50%);z-index:2147483000;box-sizing:border-box;width:min(640px,calc(100vw - 32px));max-height:80vh;overflow:auto;padding:16px 20px;border:1px solid var(--border,#8884);border-radius:12px;background:var(--popover,#fff);color:var(--popover-foreground,#111);box-shadow:0 16px 48px #0006;font-size:14px;line-height:1.5;-webkit-app-region:no-drag;user-select:text",
     }, element("header", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" },
-      element("h2", { text: "Panels", style: "margin:0;font-size:16px;font-weight:600" }), button), versions, body);
+      element("h2", { text: "Widgets", style: "margin:0;font-size:16px;font-weight:600" }), button), versions, body);
     const onKey = quietly(event => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
@@ -369,8 +369,8 @@ function panels(window, config) {
       return made;
     };
     const button = like(usage.querySelector("button"), "button");
-    button.setAttribute("aria-label", "Panels");
-    button.setAttribute("title", "Panels");
+    button.setAttribute("aria-label", "Widgets");
+    button.setAttribute("title", "Widgets");
     const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     for (const [key, value] of Object.entries({ width: 24, height: 24, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "aria-hidden": true })) icon.setAttribute(key, value);
     for (const d of ["M4 4h7v16H4z", "M15 4h5v6h-5z", "M15 14h5v6h-5z"]) {
@@ -395,10 +395,10 @@ function panels(window, config) {
   place();
 }
 
-const usage = `Usage: node t3-panels.mjs install [--app <path>] [--out <folder>] [--probe-port <port>]
+const usage = `Usage: node t3-widgets.mjs install [--app <path>] [--out <folder>] [--probe-port <port>]
 
   --app         the installed T3 Code desktop app, when it is not at its default place
-  --out         the folder to write, by default t3-panels-frontend in your home folder
+  --out         the folder to write, by default t3-widgets-frontend in your home folder
   --probe-port  the server port the "Port forward" row asks for, by default 3773`;
 
 export function parseArguments([command, ...rest]) {
@@ -423,10 +423,10 @@ export function parseArguments([command, ...rest]) {
 if (process.argv[1] && existsSync(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   try {
     const { folder, appVersion } = install(parseArguments(process.argv.slice(2)));
-    console.log("Copied the interface of T3 Code " + appVersion + " with the Panels script to\n\n    " + folder
+    console.log("Copied the interface of T3 Code " + appVersion + " with the Widgets script to\n\n    " + folder
       + "\n\nNext: in T3 Code choose View → Use Custom Frontend… and enter that folder. (On Windows press Alt to show the menu.)");
   } catch (error) {
-    console.error("t3-panels: " + error.message);
+    console.error("t3-widgets: " + error.message);
     process.exitCode = 1;
   }
 }

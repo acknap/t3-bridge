@@ -4,10 +4,10 @@ import { openPage, settle } from "./page.mjs";
 
 const labels = document => [...document.querySelectorAll('[data-sidebar="menu-item"] button')].map(button => button.getAttribute("aria-label") ?? button.textContent);
 
-test("Panels is the next item after Usage, once, also after further changes and after the sidebar is rendered again", async () => {
+test("Widgets is the next item after Usage, once, also after further changes and after the sidebar is rendered again", async () => {
   const { document } = openPage();
   await settle();
-  const expected = ["Settings", "Usage", "Panels", "Wrapped 2026"];
+  const expected = ["Settings", "Usage", "Widgets", "Wrapped 2026"];
   assert.deepEqual(labels(document), expected);
   const usage = document.querySelector('[aria-label="Usage"]').closest("li");
   const item = usage.nextElementSibling;
@@ -31,18 +31,18 @@ test("Panels is the next item after Usage, once, also after further changes and 
 test("the Usage item is found by its icon when the app runs in another language", async () => {
   const { document } = openPage({ prepare: document => document.querySelector('[aria-label="Usage"]').setAttribute("aria-label", "Nutzung") });
   await settle();
-  assert.deepEqual(labels(document), ["Settings", "Nutzung", "Panels", "Wrapped 2026"]);
+  assert.deepEqual(labels(document), ["Settings", "Nutzung", "Widgets", "Wrapped 2026"]);
 });
 
-test("the item opens a window titled Panels, once, and its close button removes it", async () => {
+test("the item opens a window titled Widgets, once, and its close button removes it", async () => {
   const page = openPage();
   await settle();
   assert.equal(page.dialog(), null);
   await page.open();
   await page.open();
   assert.equal(page.document.querySelectorAll('[role="dialog"]').length, 1);
-  assert.equal(page.dialog().getAttribute("aria-label"), "Panels");
-  assert.equal(page.dialog().querySelector("h2").textContent, "Panels");
+  assert.equal(page.dialog().getAttribute("aria-label"), "Widgets");
+  assert.equal(page.dialog().querySelector("h2").textContent, "Widgets");
   page.dialog().querySelector('button[aria-label="Close"]').click();
   assert.equal(page.dialog(), null);
   assert.equal(page.clock.timers.size, 0);

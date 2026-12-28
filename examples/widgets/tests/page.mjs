@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { parseHTML } from "linkedom";
-import { browserScript } from "../desktop/t3-panels.mjs";
+import { browserScript } from "../desktop/t3-widgets.mjs";
 
 export const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
@@ -42,7 +42,7 @@ export class FakeSocket extends EventTarget {
   close() { this.readyState = 3; this.dispatchEvent(new Event("close")); }
 }
 
-/** Runs the installed script, exactly as it is written to t3-panels.js, on a fixture page. */
+/** Runs the installed script, exactly as it is written to t3-widgets.js, on a fixture page. */
 export function openPage({ fixture = "sidebar", desktopBridge, fetch = () => Promise.reject(new TypeError("Failed to fetch")), clock = fakeClock(), WebSocket = FakeSocket, probePort = 3773, appVersion = "0.1.18", prepare = () => {} } = {}) {
   const { document, MutationObserver } = parseHTML(readFileSync(new URL("fixtures/" + fixture + ".html", import.meta.url), "utf8"));
   prepare(document);
@@ -52,13 +52,13 @@ export function openPage({ fixture = "sidebar", desktopBridge, fetch = () => Pro
     addEventListener() {}, removeEventListener() {},
   };
   runInNewContext(browserScript({ probePort, appVersion }), { window });
-  const item = () => document.querySelector('button[aria-label="Panels"]');
+  const item = () => document.querySelector('button[aria-label="Widgets"]');
   return {
     window, document, clock, item,
     dialog: () => document.querySelector('[role="dialog"]'),
     open: async () => { item().click(); await settle(); },
     /** The rows of each environment, as the window shows them: {heading, "File read", "Port forward"}. */
-    rows: () => [...document.querySelectorAll("[data-panels-environment]")].map(section => ({
+    rows: () => [...document.querySelectorAll("[data-widgets-environment]")].map(section => ({
       heading: section.querySelector("h3").textContent,
       ...Object.fromEntries([...section.querySelectorAll("dt")].map(name => [name.textContent, name.nextElementSibling.textContent])),
     })),

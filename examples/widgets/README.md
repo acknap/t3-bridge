@@ -1,10 +1,10 @@
-# desktop-panels
+# widgets
 
-**A trial: one more window, `Panels`, in the T3 Code desktop app. It shows whether live data from your server reaches the desktop, by two different ways.**
+**A trial: one more window, `Widgets`, in the T3 Code desktop app. It shows whether live data from your server reaches the desktop, by two different ways.**
 
 Unofficial. This plugin is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. It changes only a copy of the interface of your own installed app, never the app itself, and it uses no T3 Code logo.
 
-The plugin has no command and no skill for agents, so there is nothing to enable on the server. You run one file on the computer with the desktop app: [`desktop/t3-panels.mjs`](desktop/t3-panels.mjs).
+The plugin has no command and no skill for agents, so there is nothing to enable on the server. You run one file on the computer with the desktop app: [`desktop/t3-widgets.mjs`](desktop/t3-widgets.mjs).
 
 ## Requirements
 
@@ -13,11 +13,11 @@ The plugin has no command and no skill for agents, so there is nothing to enable
 
 ## Install
 
-1. Download `t3-panels.mjs` to the computer with the desktop app and run it there:
+1. Download `t3-widgets.mjs` to the computer with the desktop app and run it there:
 
-       node t3-panels.mjs install
+       node t3-widgets.mjs install
 
-   It copies the interface out of the installed app into the folder `t3-panels-frontend` in your home folder, adds its script to that copy, and prints the folder.
+   It copies the interface out of the installed app into the folder `t3-widgets-frontend` in your home folder, adds its script to that copy, and prints the folder.
 
 2. In T3 Code choose **View → Use Custom Frontend…**, enter the printed folder and confirm. On Windows, press Alt to show the menu.
 
@@ -33,7 +33,7 @@ T3 Code warns that a custom frontend runs with the app's permissions. That holds
 
 ## The window
 
-The `Panels` button is next to `Usage` at the bottom of the sidebar. If you have hidden `Usage` there, `Panels` is not shown either. For each environment the app is connected to, the window has two rows. They are refreshed every 10 seconds while it is open.
+The `Widgets` button is next to `Usage` at the bottom of the sidebar. If you have hidden `Usage` there, `Widgets` is not shown either. For each environment the app is connected to, the window has two rows. They are refreshed every 10 seconds while it is open.
 
 - **File read** sends two requests over the connection the app already has: one lists the folder `~/.t3-bridge/data/local-sandbox/runs` on the server, the other asks T3 Code for the server's own figures (`server.getHostResources`). The script sends no other request to the server and reads no other path there. The row shows `OK` with the number of sandbox records, the CPU use and the free memory, `t3-bridge not found` when the folder does not exist, or the error.
 - **Port forward** asks the app to forward the probe port of the server to this computer and requests `/` there over HTTP. The row shows `OK` with the HTTP status, or why it failed. The forward ends when you close the window.

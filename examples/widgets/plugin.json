@@ -1,0 +1,6 @@
+{
+  "apiVersion": 1,
+  "id": "widgets",
+  "version": "0.1.0",
+  "description": "Trial: a Widgets window in a copy of the T3 Code desktop app's own interface; it adds no command and no skill"
+}
