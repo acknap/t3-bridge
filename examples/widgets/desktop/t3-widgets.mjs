@@ -303,7 +303,7 @@ function widgets(window, config) {
       const before = server.pages.get(id);
       const manifest = await content(dir + "/page/page.json", 2 ** 20, "1 MiB", text => checkManifest(parse(text)), before?.manifest);
       if (!manifest) return;
-      const data = {};
+      const data = Object.create(null);
       const [html] = await Promise.all([
         full || before === undefined ? content(dir + "/page/page.html", 2 ** 18, "256 KiB", text => ({ text }), before?.html) : before.html,
         ...full ? manifest.names.map(async name => {
@@ -597,7 +597,7 @@ const places = home => {
 };
 const escapeXml = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 /** Text as Windows' own tools read it with every character: UTF-16 with its mark. */
-const utf16 = text => Buffer.from("﻿" + text, "utf16le");
+const utf16 = text => Buffer.from("\ufeff" + text, "utf16le");
 
 /** Starts a console program without a window, for Windows Script Host, whose own programs have none. */
 const launcher = `// Made by t3-widgets.mjs. Starts a program without a window: run-hidden.js <program> <argument>...

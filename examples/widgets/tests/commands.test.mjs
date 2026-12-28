@@ -130,7 +130,7 @@ test("Windows: install registers the task for the current user, starts it once t
   await until(fake.ended);
   const { xml, bytes, all } = fake.task();
   assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xfe]); // UTF-16 with its mark, as the text's first line says
-  assert.match(xml, /^﻿<\?xml version="1\.0" encoding="UTF-16"\?>/);
+  assert.match(xml, /^\ufeff<\?xml version="1\.0" encoding="UTF-16"\?>/);
   assert.deepEqual(all("LogonTrigger > UserId"), ["PLACE\\user"]);
   assert.deepEqual(all("Principal > UserId"), ["PLACE\\user"]);
   assert.deepEqual(all("LogonType"), ["InteractiveToken"]);
