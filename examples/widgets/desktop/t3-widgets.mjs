@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Adds the pages of enabled bridge plugins to a copy of the T3 Code desktop app's own interface. Unofficial, not affiliated with T3 Code.
 // One file without dependencies, for Node.js 20 or later:  node t3-widgets.mjs install
+import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const scriptVersion = "0.2.0";
 const clientFolder = "apps/server/dist/client/";
@@ -95,12 +97,13 @@ function addScript(html) {
     : html.slice(0, at) + tag + (html.includes("\r\n") ? "\r\n" : "\n") + indent + html.slice(at);
 }
 
-/** Copies the app's web client with the script added into `out`; returns the folder and the app's version. */
-export function install({ app, out = join(homedir(), "t3-widgets-frontend") } = {}, {
-  write = writeFileSync, remove = path => rmSync(path, { force: true }),
-} = {}) {
+/** The version of the app that an archive belongs to. */
+const versionOf = archive => JSON.parse(openArchive(archive).read("package.json").toString("utf8")).version;
+
+/** Copies the app's web client with the script added into the folder `out`; returns the app's version. */
+export function build({ app, out }, { write = writeFileSync, remove = path => rmSync(path, { force: true }), ...system } = {}) {
   const folder = resolve(out);
-  const archive = openArchive(findApp(app));
+  const archive = openArchive(findApp(app, system));
   const names = [...archive.files.keys()].filter(path => path.startsWith(clientFolder)).map(path => path.slice(clientFolder.length));
   if (!names.includes("index.html") || !archive.files.has("package.json")) throw new Error("The app's archive holds no web client at " + clientFolder);
   const { version: appVersion } = JSON.parse(archive.read("package.json").toString("utf8"));
@@ -108,10 +111,11 @@ export function install({ app, out = join(homedir(), "t3-widgets-frontend") } = 
   const index = Buffer.from(addScript(archive.read(clientFolder + "index.html").toString("latin1")), "latin1");
 
   const record = join(folder, recordName);
-  let previous = [];
+  let previous = [], previousVersion = null;
   if (existsSync(record)) {
-    const { files, removed } = JSON.parse(readFileSync(record, "utf8"));
+    const { files, removed, appVersion } = JSON.parse(readFileSync(record, "utf8"));
     previous = [...files, ...removed];
+    previousVersion = appVersion;
   } else if (existsSync(folder) && (!statSync(folder).isDirectory() || readdirSync(folder).length > 0)) {
     throw new Error(folder + " is not empty and was not made by this command (it has no " + recordName + "). Nothing was changed; choose another folder with --out.");
   }
@@ -123,14 +127,17 @@ export function install({ app, out = join(homedir(), "t3-widgets-frontend") } = 
     mkdirSync(dirname(path), { recursive: true });
     write(path, content);
   };
-  // The record comes first, so that a run that stopped half-way can be repeated; index.html comes last, because the
-  // app reloads when it changes; the files only the previous page needed go after that.
-  put(recordName, JSON.stringify({ appVersion, scriptVersion, files, removed }, null, 2) + "\n");
+  // The record comes first, so that a run that stopped half-way can be repeated, and names the new version only when the
+  // files are there, so that `refresh` does repeat it; index.html comes last, because the app reloads when it changes;
+  // the files only the previous page needed go after that.
+  const note = appVersion => put(recordName, JSON.stringify({ appVersion, scriptVersion, files, removed }, null, 2) + "\n");
+  note(previousVersion);
   for (const name of names) if (name !== "index.html") put(name, archive.read(clientFolder + name));
   put(scriptName, browserScript({ appVersion }));
+  note(appVersion);
   put("index.html", index);
   for (const name of removed) remove(join(folder, ...name.split("/")));
-  return { folder, appVersion };
+  return { appVersion };
 }
 
 /** The text of t3-widgets.js: the function below, called in the page with what was known at install. */
@@ -576,15 +583,154 @@ function widgets(window, config) {
   quietly(schedule)();
 }
 
-const usage = `Usage: node t3-widgets.mjs install [--app <path>] [--out <folder>]
+// --- The background task ---
+// It runs `refresh` of the copy in ~/.t3-widgets when the user logs in and every 30 minutes.
+const taskName = "T3 Widgets", agentName = "t3-widgets";
 
-  --app  the installed T3 Code desktop app, when it is not at its default place
-  --out  the folder to write, by default t3-widgets-frontend in your home folder`;
+/** The places of the command's own files in a home folder. */
+const places = home => {
+  const own = join(home, ".t3-widgets");
+  return {
+    own, copy: join(own, "t3-widgets.mjs"), options: join(own, "options.json"), launcher: join(own, "run-hidden.js"), check: join(own, "check.json"),
+    agent: join(home, "Library", "LaunchAgents", agentName + ".plist"),
+  };
+};
+const escapeXml = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+/** Text as Windows' own tools read it with every character: UTF-16 with its mark. */
+const utf16 = text => Buffer.from("﻿" + text, "utf16le");
+
+/** Starts a console program without a window, for Windows Script Host, whose own programs have none. */
+const launcher = `// Made by t3-widgets.mjs. Starts a program without a window: run-hidden.js <program> <argument>...
+var parts = [];
+for (var i = 0; i < WScript.Arguments.length; i++) parts.push('"' + WScript.Arguments(i) + '"');
+WScript.Quit(WScript.CreateObject("WScript.Shell").Run(parts.join(" "), 0, true));
+`;
+const windowsTask = (user, command) => `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Rebuilds the T3 Code frontend of t3-widgets after an update of the app. Remove it with: node t3-widgets.mjs uninstall</Description></RegistrationInfo>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>${escapeXml(user)}</UserId></LogonTrigger>
+    <TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-01-01T00:00:00</StartBoundary><Repetition><Interval>PT30M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
+  </Triggers>
+  <Principals><Principal id="Author"><UserId>${escapeXml(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>wscript.exe</Command><Arguments>${escapeXml("//B //Nologo //E:JScript " + command.map(part => '"' + part + '"').join(" "))}</Arguments></Exec></Actions>
+</Task>
+`;
+const launchAgent = command => `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${agentName}</string>
+  <key>ProgramArguments</key><array>${command.map(part => "<string>" + escapeXml(part) + "</string>").join("")}</array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>1800</integer>
+</dict>
+</plist>
+`;
+
+/** The operating system's scheduler: `set` makes the task or replaces it, `start` runs it once; undefined where there is none. */
+function scheduler({ platform, home, env, uid, pause }) {
+  const at = places(home);
+  const call = (program, ...args) => {
+    const { status, error, stdout, stderr } = spawnSync(program, args, { encoding: "utf8", env, windowsHide: true });
+    if (error) throw new Error(program + " could not be started (" + error.message + ")");
+    if (status !== 0) throw new Error(((stderr || stdout).trim() || "it gave no reason").replace(/\s+/g, " ") + " (" + program + " " + args[0] + ", status " + status + ")");
+  };
+  const succeeds = (...values) => { try { call(...values); return true; } catch { return false; } };
+  const command = [process.execPath, at.copy, "refresh"];
+  if (platform === "win32") {
+    const user = (env.USERDOMAIN ? env.USERDOMAIN + "\\" : "") + (env.USERNAME ?? userInfo().username);
+    const exists = () => succeeds("schtasks", "/Query", "/TN", taskName);
+    return {
+      async set() {
+        const file = join(at.own, "task.xml");
+        writeFileSync(at.launcher, launcher);
+        writeFileSync(file, utf16(windowsTask(user, [at.launcher, ...command])));
+        try { call("schtasks", "/Create", "/TN", taskName, "/XML", file, "/F"); } finally { rmSync(file, { force: true }); }
+      },
+      start: () => call("schtasks", "/Run", "/TN", taskName),
+      exists,
+      remove: () => { if (exists()) call("schtasks", "/Delete", "/TN", taskName, "/F"); },
+    };
+  }
+  if (platform === "darwin") {
+    const domain = "gui/" + uid, service = domain + "/" + agentName;
+    return {
+      async set() {
+        mkdirSync(dirname(at.agent), { recursive: true });
+        writeFileSync(at.agent, launchAgent(command));
+        succeeds("launchctl", "bootout", service);
+        // The former agent can still be on its way out, and launchctl then refuses the new one.
+        for (let tries = 1; ; tries++) {
+          try { return call("launchctl", "bootstrap", domain, at.agent); }
+          catch (error) { if (tries === 5) throw error; }
+          await sleep(pause);
+        }
+      },
+      start: () => call("launchctl", "kickstart", service),
+      exists: () => existsSync(at.agent) && succeeds("launchctl", "print", service),
+      remove: () => { succeeds("launchctl", "bootout", service); rmSync(at.agent, { force: true }); },
+    };
+  }
+}
+
+const readJson = path => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return undefined; } };
+
+/** Sets the task up and lets the scheduler run it once; returns why it did not work, or undefined. */
+async function proveTask(tasks, { home, limit }) {
+  const { check } = places(home);
+  // `refresh` answers in this file when it finds it. This process never answers itself, so an answer is the scheduler's run.
+  writeFileSync(check, "{}");
+  try {
+    await tasks.set();
+    let refused;
+    try { tasks.start(); } catch (error) { refused = error.message; } // the task may be running already, so wait all the same
+    for (const end = Date.now() + limit; Date.now() < end; await sleep(100)) {
+      const { result } = readJson(check) ?? {};
+      if (result) return result === "OK" ? undefined : result;
+    }
+    return refused ?? "the scheduler did not run the task within " + Math.round(limit / 1000) + " seconds";
+  } catch (error) {
+    return error.message;
+  } finally {
+    rmSync(check, { force: true });
+  }
+}
+
+/** Rebuilds the folder when the installed app is another version than the folder's, or the folder has no index.html. */
+function refresh({ home, platform, env }) {
+  const { options, own } = places(home);
+  const kept = readJson(options);
+  if (!kept?.out) throw new Error("Nothing is installed (" + own + " holds no options). Run the install command first.");
+  const found = versionOf(findApp(kept.app, { platform, env, home }));
+  if (found === readJson(join(kept.out, recordName))?.appVersion && existsSync(join(kept.out, "index.html"))) return "Nothing to do: " + kept.out + " was made from the installed T3 Code " + found + ".";
+  build(kept, { platform, env, home });
+  return "Rebuilt " + kept.out + " from T3 Code " + found + ".";
+}
+
+const usage = `Usage: node t3-widgets.mjs <command>
+
+  install [--app <path>] [--out <folder>]
+             make the frontend folder and set up the background task that keeps it up to date
+               --app  the installed T3 Code desktop app, when it is not at its default place
+               --out  the folder to write, by default t3-widgets-frontend in your home folder
+  refresh    rebuild the folder if T3 Code was updated since; the background task runs this
+  status     show the folder, the versions and whether the background task exists
+  uninstall  remove the background task and ~/.t3-widgets`;
 
 export function parseArguments([command, ...rest]) {
   const refuse = message => { throw new Error(message + "\n\n" + usage); };
-  if (command !== "install") refuse(command === undefined ? "Name the command: install" : "Unknown command: " + command);
-  const names = { "--app": "app", "--out": "out" };
+  if (!["install", "refresh", "status", "uninstall"].includes(command)) refuse(command === undefined ? "Name a command: install, refresh, status or uninstall" : "Unknown command: " + command);
+  const names = command === "install" ? { "--app": "app", "--out": "out" } : {};
   const options = {};
   for (let index = 0; index < rest.length; index += 2) {
     const [option, value] = [rest[index], rest[index + 1]];
@@ -592,16 +738,72 @@ export function parseArguments([command, ...rest]) {
     if (!value) refuse(option + " needs a value");
     options[names[option]] = value;
   }
-  return options;
+  return { command, options };
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
+const commands = {
+  async install(system, { app, out }) {
+    const { home, say } = system, at = places(home);
+    // Full paths, because the background task runs in another folder.
+    const options = { ...app !== undefined && { app: resolve(app) }, out: resolve(out ?? join(home, "t3-widgets-frontend")) };
+    const { appVersion } = build(options, system);
+    const self = readFileSync(fileURLToPath(import.meta.url));
+    mkdirSync(at.own, { recursive: true });
+    writeFileSync(at.copy, self);
+    writeFileSync(at.options, JSON.stringify(options, null, 2) + "\n");
+    say("Copied the interface of T3 Code " + appVersion + " with the added script to\n\n    " + options.out + "\n");
+    const tasks = scheduler(system);
+    if (tasks) {
+      say("A background task checks at every login and every 30 minutes whether T3 Code was updated, and then rebuilds that folder.\nTrying it now, which takes up to a minute.");
+      const failure = await proveTask(tasks, system);
+      say("Background refresh: " + (failure === undefined ? "works" : "failed: " + failure));
+    } else {
+      say("No background task is set up on " + (system.platform === "linux" ? "Linux" : system.platform) + ": run `node " + at.copy + " refresh` after each update of T3 Code.");
+    }
+    say("\nNext: in T3 Code choose View → Use Custom Frontend… and enter that folder. (On Windows press Alt to show the menu.)");
+  },
+  refresh(system) {
+    const { check } = places(system.home);
+    const answer = result => { if (existsSync(check)) writeFileSync(check, JSON.stringify({ result })); };
+    try {
+      system.say(refresh(system));
+      answer("OK");
+    } catch (error) {
+      answer(error.message);
+      throw error;
+    }
+  },
+  status(system) {
+    const { home, say } = system, kept = readJson(places(home).options);
+    let installed;
+    try { installed = versionOf(findApp(kept?.app, system)); } catch (error) { installed = "unknown. " + error.message; }
+    say("Output folder: " + (kept?.out ?? "none, nothing is installed"));
+    say("App version at install: " + ((kept && readJson(join(kept.out, recordName))?.appVersion) ?? "none"));
+    say("Installed app version: " + installed);
+    say("Background task: " + (scheduler(system)?.exists() ? "exists" : "none"));
+  },
+  uninstall(system) {
+    const { home, say } = system, { own, options } = places(home);
+    const out = readJson(options)?.out;
+    scheduler(system)?.remove();
+    rmSync(own, { recursive: true, force: true });
+    say("Removed the background task and " + own + ". Two steps are left to you:\n");
+    say("  1. In T3 Code choose View → Restore Bundled Frontend.");
+    say("  2. Then delete the folder " + (out ?? "that install printed") + ".");
+  },
+};
+
+/** Runs the command line; returns the exit status. */
+export async function main(args, system = {}) {
+  const complete = { platform: process.platform, env: process.env, home: homedir(), uid: process.getuid?.(), limit: 60_000, pause: 1_000, say: console.log, warn: console.error, ...system };
   try {
-    const { folder, appVersion } = install(parseArguments(process.argv.slice(2)));
-    console.log("Copied the interface of T3 Code " + appVersion + " with the Widgets script to\n\n    " + folder
-      + "\n\nNext: in T3 Code choose View → Use Custom Frontend… and enter that folder. (On Windows press Alt to show the menu.)");
+    const { command, options } = parseArguments(args);
+    await commands[command](complete, options);
+    return 0;
   } catch (error) {
-    console.error("t3-widgets: " + error.message);
-    process.exitCode = 1;
+    complete.warn("t3-widgets: " + error.message);
+    return 1;
   }
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) process.exitCode = await main(process.argv.slice(2));

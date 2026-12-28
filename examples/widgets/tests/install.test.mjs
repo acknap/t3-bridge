@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { findApp, install, parseArguments } from "../desktop/t3-widgets.mjs";
+import { build, findApp, parseArguments } from "../desktop/t3-widgets.mjs";
 import { app, put, temporary, tree } from "./harness.mjs";
 
 const command = resolve("examples/widgets/desktop/t3-widgets.mjs");
@@ -30,7 +30,8 @@ const client = { "index.html": index, "assets/index-DUCFexyl.js": "one", "assets
 /** Runs the command with a home folder of its own, on a machine where no app is installed. */
 function run(home, ...args) {
   return spawnSync(process.execPath, [command, ...args], {
-    encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "local"), ProgramFiles: join(home, "programs") },
+    // Without a PATH no scheduler of this computer can be called.
+    encoding: "utf8", env: { ...process.env, PATH: "", HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, "local"), ProgramFiles: join(home, "programs") },
   });
 }
 
@@ -63,12 +64,12 @@ test("a second install replaces the files, writes index.html after every other f
   const root = temporary(t);
   const out = join(root, "out");
   const first = await app(root, client);
-  install({ app: first.app, out });
+  build({ app: first.app, out });
   writeFileSync(join(out, "added-by-hand.txt"), "kept");
   const { "assets/old-1.js": _, ...kept } = client;
   const second = await app(root, { ...kept, "assets/index-DUCFexyl.js": "two", "assets/new-2.js": "new" }, { version: "0.1.19" });
   const steps = [];
-  install({ app: second.app, out }, {
+  build({ app: second.app, out }, {
     write: (path, content) => { steps.push("write " + path.slice(out.length + 1).replaceAll("\\", "/")); writeFileSync(path, content); },
     remove: path => { steps.push("remove " + path.slice(out.length + 1).replaceAll("\\", "/")); rmSync(path, { force: true }); },
   });
@@ -126,7 +127,7 @@ test("a wrong command or option is refused with a message, --probe-port among th
   const root = temporary(t);
   const { app: path } = await app(root, client);
   for (const [args, message] of [
-    [["install", "--other"], /--other/], [["install", "--out"], /--out/], [["install", "stray"], /stray/], [["remove"], /remove/], [[], /install/],
+    [["install", "--other"], /--other/], [["install", "--out"], /--out/], [["install", "stray"], /stray/], [["remove"], /Unknown command: remove/], [[], /install/],
     [["install", "--app", path, "--out", join(root, "out"), "--probe-port", "8080"], /Unknown option: --probe-port/],
   ]) {
     assert.throws(() => parseArguments(args), message, args.join(" "));
@@ -140,7 +141,7 @@ test("a wrong command or option is refused with a message, --probe-port among th
 test("the script names no plugin and forwards no port", async t => {
   const root = temporary(t);
   const { app: path } = await app(root, client);
-  install({ app: path, out: join(root, "out") });
+  build({ app: path, out: join(root, "out") });
   assert.doesNotMatch(readFileSync(join(root, "out", "t3-widgets.js"), "utf8"), /local-sandbox|forwardPort|probePort/);
 });
 
@@ -149,8 +150,8 @@ test("index.html gains exactly one line: a plain script tag in the head before t
   for (const [name, source] of Object.entries({ lf: index, crlf: index.replaceAll("\n", "\r\n") })) {
     const { app: path } = await app(root, { ...client, "index.html": source });
     const out = join(root, name);
-    install({ app: path, out });
-    install({ app: path, out });
+    build({ app: path, out });
+    build({ app: path, out });
     const end = name === "lf" ? "\n" : "\r\n";
     const before = source.split(end), after = readFileSync(join(out, "index.html"), "utf8").split(end);
     const at = after.findIndex(line => line.includes("t3-widgets.js"));
