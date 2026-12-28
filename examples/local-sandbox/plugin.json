@@ -21,7 +21,6 @@
   "config": {
     "image": { "type": "string", "description": "Docker image of new sandboxes; the host setup script builds the default one", "default": "t3-sandbox:latest" },
     "t3Port": { "type": "number", "description": "Loopback port of this machine's T3 server", "default": 3773 },
-    "usagePort": { "type": "number", "description": "Loopback port of the usage source that T3 reads", "default": 37731 },
     "passEnv": { "type": "string", "description": "Names of this machine's environment variables the provider process in the sandbox also gets, separated by commas or spaces; T3CODE_THREAD_ID always passes", "default": "" },
     "leaseSeconds": { "type": "number", "description": "Lifetime of a new sandbox, and the lifetime a renewal gives it, in seconds", "default": 3600 },
     "renewBelowSeconds": { "type": "number", "description": "A sandbox whose thread is running is renewed when at most this many seconds remain", "default": 900 },

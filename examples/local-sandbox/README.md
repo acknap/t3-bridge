@@ -9,7 +9,7 @@ The first enables the plugin. The second prepares the machine, for which it asks
 
 Or enable the plugin and ask an agent in a T3 chat to set up local-sandbox: it runs the same steps and asks you only for the secrets.
 
-At any time, this prints one line for Docker, the host setup, the image, the template and the [usage source](#the-usage-source), each `ok` or with the exact command that fixes it:
+At any time, this prints one line for Docker, the host setup, the image and the template, each `ok` or with the exact command that fixes it:
 
     ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs check
 
@@ -53,7 +53,6 @@ Members of the `docker` group can become root on this machine. That holds for yo
 | What | Where |
 | --- | --- |
 | The reaper: every 60 seconds, as your user, it deletes the sandboxes whose lease has run out | `t3-sandbox-reaper.timer` and `t3-sandbox-reaper.service` in `/etc/systemd/system` |
-| The [usage source](#the-usage-source): an always-running service, as your user, that tells T3 which sandboxes run | `t3-sandbox-usage.service` in `/etc/systemd/system`, and an entry in T3's settings |
 | The slice all sandboxes share: `CPUWeight=10`, `IOWeight=10`, `MemoryHigh` at the larger of RAM − 6 GiB and half the RAM, `MemoryMax` at the larger of RAM − 4 GiB and three quarters of it | `t3-sandbox.slice`, and `t3.slice.d/t3-sandbox.conf`: systemd puts this slice below `t3.slice`, which needs the same weights for them to count |
 | The firewall rules, applied at boot and whenever Docker starts | `t3-sandbox-firewall.service` and `/usr/local/lib/t3-sandbox/firewall.sh` |
 | A Docker network of its own | `t3-sandbox`, on the bridge `br-t3sandbox` |
@@ -156,14 +155,13 @@ In `$T3_BRIDGE_HOME/config.json`, by default `~/.t3-bridge/config.json`:
 | --- | --- | --- |
 | `image` | The Docker image of new sandboxes | `t3-sandbox:latest` |
 | `t3Port` | The loopback port of this machine's T3 | `3773` |
-| `usagePort` | The loopback port of the [usage source](#the-usage-source). After a change, run `host-setup.mjs install` again | `37731` |
 | `passEnv` | Names of environment variables of T3's provider process that the command in the sandbox also gets, separated by commas or spaces. `T3CODE_THREAD_ID` is always passed | empty |
 | `leaseSeconds` | The lifetime of a new sandbox, and the lifetime a renewal gives it | `3600` |
 | `renewBelowSeconds` | A sandbox is renewed when at most this many seconds remain and its thread is running | `900` |
 | `maxLifetimeSeconds` | The longest life of a sandbox after its creation | `43200` |
 | `dns` | The public DNS servers of the sandboxes. A sandbox cannot use this machine's resolver, because it cannot reach this machine | `1.1.1.1,8.8.8.8` |
 
-A change applies to sandboxes started after it, except `usagePort`.
+A change applies to sandboxes started after it.
 
 ## What a worker can reach
 
@@ -180,18 +178,11 @@ A sandbox lives for one hour. While a T3 thread bound to it is running, its rela
 
 `journalctl -u t3-sandbox-reaper.service` shows what the reaper did.
 
-## The usage source
-
-T3 shows every sandbox that is starting or running under Usage → Limits, in a section "Local sandboxes", with the time left on its lease: a fresh lease is unused, and at its deadline it is used up. `t3-sandbox-usage.service` serves these data at `http://127.0.0.1:37731/usage`, on this machine's loopback only, and T3 fetches them there. It holds ids, model names and deadlines, needs no login, and can change nothing.
-
-No sandbox depends on it: `start` works when the service is missing or stopped. `host-setup.mjs check` prints `Usage source: ok` or what is wrong, and `journalctl -u t3-sandbox-usage.service` shows each request and why the service does not run. When its port is taken, set another `usagePort` and run `host-setup.mjs install` again.
-
 ## What it changes
 
 Besides what `enable` does for every plugin and what [Host setup](#host-setup) lists:
 
 - T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: `start` adds the provider instance `sandbox-<id>`, which T3 applies without a restart. `stop`, the reaper and a `start` that fails delete it again;
-- the same file: `host-setup.mjs install` adds the entry `local-sandbox` to `usageLimitSources`, with the address of the [usage source](#the-usage-source). `host-setup.mjs uninstall` and `disable` delete it again;
 - `~/.t3-bridge/data/local-sandbox/`: the template, and for each sandbox that exists a record and a folder in `runs/` and its lease. The release of a sandbox deletes them.
 
 Each `start`, each `stop`, each run of the reaper and `disable` also remove what is left of finished sandboxes, for example by an earlier version of the plugin: their records, and the provider instances of this plugin that have no record. Those are the entries `sandbox-<id>` whose variable `T3_SANDBOX_RUN` names the same id and whose `binaryPath` is the wrapper in this bridge home, `$T3_BRIDGE_HOME/plugins/local-sandbox/bin/sandbox-provider.mjs`. The entries of a second bridge home that uses the same T3 are left alone.
@@ -205,9 +196,6 @@ The skill folders and instruction files of t3-bridge's targets that exist here a
 - The rules know this machine's own addresses. If a router outside it forwards a public address back to this machine, a sandbox reaches it there as anyone on the internet does.
 - `request_secret` accepts only the arguments `label`, `reason`, `url`, `placeholder`, `delivery`, `value`, `timeoutMs` and `clientRequestId`.
 - A provider whose logged-out state T3 reports as logged in passes `start`; its first turn then fails.
-- While no sandbox runs, T3 shows its notice "No accounts reported" for the usage source.
-- How fresh the leases under Usage → Limits are depends on T3's background-activity profile: T3 fetches them every minute on `performance` and every five minutes on `balanced`.
-- After you update the plugin on a machine that is already set up, or enable it again after `disable`, run `host-setup.mjs install` again: it installs what is new, restarts the usage source and enters it in T3's settings.
 - Hooks do not run in a sandbox: T3's events for a worker's thread happen in this machine's T3.
 
 ## Remove it
@@ -217,7 +205,7 @@ Stop your sandboxes (`t3-bridge call local-sandbox.list` shows them), then:
     ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs uninstall
     t3-bridge disable local-sandbox
 
-`uninstall` removes the units, the slice, the firewall rules, the network, the default image and the usage source with its entry in T3's settings, and leaves Docker installed; it refuses while a sandbox exists. `disable` removes the skill, the instruction block, the plugin's copy and the entry of the usage source, whose service then ends by itself within two minutes, and stops sandboxes that still run, in the background (`~/.t3-bridge/data/local-sandbox/release.log`). The template with its logins stays in `~/.t3-bridge/data/local-sandbox`: delete that folder yourself, once `release.log` shows that every sandbox was released.
+`uninstall` removes the units, the slice, the firewall rules, the network and the default image, and leaves Docker installed; it refuses while a sandbox exists. `disable` removes the skill, the instruction block and the plugin's copy, and stops sandboxes that still run, in the background (`~/.t3-bridge/data/local-sandbox/release.log`). The template with its logins stays in `~/.t3-bridge/data/local-sandbox`: delete that folder yourself, once `release.log` shows that every sandbox was released.
 
 ## Tests
 

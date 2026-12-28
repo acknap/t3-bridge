@@ -20,18 +20,12 @@ function seconds(config, key, fallback, least) {
   return value;
 }
 
-function port(config, key, fallback) {
-  const value = config?.[key] ?? fallback;
-  if (!Number.isInteger(value) || value < 1 || value > 65535) throw problem(key + " must be a TCP port number");
-  return value;
-}
-
-/** {image, t3Port, usagePort, passEnv, dns, lease: {leaseSeconds, renewBelowSeconds, maxLifetimeSeconds}} from the plugin config. */
+/** {image, t3Port, passEnv, dns, lease: {leaseSeconds, renewBelowSeconds, maxLifetimeSeconds}} from the plugin config. */
 export function parseConfig(config) {
   const image = config?.image ?? DEFAULT_IMAGE;
   if (typeof image !== "string" || !/^[A-Za-z0-9][\w./:@-]*$/.test(image)) throw problem("image must be the name of a Docker image");
-  const t3Port = port(config, "t3Port", 3773);
-  const usagePort = port(config, "usagePort", 37731);
+  const t3Port = config?.t3Port ?? 3773;
+  if (!Number.isInteger(t3Port) || t3Port < 1 || t3Port > 65535) throw problem("t3Port must be a TCP port number");
   const passEnv = words(config?.passEnv ?? "", "passEnv", "environment variable names");
   const invalid = passEnv.find(name => !ENV_NAME.test(name));
   if (invalid !== undefined) throw problem("passEnv holds " + JSON.stringify(invalid) + ", which is not an environment variable name");
@@ -39,7 +33,7 @@ export function parseConfig(config) {
   const wrong = dns.find(address => isIP(address) !== 4);
   if (wrong !== undefined || !dns.length) throw problem("dns must name at least one IPv4 address" + (wrong === undefined ? "" : "; " + JSON.stringify(wrong) + " is none"));
   return {
-    image, t3Port, usagePort, passEnv, dns,
+    image, t3Port, passEnv, dns,
     lease: {
       leaseSeconds: seconds(config, "leaseSeconds", 3600, 1),
       renewBelowSeconds: seconds(config, "renewBelowSeconds", 900, 0),
