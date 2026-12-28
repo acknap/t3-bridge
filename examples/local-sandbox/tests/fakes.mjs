@@ -223,7 +223,9 @@ if (args[0] === "auth" && args[1] === "session" && args[2] === "issue" && args.i
 if (args[0] === "thread" && args[1] === "show" && args[3] === "--json") {
   const threads = existsSync(join(root, "threads.json")) ? JSON.parse(readFileSync(join(root, "threads.json"), "utf8")) : {};
   if (!(args[2] in threads)) { console.error("Thread not found"); process.exit(1); }
-  console.log(JSON.stringify({ thread: { id: args[2], status: threads[args[2]] }, messages: [] }));
+  const thread = typeof threads[args[2]] === "string" ? { status: threads[args[2]] } : threads[args[2]];
+  await new Promise(resolve => setTimeout(resolve, thread.answerAfterMs ?? 0));
+  console.log(JSON.stringify({ thread: { threadId: args[2], title: "Title of " + args[2], ...thread }, messages: [] }));
   process.exit(0);
 }
 process.exit(3);
@@ -335,6 +337,11 @@ export function installFakes({ tools, dockerRoot, hostRoot, t3Root, sessionToken
 }
 
 const lines = path => existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : [];
+/**
+ * How many engine calls were made, without the question where Docker keeps its data: the writer of the page's status
+ * file, which runs in the background after a start or a stop, asks it at any moment.
+ */
+export const engineCallCount = dockerRoot => dockerCalls(dockerRoot).filter(call => call.args[0] !== "info").length;
 export const dockerCalls = dockerRoot => lines(join(dockerRoot, "calls")).map(line => JSON.parse(line));
 export const hostCalls = hostRoot => lines(join(hostRoot, "host-calls"));
 export const containerDir = (dockerRoot, id) => join(dockerRoot, "containers", "t3-sandbox-" + id);

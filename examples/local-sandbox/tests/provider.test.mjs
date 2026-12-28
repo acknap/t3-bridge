@@ -5,7 +5,7 @@ import { createServer, connect } from "node:net";
 import { request } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { containerDir, dockerCalls } from "./fakes.mjs";
+import { containerDir, dockerCalls, engineCallCount } from "./fakes.mjs";
 import { collect, entries, harness, plugin, readJson, until, wait, writeJson } from "./harness.mjs";
 
 /** Runs the provider wrapper as T3 does, for sandbox `id`; writes `lines` to its input, then ends it unless `open`. */
@@ -226,14 +226,14 @@ test("terminating the wrapper ends the process it started in the sandbox, also o
 test("the wrapper refuses an unknown or ended sandbox before any engine call", async t => {
   const h = await harness(t);
   const id = await h.start();
-  const before = dockerCalls(h.dockerRoot).length;
+  const before = engineCallCount(h.dockerRoot);
   assert.match((await wrapper(h, "sb_nosuchrun1", ["--version"]).done).stderr, /sb_nosuchrun1/);
   assert.notEqual((await wrapper(h, "", ["--version"]).done).code, 0);
   writeJson(join(h.data, "runs", id + ".json"), { ...h.record(id), state: "ended" });
   const ended = await wrapper(h, id, ["--version"]).done;
   assert.notEqual(ended.code, 0);
   assert.match(ended.stderr, /has ended/);
-  assert.equal(dockerCalls(h.dockerRoot).length, before);
+  assert.equal(engineCallCount(h.dockerRoot), before);
 });
 
 // The relay --------------------------------------------------------------------------------------------------------

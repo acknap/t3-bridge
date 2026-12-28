@@ -29,8 +29,8 @@ export async function bindings(instance, path) {
   ).all(instance).map(row => ({ thread: row.thread, session: row.session, status: row.status })));
 }
 
-/** `t3 thread show <thread> --json`'s status, or null when it cannot be read. */
-export function threadStatus(thread, timeoutMs = 20_000) {
+/** The title and status `t3 thread show <thread> --json` reports, or null when they cannot be read. */
+export function showThread(thread, timeoutMs = 20_000) {
   return new Promise(resolve => {
     const child = spawn("t3", ["thread", "show", thread, "--json"], { stdio: ["ignore", "pipe", "ignore"] });
     let out = "";
@@ -40,12 +40,18 @@ export function threadStatus(thread, timeoutMs = 20_000) {
     child.on("close", code => {
       clearTimeout(timer);
       try {
-        const status = JSON.parse(out).thread.status;
-        resolve(code === 0 && typeof status === "string" && status ? status : null);
+        const { title, status } = JSON.parse(out).thread;
+        resolve(code === 0 && typeof status === "string" && status ? { title: typeof title === "string" ? title : null, status } : null);
       } catch { resolve(null); }
     });
   });
 }
+
+/** A thread's status as `showThread` reads it, or null. */
+export const threadStatus = async thread => (await showThread(thread))?.status ?? null;
+
+/** Whether a thread's status means that a turn of it runs. */
+export const isRunning = status => status === "running";
 
 /**
  * Whether a turn of the run runs in T3: true when a thread bound to a session of `instance` has status `running`,
@@ -58,7 +64,7 @@ export async function turnRunning(instance, settingsPath) {
   let unknown = false;
   for (const thread of threads) {
     const status = await threadStatus(thread);
-    if (status === "running") return true;
+    if (isRunning(status)) return true;
     if (status === null) unknown = true;
   }
   return unknown ? null : false;

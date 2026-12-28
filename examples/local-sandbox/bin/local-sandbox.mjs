@@ -7,6 +7,7 @@ import { isPluginCheck } from "../lib/common.mjs";
 import { parseConfig } from "../lib/config.mjs";
 import { removeLeftovers } from "../lib/leftovers.mjs";
 import { listRuns } from "../lib/list.mjs";
+import { beginStatusFile, tryWriteStatus } from "../lib/page.mjs";
 import { stopRun } from "../lib/release.mjs";
 import { allRuns, RELEASED } from "../lib/runs.mjs";
 import { listLogins, readInput, setUp } from "../lib/setup.mjs";
@@ -27,12 +28,18 @@ async function run(request) {
     return { drivers: listLogins(request.targets), githubToken: request.targets?.githubToken };
   }
   if (isPluginCheck()) return { check: true, message: name + " did nothing under plugin check" };
-  if (name === "local-sandbox.start" || name === "local-sandbox.stop") removeLeftovers();
-  if (name === "local-sandbox.stop") return stopRun(request.input);
+  if (name === "local-sandbox.start" || name === "local-sandbox.stop") {
+    // Whatever comes of it: a start that failed has released its sandbox, and a stop may have done part of its work.
+    try { return await startOrStop(request); }
+    finally { beginStatusFile(); }
+  }
   const config = parseConfig(request.plugin?.config);
-  if (name === "local-sandbox.status") return status(config);
-  if (name === "local-sandbox.setup") return setUp(readInput(request.input), config, request.targets);
-  return start(request.input, config, request.plugin?.dir, request.targets);
+  return name === "local-sandbox.status" ? status(config) : setUp(readInput(request.input), config, request.targets);
+}
+
+async function startOrStop({ name, input, plugin, targets }) {
+  removeLeftovers();
+  return name === "local-sandbox.stop" ? stopRun(input) : start(input, parseConfig(plugin?.config), plugin?.dir, targets);
 }
 
 /** `local-sandbox.mjs release-all` (started by the plugin.disabled hook): stops every sandbox not yet released, then removes leftovers. */
@@ -44,6 +51,7 @@ async function releaseAll() {
     catch (error) { line(sandbox + " not released: " + error.message); }
   }
   removeLeftovers();
+  await tryWriteStatus();
 }
 
 if (process.argv[2] === "release-all") {
