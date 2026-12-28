@@ -42,7 +42,7 @@ To get a new version of `widgets`, paste the line again. It keeps no earlier opt
 A custom frontend is a copy, so an update of T3 Code leaves it behind. The background task repairs that: at every login and every 30 minutes it compares the version of the installed app with the version the folder was made from, and rebuilds the folder when they differ or when its `index.html` is missing. Otherwise it changes nothing. It never uses the network, needs no administrator rights and shows no window.
 
 - On Windows it is a scheduled task named `T3 Widgets`.
-- On macOS it is the launch agent `~/Library/LaunchAgents/t3-widgets.plist`.
+- On macOS it is the launch agent `~/Library/LaunchAgents/t3-widgets.plist`. macOS shows a notice that a background item was added, and lists it in System Settings as `node` or under the name of whoever signed Node.js. No command-line program can prevent that notice.
 - On Linux no task is set up; run `refresh` yourself.
 
 It runs a copy of the program, which `install` keeps in `~/.t3-widgets` with the options you gave, and the Node.js that ran `install`. If you move or remove that Node.js, for example with a version manager, paste the install line again.

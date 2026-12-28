@@ -3,8 +3,8 @@
 // One file without dependencies, for Node.js 20 or later:  node t3-widgets.mjs install
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -637,25 +637,35 @@ const launchAgent = command => `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `;
 
-/** The operating system's scheduler: `set` makes the task or replaces it, `start` runs it once; undefined where there is none. */
+/**
+ * The operating system's scheduler: `set` makes the task or replaces it, `start` runs it once.
+ * It is undefined where there is none. A failure is told by the exit status: the programs' texts are in the computer's language.
+ */
 function scheduler({ platform, home, env, uid, pause }) {
   const at = places(home);
   const call = (program, ...args) => {
     const { status, error, stdout, stderr } = spawnSync(program, args, { encoding: "utf8", env, windowsHide: true });
     if (error) throw new Error(program + " could not be started (" + error.message + ")");
     if (status !== 0) throw new Error(((stderr || stdout).trim() || "it gave no reason").replace(/\s+/g, " ") + " (" + program + " " + args[0] + ", status " + status + ")");
+    return stdout;
   };
   const succeeds = (...values) => { try { call(...values); return true; } catch { return false; } };
   const command = [process.execPath, at.copy, "refresh"];
   if (platform === "win32") {
-    const user = (env.USERDOMAIN ? env.USERDOMAIN + "\\" : "") + (env.USERNAME ?? userInfo().username);
+    // Windows lets a user without administrator rights set a task at login only when the trigger names that user. whoami
+    // prints in the console's code page, so for a name with other letters the SID stands in.
+    const currentUser = () => {
+      const [, name, sid] = /^"([^"]*)","(S-[\d-]+)"/.exec(call("whoami", "/user", "/fo", "csv", "/nh")) ?? [];
+      if (!sid) throw new Error("whoami did not name the current user");
+      return /^[\x20-\x7e]+$/.test(name) ? name : sid;
+    };
     const exists = () => succeeds("schtasks", "/Query", "/TN", taskName);
     return {
       async set() {
         const file = join(at.own, "task.xml");
-        writeFileSync(at.launcher, launcher);
-        writeFileSync(file, utf16(windowsTask(user, [at.launcher, ...command])));
-        try { call("schtasks", "/Create", "/TN", taskName, "/XML", file, "/F"); } finally { rmSync(file, { force: true }); }
+        writeFileSync(at.launcher, utf16(launcher));
+        writeFileSync(file, utf16(windowsTask(currentUser(), [at.launcher, ...command])));
+        try { call("schtasks", "/Create", "/F", "/TN", taskName, "/XML", file); } finally { rmSync(file, { force: true }); }
       },
       start: () => call("schtasks", "/Run", "/TN", taskName),
       exists,
@@ -668,7 +678,8 @@ function scheduler({ platform, home, env, uid, pause }) {
       async set() {
         mkdirSync(dirname(at.agent), { recursive: true });
         writeFileSync(at.agent, launchAgent(command));
-        succeeds("launchctl", "bootout", service);
+        succeeds("launchctl", "enable", service); // it may have been switched off, and launchctl then refuses it
+        succeeds("launchctl", "bootout", service); // fails when none is loaded
         // The former agent can still be on its way out, and launchctl then refuses the new one.
         for (let tries = 1; ; tries++) {
           try { return call("launchctl", "bootstrap", domain, at.agent); }
@@ -677,6 +688,7 @@ function scheduler({ platform, home, env, uid, pause }) {
         }
       },
       start: () => call("launchctl", "kickstart", service),
+      notice: "macOS shows a notice that a background item was added. It lists the item in System Settings as \"" + basename(process.execPath) + "\" or under the name of whoever signed that program.",
       exists: () => existsSync(at.agent) && succeeds("launchctl", "print", service),
       remove: () => { succeeds("launchctl", "bootout", service); rmSync(at.agent, { force: true }); },
     };
@@ -755,6 +767,7 @@ const commands = {
     const tasks = scheduler(system);
     if (tasks) {
       say("A background task checks at every login and every 30 minutes whether T3 Code was updated, and then rebuilds that folder.\nTrying it now, which takes up to a minute.");
+      if (tasks.notice) say(tasks.notice);
       const failure = await proveTask(tasks, system);
       say("Background refresh: " + (failure === undefined ? "works" : "failed: " + failure));
     } else {

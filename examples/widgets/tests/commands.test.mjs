@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import test from "node:test";
 import { build, main } from "../desktop/t3-widgets.mjs";
 import { app, temporary, tree } from "./harness.mjs";
@@ -11,14 +11,14 @@ const command = resolve("examples/widgets/desktop/t3-widgets.mjs");
 const client = { "index.html": "<!doctype html>\n<html>\n<head>\n  <script>1</script>\n</head>\n</html>\n", "assets/a.js": "one" };
 
 /** A computer with the app installed and a home folder of its own, on which the command runs with fake schedulers. */
-async function computer(t, platform, { mode, limit = 20_000 } = {}) {
-  const root = temporary(t), home = join(root, "home folder & more");
+async function computer(t, platform, { mode, user, limit = 20_000 } = {}) {
+  const root = temporary(t), home = join(root, "home földer & <more>");
   mkdirSync(home);
   const { app: path } = await app(root, client);
-  const fake = schedulers(root, mode);
+  const fake = schedulers(root, mode, user);
   const run = async (...args) => {
     const lines = [], warnings = [];
-    const code = await main(args, { platform, home, uid: 501, env: { ...fake.env, HOME: home, USERPROFILE: home, USERDOMAIN: "PLACE", USERNAME: "user" }, limit, pause: 5, say: line => lines.push(line), warn: line => warnings.push(line) });
+    const code = await main(args, { platform, home, uid: 501, env: { ...fake.env, HOME: home, USERPROFILE: home, USERDOMAIN: "WRONG", USERNAME: "wrong" }, limit, pause: 5, say: line => lines.push(line), warn: line => warnings.push(line) });
     return { code, out: lines.join("\n"), err: warnings.join("\n") };
   };
   const out = join(root, "out");
@@ -131,19 +131,33 @@ test("Windows: install registers the task for the current user, starts it once t
   const { xml, bytes, all } = fake.task();
   assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xfe]); // UTF-16 with its mark, as the text's first line says
   assert.match(xml, /^\ufeff<\?xml version="1\.0" encoding="UTF-16"\?>/);
-  assert.deepEqual(all("LogonTrigger > UserId"), ["PLACE\\user"]);
-  assert.deepEqual(all("Principal > UserId"), ["PLACE\\user"]);
+  // Without the user in the trigger itself, Windows refuses the task to a user who is no administrator.
+  assert.deepEqual(all("LogonTrigger > UserId"), ["place\\user"]);
+  assert.deepEqual(all("Principal > UserId"), ["place\\user"]);
+  assert.deepEqual(all("LogonTrigger > Repetition"), []);
   assert.deepEqual(all("LogonType"), ["InteractiveToken"]);
   assert.deepEqual(all("RunLevel"), ["LeastPrivilege"]);
   assert.deepEqual(all("TimeTrigger > Repetition > Interval"), ["PT30M"]);
   assert.deepEqual(all("Duration"), []); // without an end
-  assert.deepEqual(all("DisallowStartIfOnBatteries"), ["false"]);
+  assert.ok(new Date(all("TimeTrigger > StartBoundary")[0]) < new Date());
+  for (const [name, value] of Object.entries({ StartWhenAvailable: "true", DisallowStartIfOnBatteries: "false", StopIfGoingOnBatteries: "false", MultipleInstancesPolicy: "IgnoreNew", ExecutionTimeLimit: "PT10M" })) assert.deepEqual(all("Settings > " + name), [value], name);
+  assert.match(xml, /home földer &amp; &lt;more&gt;/);
   assert.deepEqual(all("Exec > Command"), ["wscript.exe"]);
   assert.equal(all("Exec > Arguments")[0], ["//B //Nologo //E:JScript", ...[join(own, "run-hidden.js"), process.execPath, join(own, "t3-widgets.mjs"), "refresh"].map(part => '"' + part + '"')].join(" "));
   const calls = fake.calls();
-  assert.deepEqual(calls.filter(([name]) => name === "schtasks").map(([, action, ...rest]) => [action, rest.slice(0, 2)]), [["/Create", ["/TN", "T3 Widgets"]], ["/Run", ["/TN", "T3 Widgets"]]]);
+  assert.deepEqual(calls.filter(([name]) => name === "schtasks").map(([, action, ...rest]) => [action, rest.slice(0, 2)]), [["/Create", ["/F", "/TN"]], ["/Run", ["/TN", "T3 Widgets"]]]);
+  assert.deepEqual(calls.find(([, action]) => action === "/Create").slice(1), ["/Create", "/F", "/TN", "T3 Widgets", "/XML", join(own, "task.xml")]);
   assert.deepEqual(calls.filter(([name]) => name === "run"), [["run", 0, true]]); // 0: no window
   assert.deepEqual(readdirSync(own).sort(), ["options.json", "run-hidden.js", "t3-widgets.mjs"]);
+  assert.deepEqual([...readFileSync(join(own, "run-hidden.js")).subarray(0, 2)], [0xff, 0xfe]);
+  assert.doesNotMatch(readFileSync(command, "utf8"), /powershell|detached/i);
+});
+
+test("Windows: a user whose name whoami cannot print in plain letters is named by the SID", async t => {
+  const { fake, install } = await computer(t, "win32", { user: "place\\jürgen" });
+  assert.match((await install()).out, /^Background refresh: works$/m);
+  await until(fake.quiet);
+  for (const place of ["LogonTrigger > UserId", "Principal > UserId"]) assert.deepEqual(fake.task().all(place), ["S-1-5-21-1-2-3-1001"]);
 });
 
 test("macOS: install writes, loads and starts a launch agent and prints that it works", async t => {
@@ -154,13 +168,15 @@ test("macOS: install writes, loads and starts a launch agent and prints that it 
   const folder = join(home, "Library", "LaunchAgents"), [name, ...others] = readdirSync(folder);
   assert.deepEqual(others, []);
   const plist = readFileSync(join(folder, name), "utf8");
-  const escaped = path => path.replaceAll("&", "&amp;");
+  const escaped = path => path.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   assert.ok(plist.includes("<array>" + [process.execPath, join(own, "t3-widgets.mjs"), "refresh"].map(part => "<string>" + escaped(part) + "</string>").join("") + "</array>"));
   assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
   assert.match(plist, /<key>StartInterval<\/key>\s*<integer>1800<\/integer>/);
+  assert.ok(isAbsolute(process.execPath));
+  assert.match(out, /macOS shows a notice .*"node"/);
   const label = /<key>Label<\/key>\s*<string>([^<]*)</.exec(plist)[1];
   assert.equal(name, label + ".plist");
-  assert.deepEqual(fake.calls(), [["launchctl", "bootout", "gui/501/" + label], ["launchctl", "bootstrap", "gui/501", join(folder, name)], ["launchctl", "kickstart", "gui/501/" + label]]);
+  assert.deepEqual(fake.calls(), [["launchctl", "enable", "gui/501/" + label], ["launchctl", "bootout", "gui/501/" + label], ["launchctl", "bootstrap", "gui/501", join(folder, name)], ["launchctl", "kickstart", "gui/501/" + label]]);
   assert.deepEqual(readdirSync(own).sort(), ["options.json", "t3-widgets.mjs"]);
 });
 
@@ -182,9 +198,14 @@ test("a refresh that fails when the scheduler runs it makes install say why", as
   await until(fake.quiet);
 });
 
+test("macOS: an agent that was switched off before is switched on again", async t => {
+  const { install } = await computer(t, "darwin", { mode: "disabled" });
+  assert.match((await install()).out, /^Background refresh: works$/m);
+});
+
 for (const platform of ["win32", "darwin"]) {
   test(platform + ": when the scheduler does not run the task, or refuses it, install says why and still installs", async t => {
-    for (const [mode, reason, limit] of [["idle", /^Background refresh: failed: .*did not run.*$/m, 300], ["refused", /^Background refresh: failed: .*(Access is denied|Domain does not support).*$/m, 20_000]]) {
+    for (const [mode, reason, limit] of [["idle", /^Background refresh: failed: .*did not run.*$/m, 300], ["refused", /^Background refresh: failed: .*(Zugriff verweigert|Domain does not support).*$/m, 20_000]]) {
       const { own, out: folder, install } = await computer(t, platform, { mode, limit });
       const started = Date.now();
       const { code, out } = await install();
@@ -222,7 +243,10 @@ for (const platform of ["win32", "darwin"]) {
     assert.ok(!existsSync(own));
     assert.ok(existsSync(join(out, "index.html")));
     if (platform === "win32") assert.deepEqual(fake.tasks(), []);
-    else assert.deepEqual(readdirSync(join(home, "Library", "LaunchAgents")), []);
+    else {
+      assert.deepEqual(readdirSync(join(home, "Library", "LaunchAgents")), []);
+      assert.ok(fake.fileAtBootout());
+    }
     assert.match((await run("status")).out, /Background task: none/);
     assert.equal((await run("uninstall")).code, 0);
   });
