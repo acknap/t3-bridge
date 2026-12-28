@@ -1,0 +1,6 @@
+{
+  "apiVersion": 1,
+  "id": "widgets",
+  "version": "0.2.0",
+  "description": "Shows the pages of enabled plugins in the T3 Code desktop app; it is installed on the desktop computer and adds no command and no skill"
+}
