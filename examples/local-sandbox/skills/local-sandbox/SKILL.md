@@ -58,7 +58,7 @@ The secrets come only from the user, through `request_secret`. **Never copy a lo
         ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs check
         ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs install
 
-   `check` prints a line for Docker, the host setup, the image, the template and the usage source, through which T3 shows the sandboxes under Usage → Limits. The `Usage source` line does not block `local-sandbox.start`; when it is not `ok`, run `install`. When the `Docker` line is not `ok`, give the user the command it names and wait: you do not install Docker. When the `Host setup` line is not `ok`, run `install`; it builds the image, so give the command at least ten minutes. It calls `sudo`: first run `sudo -n true`, and when that fails, tell the user that you need the `sudo` password for this and that a message in the chat closes an open card, ask for it with `request_secret` (`delivery` `file`) and add `--password-file <the file you got>` to `install`.
+   `check` prints a line for Docker, the host setup, the image and the template. When the `Docker` line is not `ok`, give the user the command it names and wait: you do not install Docker. When the `Host setup` line is not `ok`, run `install`; it builds the image, so give the command at least ten minutes. It calls `sudo`: first run `sudo -n true`, and when that fails, tell the user that you need the `sudo` password for this and that a message in the chat closes an open card, ask for it with `request_secret` (`delivery` `file`) and add `--password-file <the file you got>` to `install`.
 
 2. **Read the logins.**
 

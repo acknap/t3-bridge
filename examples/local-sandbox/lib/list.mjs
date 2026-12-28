@@ -1,5 +1,4 @@
 // local-sandbox.list: every sandbox that exists: one that is starting or running, or whose release has not finished.
-import { isoSeconds } from "./common.mjs";
 import { readLease } from "./lease.mjs";
 import { allRuns, RELEASED } from "./runs.mjs";
 
@@ -12,7 +11,7 @@ export function listRuns(home) {
       providerInstanceId: record.instance ?? null,
       model: record.model ?? null,
       created: record.created ?? null,
-      deadline: lease ? isoSeconds(lease.deadline) : null,
+      deadline: lease ? new Date(lease.deadline * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
       ...(record.problems?.length ? { problems: record.problems } : {}),
     };
   });

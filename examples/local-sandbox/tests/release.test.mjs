@@ -163,37 +163,6 @@ test("disable returns at once and a detached release then stops every sandbox", 
   }
 });
 
-test("the disabled hook removes the usage source from T3's settings and nothing else, with and without a sandbox to stop", async t => {
-  const h = await harness(t);
-  const entry = { kind: "http", label: "Local sandboxes", url: "http://127.0.0.1:37731/usage", enabled: true };
-  const hook = async () => {
-    const result = await collect(process.execPath, [join(plugin, "bin", "local-sandbox-disabled.mjs")], { env: h.env, input: "{}\n" });
-    assert.equal(result.stderr, "");
-    return JSON.parse(result.stdout).output.releasing;
-  };
-  const before = { ...readJson(h.settingsPath), usageLimitSources: { other: { ...entry, label: "Other" } } };
-  const add = () => { const settings = readJson(h.settingsPath); writeJson(h.settingsPath, { ...settings, usageLimitSources: { ...before.usageLimitSources, "local-sandbox": entry } }); };
-  add();
-  assert.deepEqual(await hook(), []);
-  assert.deepEqual(readJson(h.settingsPath), before);
-  const id = await h.start();
-  add();
-  assert.deepEqual(await hook(), [id]);
-  assert.deepEqual(readJson(h.settingsPath).usageLimitSources, before.usageLimitSources, "gone when the hook returns");
-  await until("the sandbox is released", () => !existsSync(h.recordFile(id)));
-  assert.deepEqual(readJson(h.settingsPath), before);
-});
-
-test("the disabled hook stops the sandboxes also when it cannot change T3's settings", async t => {
-  const h = await harness(t);
-  const id = await h.start();
-  writeJson(h.settingsPath, { ...readJson(h.settingsPath), usageLimitSources: [] });
-  const result = await collect(process.execPath, [join(plugin, "bin", "local-sandbox-disabled.mjs")], { env: h.env, input: "{}\n" });
-  assert.deepEqual(JSON.parse(result.stdout).output.releasing, [id]);
-  assert.match(result.stderr, /^Warning: the usage source was not removed: .*usageLimitSources must be an object\n$/);
-  await until("the sandbox is released", () => !existsSync(h.recordFile(id)));
-});
-
 // The reaper -------------------------------------------------------------------------------------------------------
 
 const reap = h => collect(process.execPath, [join(plugin, "bin", "sandbox-reaper.mjs")], { env: h.env });
