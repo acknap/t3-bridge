@@ -12,6 +12,7 @@ import { requireCommand, requireHost, templateDir } from "./prereq.mjs";
 import { ensureRelay } from "./relay.mjs";
 import { rollBack } from "./release.mjs";
 import { ACTIVE, recordPath, runDir, saveRun, updateRun } from "./runs.mjs";
+import { namedSecrets } from "./secrets.mjs";
 import { readSettings, setInstance, settingsPath } from "./settings.mjs";
 import { providerRows, rowModels } from "./t3.mjs";
 
@@ -86,6 +87,7 @@ const endedMeanwhile = id => new Error("The sandbox " + id + " was ended while i
 /** `config` is the parsed plugin config (lib/config.mjs). */
 export async function start(input, config, pluginDir, targets) {
   const target = parseTarget(input);
+  const secrets = namedSecrets(input.secrets);
   const path = settingsPath();
   const source = await sourceInstance(target.providerInstanceId, path, config.t3Port);
   if (IN_PROCESS.has(source.driver)) {
@@ -103,6 +105,8 @@ export async function start(input, config, pluginDir, targets) {
     image: config.image, dns: config.dns, t3Port: config.t3Port, settingsPath: path, secretsDir: join(dirname(path), "secrets", "files"),
     binaryPath: join(realpathSync(pluginDir), "bin", WRAPPER),
     cli, passEnv: config.passEnv,
+    // Their names only: the values go into the sandbox and nowhere else.
+    secrets: secrets.map(({ name }) => name),
     // The bridge's CLI, which the relay runs for a worker's `t3-bridge call` (the bridge sets T3_BRIDGE_CLI).
     bridgeCli: process.env.T3_BRIDGE_CLI ?? null,
     // The sandbox's loopback port its provider processes reach the relay on. It lies below Linux's default ephemeral

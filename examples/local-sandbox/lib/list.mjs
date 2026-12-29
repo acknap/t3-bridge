@@ -10,6 +10,7 @@ export function listRuns(home) {
       state: record.state ?? null,
       providerInstanceId: record.instance ?? null,
       model: record.model ?? null,
+      secrets: record.secrets ?? [],
       created: record.created ?? null,
       deadline: lease ? new Date(lease.deadline * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
       ...(record.problems?.length ? { problems: record.problems } : {}),

@@ -103,3 +103,23 @@ export function removeSecret(input, home) {
   for (const path of [descriptionPath(name, home), valuePath(name, home)]) rmSync(path, { force: true });
   return { name, removed: true };
 }
+
+/** The one place in a sandbox a delivery fills, as the messages name it. */
+const place = delivery => delivery.path ? "path " + delivery.path : "variable " + (delivery === "github" ? "GH_TOKEN" : delivery.env);
+
+/**
+ * The stored secrets that `start` was asked for, as {name, delivery, value}, in the given order. Throws when one is not
+ * stored or two would fill the same place.
+ */
+export function namedSecrets(names = [], home) {
+  if (!Array.isArray(names) || !names.every(name => typeof name === "string" && NAME.test(name))) throw new Error("secrets must be a list of names of stored secrets (local-sandbox.secrets lists them)");
+  const taken = new Map();
+  return names.map(name => {
+    if (!exists(descriptionPath(name, home))) throw new Error("The secret " + name + " is not stored (local-sandbox.secrets lists the stored ones); no sandbox was started");
+    const { delivery } = readJson(descriptionPath(name, home)), where = place(delivery), other = taken.get(where);
+    if (other === name) throw new Error("The secret " + name + " is named twice; no sandbox was started");
+    if (other) throw new Error("The secrets " + other + " and " + name + " are both delivered to the " + where + ", so a sandbox can have only one of them; no sandbox was started");
+    taken.set(where, name);
+    return { name, delivery, value: readFileSync(valuePath(name, home)) };
+  });
+}

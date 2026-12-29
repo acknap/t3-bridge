@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { engineCallCount } from "./fakes.mjs";
-import { entries, harness } from "./harness.mjs";
+import { dockerCalls, engineCallCount } from "./fakes.mjs";
+import { entries, harness, SOURCE } from "./harness.mjs";
 
 const mode = path => statSync(path).mode & 0o777;
 const TOKEN = "value-of-the-env-secret-4711", KEY = "-----BEGIN INVENTED KEY-----\nline-of-the-path-secret-0815\n\ttab and ümlaut\n-----END INVENTED KEY-----\n";
@@ -152,4 +152,42 @@ test("under plugin check the three commands do nothing with {}", async t => {
   assert.deepEqual(entries(home), []);
   assert.equal(existsSync(h.store), false);
   assert.equal(engineCallCount(h.dockerRoot), 0);
+});
+
+// start with secrets -----------------------------------------------------------------------------------------------
+
+const creates = h => dockerCalls(h.dockerRoot).filter(call => call.args[0] === "create");
+const startWith = (h, secrets, ...rest) => h.command("local-sandbox.start", { target: SOURCE, ...(secrets === undefined ? {} : { secrets }) }, ...rest);
+
+test("start records the names of its secrets and list shows them; without secrets the list is empty", async t => {
+  const h = await machine(t);
+  await h.add("a", TOKEN, { env: "ONE" });
+  await h.add("b", KEY, { path: ".ssh/key" });
+  const id = (await startWith(h, ["a", "b"])).output.sandbox, plain = (await startWith(h)).output.sandbox;
+  assert.deepEqual(h.record(id).secrets, ["a", "b"]);
+  const listed = Object.fromEntries((await h.ok("list")).map(run => [run.sandbox, run.secrets]));
+  assert.deepEqual(listed, { [id]: ["a", "b"], [plain]: [] });
+  // The record of a sandbox that an earlier version started has no such field.
+  const { secrets, ...earlier } = h.record(plain);
+  writeFileSync(h.recordFile(plain), JSON.stringify(earlier));
+  assert.deepEqual((await h.ok("list")).find(run => run.sandbox === plain).secrets, []);
+});
+
+test("start refuses a secret that is not stored, a wrong list and two secrets for one place before any container is created", async t => {
+  const h = await machine(t);
+  await h.add("one", TOKEN, { env: "ONE" });
+  await h.add("also-one", TOKEN, { env: "ONE" });
+  await h.add("key", KEY, { path: ".ssh/key" });
+  await h.add("also-key", KEY, { path: ".ssh//key" });
+  await h.add("git", TOKEN, { github: true });
+  await h.add("gh-token", TOKEN, { env: "GH_TOKEN" });
+  const refused = (secrets, pattern) => h.refused("start", { target: SOURCE, secrets }, pattern, [TOKEN, "line-of-the-path-secret"]);
+  await refused(["one", "absent"], /secret absent is not stored/);
+  for (const wrong of ["one", { one: true }, null, [7], ["One"], ["../runs"]]) await refused(wrong, /^secrets must be a list of names/);
+  await refused(["one", "also-one"], /secrets one and also-one .*variable ONE/);
+  await refused(["key", "one", "also-key"], /secrets key and also-key .*path \.ssh\/key/);
+  await refused(["git", "gh-token"], /secrets git and gh-token .*variable GH_TOKEN/);
+  await refused(["one", "one"], /secret one .*twice/);
+  assert.deepEqual(creates(h), []);
+  assert.deepEqual(entries(join(h.data, "runs")), []);
 });
