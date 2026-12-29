@@ -14,7 +14,7 @@ RUN set -eu; \
   echo "deb [signed-by=/etc/apt/keyrings/nodesource.asc] https://deb.nodesource.com/node_24.x nodistro main" > /etc/apt/sources.list.d/nodesource.list; \
   echo "deb [signed-by=/etc/apt/keyrings/github-cli.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list; \
   apt-get update; \
-  apt-get install -y --no-install-recommends nodejs gh git gcc g++ make libc6-dev pkg-config procps unzip xz-utils; \
+  apt-get install -y --no-install-recommends nodejs gh git openssh-client gcc g++ make libc6-dev pkg-config procps unzip xz-utils; \
   rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/*.log /usr/share/doc/*; \
   userdel -r ubuntu; \
   useradd --uid 1000 --create-home --shell /bin/bash agent; \

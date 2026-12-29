@@ -23,6 +23,8 @@ Take the target you would otherwise pass to `delegate_task`: its `providerInstan
 
 It takes some seconds, up to a few minutes. It prints `{"sandbox": "<id>", "target": {...}}`. Keep both values: the returned `target` names the sandbox's own provider instance, `sandbox-<id>`, with the same model and options.
 
+When the worker's task needs a secret that is stored on this machine, name it beside `target`: `"secrets": ["<name>", …]`. Leave `secrets` out otherwise. See [Secrets for one sandbox](#secrets-for-one-sandbox).
+
 If `start` fails because something is not set up, its message begins with `Docker:`, `Host setup:`, `Image:` or `Template:`: tell the user, and do [the first setup](#the-first-setup). If it fails for another reason, tell the user its message and stop there. Do not fall back to a worker outside a sandbox, and do not retry silently: ask the user what to do.
 
 ## 3. Delegate to the sandbox
@@ -46,6 +48,37 @@ Run `stop` also when the delegation failed or you abandon it. If `stop` reports 
 `stop` deletes the container with every file in it, the sandbox's provider instance in T3 and its record: nothing is kept for a finished sandbox. The child thread and its messages stay in T3. `t3-bridge call local-sandbox.list` shows only the sandboxes that exist: those that are starting or running, and those whose release has not finished. When `stop` says that no sandbox of that id exists on this machine, a `stop` or the lease has already released it, or the id is wrong: a sandbox whose `stop` finished is no longer listed, and there is nothing left to do for it.
 
 A sandbox that nobody stops is deleted too: one hour after its start, or, while its thread is running, at the latest twelve hours after it (the defaults). Do not rely on that: a sandbox you leave behind takes memory and disk space from the next one.
+
+## Secrets for one sandbox
+
+A token or key that only some workers need is stored on this machine under a name, once, and you name it when you start a sandbox that needs it. No other sandbox gets it. `t3-bridge call local-sandbox.secrets` lists the stored ones with their delivery, never a value.
+
+**Give a sandbox only what its task needs.** Name in `start` only the secrets the worker's task needs, and tell the worker in its brief what it has, never the value: read the `delivery` in the list and add the line that fits.
+
+- `{"env": "<NAME>"}`: "The environment variable `<NAME>` holds <what it is for>."
+- `{"path": "<path>"}`: "The file `~/<path>` holds <what it is for>."
+- `"github"`: "`gh`, and `git` over HTTPS to github.com, are logged in through the environment variable `GH_TOKEN`."
+
+Add to each: "Never print this secret, never write it to a file you commit, and never put it into the input of a `t3-bridge call`: that input is visible in the host's list of processes."
+
+A running sandbox cannot get a secret. When a worker lacks one, stop its sandbox and start another.
+
+**Store a secret only when the user asks for it.** The value comes in one of two ways, and in no other:
+
+- the user types it into a `request_secret` card with `delivery` `file`, one card for each secret; the file you get back is the `file` below;
+- it is in a file on this machine whose path the user named in the chat.
+
+Never take a file you chose yourself, and never a value pasted into the chat: ask the user to type it into a card instead. The rule for the template stays: never copy a login of this machine into the template.
+
+Store it with exactly one way of delivery, the one the user's purpose needs: a variable, a file below the home folder of the sandbox, or a GitHub token for `git` and `gh`:
+
+    t3-bridge call local-sandbox.secret-add '{"name": "<name>", "file": "<absolute path>", "env": "<NAME>"}'
+    t3-bridge call local-sandbox.secret-add '{"name": "<name>", "file": "<absolute path>", "path": "<path below the home folder>"}'
+    t3-bridge call local-sandbox.secret-add '{"name": "<name>", "file": "<absolute path>", "github": true}'
+
+A name has lower-case letters, digits and hyphens. A stored secret of the same name is replaced, so look at the list first. When `secret-add` has succeeded, delete the card's file; leave a file the user named where it is.
+
+When the user no longer wants a secret stored, run `t3-bridge call local-sandbox.secret-remove '{"name": "<name>"}'`. A running sandbox keeps its copy until you stop it.
 
 ## The first setup
 
