@@ -1,7 +1,8 @@
 // The status file of the page in page/: $T3_BRIDGE_HOME/data/local-sandbox/page/status.json, with this machine's free
 // memory, disk space and load and every sandbox that exists. The reaper writes it on each run; after a start or a
-// stop a process of its own writes it (bin/write-status.mjs), because T3 takes seconds to tell a thread's title and
-// status, and neither command waits for that. A figure that cannot be read is null.
+// stop, and when T3 has bound a new worker's thread (bin/sandbox-relay.mjs), a process of its own writes it
+// (bin/write-status.mjs), because T3 takes seconds to tell a thread's title and status, and none of them waits for
+// that. A figure that cannot be read is null.
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { cpus } from "node:os";
