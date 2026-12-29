@@ -29,11 +29,14 @@ For each delegation the agent that delegates:
 | Command | Does |
 | --- | --- |
 | `local-sandbox.status` | Prints the machine's total and available memory, free swap, 1-minute load, CPU count, total and free space of the disk that holds Docker's data, and the number of active sandboxes |
-| `local-sandbox.start` | Input `{"target": {"providerInstanceId", "model", "options"}}`. Creates a sandbox and returns `{"sandbox", "target"}`: the same target with `providerInstanceId` `sandbox-<id>` |
+| `local-sandbox.start` | Input `{"target": {"providerInstanceId", "model", "options"}}`. Creates a sandbox and returns `{"sandbox", "target"}`: the same target with `providerInstanceId` `sandbox-<id>`. With `"secrets": ["<name>", …]` beside `target`, the sandbox also gets these stored secrets ([Secrets for one sandbox](#secrets-for-one-sandbox)) |
 | `local-sandbox.stop` | Input `{"sandbox"}`. Detaches the instance's T3 sessions and deletes everything of the sandbox: the container, its volumes, its data and lease, its provider instance in T3's settings and its record. After an error, run it again: it does what is left, and is done when it reports state `deleted`. After that, `stop` fails with `No sandbox <id> exists on this machine`: a sandbox whose `stop` finished is no longer listed |
-| `local-sandbox.list` | Every sandbox that exists, with its state, provider instance, model, creation time and deadline: one that is starting (`starting`) or running (`active`), and one whose release has not finished (`ended`) |
+| `local-sandbox.list` | Every sandbox that exists, with its state, provider instance, model, the names of its `secrets`, creation time and deadline: one that is starting (`starting`) or running (`active`), and one whose release has not finished (`ended`) |
 | `local-sandbox.logins` | For each driver that can be set up: its command, whether the template holds the command (`inTemplate`), and its logins as `{"id", "label", "hint", "url"}`, where `hint` and `url` say where you get the secret. Also `githubToken`, the same for the GitHub token |
 | `local-sandbox.setup` | Input `{"driver", "login", "secretFile"}` and optionally `"githubTokenFile"`, `"gitName"`, `"gitEmail"`. Puts a driver's command and login into the template ([The template](#the-template)). Returns `{"driver", "login", "command", "version", "checked": true}` |
+| `local-sandbox.secret-add` | Input `{"name", "file"}` and one of `"env": "<NAME>"`, `"path": "<path>"` and `"github": true`. Stores the value in the file under the name, in place of an earlier one ([Secrets for one sandbox](#secrets-for-one-sandbox)). Returns `{"name", "delivery", "bytes"}` |
+| `local-sandbox.secrets` | Every stored secret with its name, its delivery (`{"env": "<NAME>"}`, `{"path": "<path>"}` or `"github"`), its size in `bytes` and the time it was `stored`, never its value |
+| `local-sandbox.secret-remove` | Input `{"name"}`. Deletes the secret from the store. A sandbox that already has it keeps its copy until it is deleted |
 
 When Docker, the host setup or the driver's command in the template is missing, `start` fails with the command to run. When only the default image is missing, `start` and `setup` build it again.
 
@@ -56,7 +59,7 @@ Members of the `docker` group can become root on this machine. That holds for yo
 | The slice all sandboxes share: `CPUWeight=10`, `IOWeight=10`, `MemoryHigh` at the larger of RAM − 6 GiB and half the RAM, `MemoryMax` at the larger of RAM − 4 GiB and three quarters of it | `t3-sandbox.slice`, and `t3.slice.d/t3-sandbox.conf`: systemd puts this slice below `t3.slice`, which needs the same weights for them to count |
 | The firewall rules, applied at boot and whenever Docker starts | `t3-sandbox-firewall.service` and `/usr/local/lib/t3-sandbox/firewall.sh` |
 | A Docker network of its own | `t3-sandbox`, on the bridge `br-t3sandbox` |
-| The default image, built from [image/Dockerfile](image/Dockerfile): Ubuntu 24.04 with git, `gh`, Node.js 24, a C and C++ toolchain, `make` and `rustup` | `t3-sandbox:latest` |
+| The default image, built from [image/Dockerfile](image/Dockerfile): Ubuntu 24.04 with git, `gh`, `ssh`, Node.js 24, a C and C++ toolchain, `make` and `rustup` | `t3-sandbox:latest` |
 
 ## The template
 
@@ -111,7 +114,7 @@ Install and log in to what is needed, then type `exit`:
 
 The home folder you leave becomes the template. Run the command again to add, renew or remove something: it starts from the template you have.
 
-- **Only what you log in to here reaches a sandbox.** The plugin never copies a login of this machine. Whatever is in the template can be read by every worker and by everything a worker runs, and the internet is open to them: use logins made for this purpose, with as few rights as the work needs.
+- **Only what you log in to here reaches every sandbox**; a single one can also get [secrets](#secrets-for-one-sandbox) you stored for that. The plugin never copies a login of this machine by itself. Whatever is in the template can be read by every worker and by everything a worker runs, and the internet is open to them: use logins made for this purpose, with as few rights as the work needs.
 - **A login that is only an environment variable** goes into the file `~/.config/t3-sandbox/env` in the template, as lines `NAME=value`, without quotes. Every provider process in a sandbox gets these variables.
 - **Without a terminal**, the script runs the commands it reads from its input, for example `template.mjs < commands.sh`. It stops at the first command that fails, and then leaves the template as it was.
 - **Size.** Every `start` copies the template, so keep out what a worker can do without.
@@ -119,6 +122,29 @@ The home folder you leave becomes the template. Run the command again to add, re
 System packages belong in the image, not in the template: there is no `sudo` in a sandbox. To add one, build an image `FROM t3-sandbox:latest` that installs it as `USER root` and ends with `USER agent`, and name it in the config key `image`. An image of your own needs a user `agent` with the home folder `/home/agent`, a folder `/workspace` this user may write, and `sh`, `tar`, `curl` and Node.js on its `PATH`.
 
 `rustup` comes without a toolchain. A repository's `rust-toolchain.toml` brings its own; otherwise a worker runs `rustup default stable`.
+
+## Secrets for one sandbox
+
+What is in the template reaches every worker. A secret that only some workers need, such as a GitHub token with more rights or an SSH key, you store once under a name, and `start` puts it only into the sandboxes it is named for:
+
+    t3-bridge call local-sandbox.secret-add '{"name": "deploy-token", "file": "/path/to/a/file", "env": "DEPLOY_TOKEN"}'
+    t3-bridge call local-sandbox.start '{"target": {…}, "secrets": ["deploy-token"]}'
+
+`file` is a file on this machine that holds the value, so the value is in no command line. `secret-add` copies it and leaves the file alone: delete it yourself when you do not need it. The value has 1 byte to 64 KiB, the name has up to 32 lower-case letters, digits and hyphens, and at most 20 secrets are stored. Each secret is delivered in one of three ways:
+
+| Input of `secret-add` | In the sandbox |
+| --- | --- |
+| `"env": "DEPLOY_TOKEN"` | The environment variable `DEPLOY_TOKEN` of every provider process, and of what it starts. The value is one line; one newline at its end is dropped. `PATH`, `HOME` and names that begin with `T3_` or `T3CODE_` are refused |
+| `"path": ".ssh/id_ed25519"` | The file `~/.ssh/id_ed25519` with the same bytes and mode 0600; folders made for it get 0700. The path is relative to the home folder, without `..`, and not below `.config/t3-sandbox` |
+| `"github": true` | A GitHub token as the variable `GH_TOKEN`, which `gh` uses, and `git` over HTTPS to `github.com` too. A sandbox without a Git name or e-mail gets that of the token's account, for which `start` asks GitHub: when GitHub refuses the token then, `start` fails |
+
+- **The store** is `~/.t3-bridge/data/local-sandbox/secrets/`, a folder only you can read (0700), with two files (0600) for each secret: its value and its description. It is not part of the template, and no sandbox sees it. `disable` leaves it, as it leaves the template.
+- **To replace** a secret, run `secret-add` again with its name; **to remove** it, run `local-sandbox.secret-remove '{"name": "<name>"}'`. Both change the store only: a sandbox that has the secret keeps its copy until it is deleted, and the token or key stays valid until you revoke it where you made it.
+- **A sandbox gets its secrets while it starts**, never later. `start` creates nothing when a name is not stored or when two secrets have the same variable or path. The values go in on the standard input of `docker exec`; the sandbox's record and `local-sandbox.list` hold the names only, and the copies go with the sandbox.
+- **A worker can use a secret it was given, and could leak it:** it can read the value, everything it runs can too, and the internet is open to it. Name only what the task needs, and use tokens and keys made for this purpose, with few rights and an expiry date. It cannot get a secret it was not given: this plugin's commands are refused in a sandbox.
+- **A worker must not pass a secret to `t3-bridge call`.** The command runs on this machine, and its input is visible there in the list of processes.
+
+`ssh` came into the default image together with these commands. An image built before that does not have it: run `host-setup.mjs install` again, which builds the image.
 
 ## Drivers
 
@@ -165,10 +191,10 @@ A change applies to sandboxes started after it.
 
 ## What a worker can reach
 
-- **Files.** The provider and everything it starts run as an ordinary user without any capability, and cannot gain rights. The container's only mount is a read-only folder with the socket of its relay. It sees no file of this machine, and no other sandbox.
+- **Files.** The provider and everything it starts run as an ordinary user without any capability, and cannot gain rights. The container's only mount is a read-only folder with the socket of its relay. It sees no file of this machine, and no other sandbox. Of the stored secrets it has only those `start` was told to give it.
 - **Network.** The public internet is open. This machine's own addresses, the private ranges `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`, the link-local range `169.254.0.0/16`, the other sandboxes and everything over IPv6 are not reachable.
 - **T3.** Only the tools `request_secret` and `send_to_user`, for its own thread. T3's bearer token stays on this machine: the sandbox gets an opaque value, and a relay process per sandbox replaces it here. A secret that `request_secret` delivers as a file is copied to the same path in the sandbox before the worker gets its answer.
-- **Plugin commands.** `t3-bridge call <command> [json]` works in a sandbox for the commands of the other plugins enabled on this machine. The command runs here, with this machine's logins and in the folder T3 gave the worker here, not in the worker's clone, and only its answer goes back. It gets the caller's folder and sandbox in `LOCAL_SANDBOX_CALLER_DIR` and `LOCAL_SANDBOX_CALLER`. This plugin's own commands are refused. So a plugin you enable is open to your workers: enable plugins you trust with what a worker may ask of them.
+- **Plugin commands.** `t3-bridge call <command> [json]` works in a sandbox for the commands of the other plugins enabled on this machine. The command runs here, with this machine's logins and in the folder T3 gave the worker here, not in the worker's clone, and only its answer goes back. It gets the caller's folder and sandbox in `LOCAL_SANDBOX_CALLER_DIR` and `LOCAL_SANDBOX_CALLER`. This plugin's own commands are refused. The JSON input is visible in this machine's list of processes, so it must not hold a secret. So a plugin you enable is open to your workers: enable plugins you trust with what a worker may ask of them.
 
 This protects against what a worker or a dependency it installs does by mistake or on purpose, not against an attack on the Linux kernel or on Docker itself.
 
@@ -193,7 +219,7 @@ The page reads one file, `~/.t3-bridge/data/local-sandbox/page/status.json`. The
 Besides what `enable` does for every plugin and what [Host setup](#host-setup) lists:
 
 - T3's settings, `${T3CODE_HOME:-~/.t3}/userdata/settings.json`: `start` adds the provider instance `sandbox-<id>`, which T3 applies without a restart. `stop`, the reaper and a `start` that fails delete it again;
-- `~/.t3-bridge/data/local-sandbox/`: the template, and for each sandbox that exists a record and a folder in `runs/` and its lease. The release of a sandbox deletes them. `page/status.json` there is the file of [the status page](#the-status-page).
+- `~/.t3-bridge/data/local-sandbox/`: the template, the stored [secrets](#secrets-for-one-sandbox) in `secrets/`, and for each sandbox that exists a record and a folder in `runs/` and its lease. The release of a sandbox deletes its record, folder and lease. `page/status.json` there is the file of [the status page](#the-status-page).
 
 Each `start`, each `stop`, each run of the reaper and `disable` also remove what is left of finished sandboxes, for example by an earlier version of the plugin: their records, and the provider instances of this plugin that have no record. Those are the entries `sandbox-<id>` whose variable `T3_SANDBOX_RUN` names the same id and whose `binaryPath` is the wrapper in this bridge home, `$T3_BRIDGE_HOME/plugins/local-sandbox/bin/sandbox-provider.mjs`. The entries of a second bridge home that uses the same T3 are left alone.
 
@@ -215,7 +241,7 @@ Stop your sandboxes (`t3-bridge call local-sandbox.list` shows them), then:
     ~/.t3-bridge/plugins/local-sandbox/bin/host-setup.mjs uninstall
     t3-bridge disable local-sandbox
 
-`uninstall` removes the units, the slice, the firewall rules, the network and the default image, and leaves Docker installed; it refuses while a sandbox exists. `disable` removes the skill, the instruction block and the plugin's copy, and stops sandboxes that still run, in the background (`~/.t3-bridge/data/local-sandbox/release.log`). The template with its logins stays in `~/.t3-bridge/data/local-sandbox`: delete that folder yourself, once `release.log` shows that every sandbox was released.
+`uninstall` removes the units, the slice, the firewall rules, the network and the default image, and leaves Docker installed; it refuses while a sandbox exists. `disable` removes the skill, the instruction block and the plugin's copy, and stops sandboxes that still run, in the background (`~/.t3-bridge/data/local-sandbox/release.log`). The template with its logins and the stored secrets in `secrets/` stay in `~/.t3-bridge/data/local-sandbox`: delete that folder yourself, once `release.log` shows that every sandbox was released. To delete only the secrets, delete its folder `secrets`.
 
 ## Tests
 

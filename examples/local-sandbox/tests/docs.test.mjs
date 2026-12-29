@@ -44,7 +44,11 @@ test("the skill gives the steps of a delegation, and no text of the plugin names
   assert.match(skill, /only the T3 tools `request_secret` and `send_to_user`/);
   assert.match(skill, /nothing is kept for a finished sandbox/);
   assert.match(skill, /no sandbox of that id exists on this machine.*no longer listed/);
+  const secrets = skill.slice(skill.indexOf("## Secrets for one sandbox"), skill.indexOf("## The first setup"));
+  for (const rule of [/only the secrets the worker's task needs/, /only when the user asks for it/, /`request_secret` card with `delivery` `file`/, /whose path the user named in the chat/, /Never take a file you chose yourself, and never a value pasted into the chat/, /delete the card's file/, /never the value/, /never copy a login of this machine into the template/]) assert.match(secrets, rule);
   const readme = read("README.md");
+  assert.match(readme, /## Secrets for one sandbox[\s\S]*input is visible there in the list of processes/);
+  assert.match(read("image", "Dockerfile"), /\bgh git openssh-client\b/);
   assert.match(readme, /Nothing is kept for a finished sandbox/);
   assert.match(readme, /`No sandbox <id> exists on this machine`.*no longer listed/);
   const others = readdirSync("examples").filter(name => name !== "local-sandbox");

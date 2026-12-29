@@ -2,7 +2,8 @@
 // the bridge's targets that exists on this machine, without this plugin's own skill and instruction block, and the
 // plugin's sandbox/t3-bridge as ~/.local/bin/t3-bridge, so a worker can run `t3-bridge call`. A target under this
 // machine's home folder goes to the same path under the sandbox's home; any other goes to the same absolute path, written
-// by the container's root, so the worker can read it. Nothing else of this machine is copied.
+// by the container's root, so the worker can read it. Of this machine only the secrets
+// that `start` was asked for follow (lib/secrets.mjs).
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";

@@ -73,7 +73,7 @@ export function readInput(input) {
 }
 
 /** What a tool printed, for an error message: without `secrets` and colours, and of a JSON answer only its message. */
-function said({ stdout, stderr }, secrets) {
+export function said({ stdout, stderr }, secrets) {
   const lines = [stderr, stdout].map(text => {
     for (const secret of secrets) text = text.replaceAll(secret, "[secret]");
     return text.split("\n").map(line => {
@@ -85,6 +85,12 @@ function said({ stdout, stderr }, secrets) {
     }).filter(Boolean).join(" / ").slice(-1200);
   });
   return lines.filter(Boolean).join(" / ");
+}
+
+/** The Git name and e-mail of a GitHub account, from what `gh api user` printed for it. */
+export function accountIdentity(answer) {
+  const account = JSON.parse(answer);
+  return { name: account.name || account.login, email: account.email || account.id + "+" + account.login + "@users.noreply.github.com" };
 }
 
 /** The variable names in the template's file of variables. */
@@ -157,9 +163,9 @@ export async function setUp({ driver, login: id, secret, githubToken, gitName, g
     }
     const identity = { name: gitName, email: gitEmail };
     if (githubToken && !(gitName && gitEmail)) {
-      const account = JSON.parse(run("Git identity", ["gh", "api", "user"]));
-      identity.name ??= account.name || account.login;
-      identity.email ??= account.email || account.id + "+" + account.login + "@users.noreply.github.com";
+      const account = accountIdentity(run("Git identity", ["gh", "api", "user"]));
+      identity.name ??= account.name;
+      identity.email ??= account.email;
     }
     for (const [key, value] of Object.entries(identity)) if (value) run("Git identity", ["git", "config", "--global", "user." + key, value]);
 

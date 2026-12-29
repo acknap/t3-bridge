@@ -3,7 +3,7 @@
 // database). Nothing here reaches Docker, systemd, sudo or a real T3.
 //
 // `t3-bridge` runs this plugin's own commands with the targets of FAKE_BRIDGE_TARGETS, a JSON file. In the containers,
-// `gh` knows one account and accepts every token but "bad"; the tests' fake providers are described at FAKE_PROVIDER.
+// `gh` knows one account and accepts every token but "bad", stored or in GH_TOKEN; the tests' fake providers are described at FAKE_PROVIDER.
 //
 // A container is the folder FAKE_DOCKER_ROOT/containers/<name>. `docker exec` runs its command there: in arguments,
 // /home/agent, /workspace and the socket mount stand for the container's `home`, `workspace` and the mount's source, and
@@ -278,6 +278,7 @@ console.log(JSON.stringify(response.output));
 // Fake commands of a template container. Each appends what it was called with to $HOME/steps.log, and what it read from
 // its input only as a length, so a test can compare the order of the steps and find a secret where it does not belong.
 const FAKE_GH = String.raw`#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const args = process.argv.slice(2), home = process.env.HOME, hosts = join(home, ".config", "gh", "hosts.yml");
@@ -287,8 +288,11 @@ if (args[0] === "auth" && args[1] === "login" && args.includes("--with-token")) 
   if (token.startsWith("bad")) { console.error("error validating token " + token + ": HTTP 401: Bad credentials"); process.exit(1); }
   mkdirSync(join(hosts, ".."), { recursive: true });
   writeFileSync(hosts, token);
-} else if (args.join(" ") === "auth setup-git") process.exit(existsSync(hosts) ? 0 : 1);
-else if (args.join(" ") === "api user") {
+} else if (args.join(" ") === "auth setup-git") {
+  if (!existsSync(hosts) && !process.env.GH_TOKEN) { console.error("You are not logged into any GitHub hosts."); process.exit(1); }
+  process.exit(spawnSync("git", ["config", "--global", "credential.https://github.com.helper", "!/usr/bin/gh auth git-credential"]).status);
+} else if (args.join(" ") === "api user") {
+  if (process.env.GH_TOKEN?.startsWith("bad")) { console.error("gh: token " + process.env.GH_TOKEN + ": HTTP 401: Bad credentials"); process.exit(1); }
   if (existsSync(join(home, "no-account"))) { console.error("gh: HTTP 502"); process.exit(1); }
   console.log(JSON.stringify({ login: "sam", id: 42, name: "Sam Example", email: null }));
 } else process.exit(9);
