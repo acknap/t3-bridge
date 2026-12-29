@@ -114,7 +114,7 @@ Install and log in to what is needed, then type `exit`:
 
 The home folder you leave becomes the template. Run the command again to add, renew or remove something: it starts from the template you have.
 
-- **Only what you log in to here reaches a sandbox.** The plugin never copies a login of this machine. Whatever is in the template can be read by every worker and by everything a worker runs, and the internet is open to them: use logins made for this purpose, with as few rights as the work needs.
+- **Only what you log in to here reaches every sandbox**; a single one can also get [secrets](#secrets-for-one-sandbox) you stored for that. The plugin never copies a login of this machine by itself. Whatever is in the template can be read by every worker and by everything a worker runs, and the internet is open to them: use logins made for this purpose, with as few rights as the work needs.
 - **A login that is only an environment variable** goes into the file `~/.config/t3-sandbox/env` in the template, as lines `NAME=value`, without quotes. Every provider process in a sandbox gets these variables.
 - **Without a terminal**, the script runs the commands it reads from its input, for example `template.mjs < commands.sh`. It stops at the first command that fails, and then leaves the template as it was.
 - **Size.** Every `start` copies the template, so keep out what a worker can do without.
