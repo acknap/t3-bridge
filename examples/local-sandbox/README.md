@@ -180,13 +180,13 @@ A sandbox lives for one hour. While a T3 thread bound to it is running, its rela
 
 ## The status page
 
-`page/page.html` shows the sandboxes of this machine: how many there are and how many of them work, the free memory and disk space and the load, and for each sandbox its model, the title of its T3 thread, whether that thread is running, and how long its lease still lasts. The page only shows: nothing can be started or stopped from it. A desktop add-on that reads plugin pages can display it; `page/page.json` gives such a program the page's label, its icon and the file it reads. Without such a program nothing shows the page, and nothing else depends on it.
+`page/page.html` shows the sandboxes of this machine: how many there are and how many of them work, the free memory and disk space and the processor use, and for each sandbox its model, the title of its T3 thread, whether that thread is running, and how long its lease still lasts. The card `CPU` shows the processor use in percent, from the figures T3 Code gives of the server, and under it the load and the number of cores (`load 11.04 · 6 cores`); without those figures it shows `–` over the same line. A sandbox without a thread is shown as `Starting…` for the first two minutes after its creation, and as `No thread` from then on. The page only shows: nothing can be started or stopped from it. A desktop add-on that reads plugin pages can display it; `page/page.json` gives such a program the page's label, its icon and the file it reads. Without such a program nothing shows the page, and nothing else depends on it.
 
-The page reads one file, `~/.t3-bridge/data/local-sandbox/page/status.json`. The reaper writes it every minute, and each `start` and each `stop` begins to write it in the background when it is done, so it is a few seconds behind them. Writing it never makes any of them fail or wait. A figure that could not be read is `null` in the file. To write it by hand and see why that fails:
+The page reads one file, `~/.t3-bridge/data/local-sandbox/page/status.json`. The reaper writes it every minute, and each `start` and each `stop` begins to write it in the background when it is done, so it is a few seconds behind them. The relay of a sandbox begins to write it too, when a worker with a new thread starts there: it looks every 2 seconds, for at most a minute, whether T3 has bound the thread to the sandbox, and then the title of the thread is in the file a few seconds later. Writing it never makes any of them, or a worker, fail or wait. A figure that could not be read is `null` in the file. To write it by hand and see why that fails:
 
     ~/.t3-bridge/plugins/local-sandbox/bin/write-status.mjs
 
-`thread` is `null` for a sandbox to which no thread is bound. To learn a thread's title and status, the plugin runs `t3 thread show`, which takes about three seconds of processor time for each sandbox, every minute.
+`thread` is `null` for a sandbox to which no thread is bound. To learn a thread's title and status, the plugin runs `t3 thread show`, which takes about three seconds of processor time for each sandbox, each time the file is written.
 
 ## What it changes
 

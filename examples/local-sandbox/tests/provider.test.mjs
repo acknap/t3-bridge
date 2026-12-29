@@ -477,3 +477,89 @@ test("the relay renews the lease by itself, and a config value changes the durat
   await until("the relay extends the lease", () => readJson(path).deadline > first.deadline);
   assert.ok(readJson(path).deadline <= first.createdAt + 600);
 });
+
+// The status file of the page ------------------------------------------------------------------------------------------
+
+const OLD = "2020-01-01T00:00:00Z";
+
+/**
+ * A sandbox whose relay looks for a new thread's binding every 100 ms for 2 s. Its status file, as `start` left it, is
+ * marked with an old time, so that a later write shows; no reaper runs.
+ */
+async function watched(t) {
+  const h = await harness(t);
+  const id = await h.start({}, { LOCAL_SANDBOX_BINDING_LOOK_MS: "100", LOCAL_SANDBOX_BINDING_WAIT_MS: "2000" });
+  const file = join(h.data, "page", "status.json");
+  const age = () => writeJson(file, { ...readJson(file), written: OLD });
+  await until("the start is in the file", () => existsSync(file) && readJson(file).sandboxes[0]?.state === "active");
+  age();
+  writeJson(join(h.t3Root, "threads.json"), { "thread-1": { status: "running", title: "Fix the parser" }, "thread-2": { status: "running", title: "Test it" } });
+  return {
+    h, id, file, age, bind: (thread, session = "session-1") => h.t3.bind("sandbox-" + id, session, [thread]),
+    written: () => readJson(file).written, title: () => readJson(file).sandboxes[0].thread?.title,
+  };
+}
+
+/** Whether the provider process and the relay of sandbox `id` still do their work. */
+async function working(h, id, provider) {
+  provider.child.stdin.write('{"still":"here"}\n');
+  await until("the provider answers", () => provider.output().includes('echo:{"still":"here"}'));
+  assert.equal((await fetch("http://127.0.0.1:" + h.record(id).port + "/mcp", { method: "POST" })).status, 403, "the relay answers");
+  assert.equal(provider.child.exitCode, null);
+}
+
+test("a new worker's thread is in the page's status file once T3 has bound it, without the reaper, and is written once", async t => {
+  const { h, id, age, bind, written, title } = await watched(t);
+  bind("thread-1");
+  const provider = await live(h, id, { thread: "thread-1" });
+  await until("the title is in the file", () => title() === "Fix the parser");
+  assert.notEqual(written(), OLD);
+  // The provider process registers again every 200 ms here, and another process of the same thread is no new thread.
+  age();
+  await live(h, id, { thread: "thread-1" });
+  await wait(1000);
+  assert.equal(written(), OLD, "no second write for the same thread");
+  bind("thread-2", "session-2");
+  await live(h, id, { thread: "thread-2" });
+  await until("the next thread begins a write", () => written() !== OLD);
+  await working(h, id, provider);
+});
+
+test("a thread that T3 binds a second after its worker started still gets its title into the status file", async t => {
+  const { h, id, bind, written, title } = await watched(t);
+  await live(h, id, { thread: "thread-1" });
+  await wait(1000);
+  assert.equal(written(), OLD, "nothing is written before the binding");
+  bind("thread-1");
+  await until("the title is in the file", () => title() === "Fix the parser");
+});
+
+test("a provider process without a thread, and a thread T3 never binds, begin no write of the status file", async t => {
+  const { h, id, bind, written } = await watched(t);
+  bind("thread-2");
+  await live(h, id);
+  await wait(1000);
+  assert.equal(written(), OLD, "no thread id");
+  const provider = await live(h, id, { thread: "thread-1" });
+  await wait(2500);
+  assert.equal(written(), OLD, "not bound: another thread's binding does not count");
+  bind("thread-1", "session-2");
+  await wait(1000);
+  assert.equal(written(), OLD, "the relay no longer looks");
+  await working(h, id, provider);
+});
+
+test("a status file that cannot be written, or T3's records that cannot be read, stop neither the relay nor a provider process", async t => {
+  const { h, id, file, bind } = await watched(t);
+  rmSync(join(h.data, "page"), { recursive: true });
+  writeFileSync(join(h.data, "page"), "not a folder");
+  bind("thread-1");
+  const provider = await live(h, id, { thread: "thread-1" });
+  await wait(1000);
+  await working(h, id, provider);
+  rmSync(h.t3.dbPath);
+  const other = await live(h, id, { thread: "thread-2" });
+  await wait(500);
+  await working(h, id, other);
+  assert.equal(existsSync(file), false);
+});

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // write-status.mjs [--out <folder>]
 //
-// Writes the status file of the page (lib/page.mjs), once. `start` and `stop` begin it in the background. With --out it
-// writes the file into that folder, which must exist or be creatable, and changes nothing in the bridge home.
+// Writes the status file of the page (lib/page.mjs), once. `start`, `stop` and the relay of a sandbox begin it in the
+// background. With --out it writes the file into that folder, which must exist or be creatable, and changes nothing in
+// the bridge home.
 import { writeStatus } from "../lib/page.mjs";
 
 process.umask(0o077);

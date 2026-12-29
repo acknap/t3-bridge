@@ -2,8 +2,9 @@
 // The relay of one sandbox, started detached by `start` or by the sandbox's first provider process:
 //   sandbox-relay.mjs <id>      (with T3_BRIDGE_HOME set)
 // It listens on the Unix socket runs/<id>/sock/relay.sock, whose folder is the sandbox's only mount, and accepts only
-// /mcp and /call there. It extends the sandbox's lease while a thread of it is running (lib/lease.mjs). It stops by
-// itself once the run is no longer starting or active, or on SIGTERM.
+// /mcp and /call there. It extends the sandbox's lease while a thread of it is running (lib/lease.mjs), and begins to
+// write the page's status file (lib/page.mjs) when T3 has bound a new worker's thread. It stops by itself once the run
+// is no longer starting or active, or on SIGTERM.
 //
 // Credentials. T3's MCP token stays here. Each provider process registers, over the control socket (0600, in the run's
 // 0700 folder, which the sandbox does not see), the opaque credentials it handed the sandbox; a request needs exactly one
@@ -32,13 +33,15 @@ import { createServer, request as httpRequest } from "node:http";
 import { createServer as createSocketServer } from "node:net";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bridgeHome, identity, sameProcess, setting } from "../lib/common.mjs";
+import { bridgeHome, delay, identity, sameProcess, setting } from "../lib/common.mjs";
 import { containerName, USER } from "../lib/container.mjs";
 import { docker, dockerSpawn, killDocker } from "../lib/engine.mjs";
 import { CALL_CREDENTIAL, OPAQUE } from "../lib/frames.mjs";
 import { renewLease } from "../lib/lease.mjs";
+import { beginStatusFile } from "../lib/page.mjs";
 import { recordRelay, sandboxSocket, socketPath } from "../lib/relay.mjs";
 import { ACTIVE, loadRun, runDir } from "../lib/runs.mjs";
+import { bindings, databasePath } from "../lib/sessions.mjs";
 
 process.umask(0o077);
 const id = process.argv[2];
@@ -100,7 +103,31 @@ function registerCall(pid, credential, cwd, thread) {
   const current = callCredentials.get(credential);
   if (current && ownerKey(current.owner) !== ownerKey(owner)) return false;
   callCredentials.set(credential, { owner, cwd, thread });
+  if (thread !== null) writeWhenBound(thread);
   return true;
+}
+
+const BINDING_LOOK = setting("BINDING_LOOK", 2000);
+const BINDING_WAIT = setting("BINDING_WAIT", 60_000);
+const seenThreads = new Set();
+
+/**
+ * Begins to write the page's status file once T3's records bind `thread` to this sandbox's provider instance, so that
+ * the page tells its title before the reaper's next run. Does so once for each thread, gives up after BINDING_WAIT, and
+ * never rejects: neither this relay nor a provider process waits for it.
+ */
+async function writeWhenBound(thread) {
+  if (seenThreads.has(thread)) return;
+  seenThreads.add(thread);
+  const deadline = Date.now() + BINDING_WAIT;
+  for (;;) {
+    try {
+      const bound = await bindings(record.instance, databasePath(record.settingsPath));
+      if (bound.some(row => row.thread === thread)) return beginStatusFile(home);
+    } catch {} // T3's records may be readable at the next look.
+    if (Date.now() + BINDING_LOOK > deadline) return;
+    await delay(BINDING_LOOK);
+  }
 }
 
 function releaseOwner(pid) {
