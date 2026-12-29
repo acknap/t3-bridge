@@ -1,10 +1,10 @@
 // Secrets for one sandbox: local-sandbox.secret-add, secrets and secret-remove, and their delivery by local-sandbox.start.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { dockerCalls, engineCallCount } from "./fakes.mjs";
-import { entries, harness, SOURCE } from "./harness.mjs";
+import { containerDir, dockerCalls, engineCallCount, failDocker } from "./fakes.mjs";
+import { collect, entries, harness, plugin, SOURCE, until } from "./harness.mjs";
 
 const mode = path => statSync(path).mode & 0o777;
 const TOKEN = "value-of-the-env-secret-4711", KEY = "-----BEGIN INVENTED KEY-----\nline-of-the-path-secret-0815\n\ttab and ümlaut\n-----END INVENTED KEY-----\n";
@@ -190,4 +190,151 @@ test("start refuses a secret that is not stored, a wrong list and two secrets fo
   await refused(["one", "one"], /secret one .*twice/);
   assert.deepEqual(creates(h), []);
   assert.deepEqual(entries(join(h.data, "runs")), []);
+});
+
+// Delivery -----------------------------------------------------------------------------------------------------------
+
+const GITHUB = "invented-github-token-0042";
+const VALUES = [TOKEN, KEY, GITHUB];
+const homeOf = (h, id) => join(containerDir(h.dockerRoot, id), "home");
+const envFile = (h, id) => join(homeOf(h, id), ".config", "t3-sandbox", "env");
+/** What the fake engine read on the standard input of each `docker exec`. */
+const inputs = h => entries(join(h.dockerRoot, "exec-input")).map(name => readFileSync(join(h.dockerRoot, "exec-input", name)));
+
+/** Stores one secret of each way of delivery: deploy (env), key (path) and github. */
+async function threeSecrets(h) {
+  await h.add("deploy", TOKEN + "\n", { env: "DEPLOY_TOKEN" });
+  await h.add("key", KEY, { path: ".ssh/keys/deploy" });
+  await h.add("github", GITHUB + "\n", { github: true });
+}
+
+/** Whether `bytes` hold `value`, or its first or a middle line, or its base64 form. */
+const holds = (bytes, value) => [value, ...value.trim().split("\n").filter(line => line.length > 12), Buffer.from(value).toString("base64")].some(form => bytes.includes(form));
+
+/**
+ * The files of the fake machine that hold a part of `value`: neither the store and the files that were given to
+ * secret-add, nor what the engine read on standard input, nor the home folders of the sandboxes `having` it.
+ */
+function holders(h, value, having = []) {
+  const allowed = [h.store, join(h.root, "given"), join(h.dockerRoot, "exec-input"), ...having.map(id => homeOf(h, id))];
+  return readdirSync(h.root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name))
+    .filter(path => !allowed.some(folder => path.startsWith(folder + "/")) && holds(readFileSync(path), value));
+}
+
+/** Runs `script` in the sandbox as T3 runs the provider there; returns its standard output. */
+async function asProvider(h, id, script) {
+  const result = await collect(process.execPath, [join(plugin, "bin", "sandbox-provider.mjs"), "--run", script], { cwd: h.home, env: { ...h.env, T3_SANDBOX_RUN: id }, input: "" });
+  assert.equal(result.code, 0, result.stderr);
+  return result.stdout.toString("utf8");
+}
+
+test("a sandbox gets exactly the secrets it was named: a variable, a file and the GitHub setup; another sandbox gets none", async t => {
+  const h = await machine(t);
+  writeFileSync(join(h.data, "template", ".config", "t3-sandbox", "env"), "LOGIN=from the template\nDEPLOY_TOKEN=older");
+  await threeSecrets(h);
+  await h.add("other", "value-nobody-named", { env: "OTHER" });
+  const given = await startWith(h, ["deploy", "key", "github"]), plain = await startWith(h);
+  assert.equal(given.ok && plain.ok, true, JSON.stringify([given, plain]));
+  const id = given.output.sandbox, without = plain.output.sandbox;
+
+  assert.equal(readFileSync(envFile(h, id), "utf8"), "LOGIN=from the template\nDEPLOY_TOKEN=older\nDEPLOY_TOKEN=" + TOKEN + "\nGH_TOKEN=" + GITHUB + "\n");
+  assert.equal(mode(envFile(h, id)), 0o600);
+  const file = join(homeOf(h, id), ".ssh", "keys", "deploy");
+  assert.equal(readFileSync(file, "utf8"), KEY);
+  assert.equal(mode(file), 0o600);
+  for (const folder of [".ssh", ".ssh/keys"]) assert.equal(mode(join(homeOf(h, id), folder)), 0o700, folder);
+  assert.equal(await asProvider(h, id, 'printf "%s|%s|%s" "$LOGIN" "$DEPLOY_TOKEN" "$GH_TOKEN"'), ["from the template", TOKEN, GITHUB].join("|"));
+  // git asks gh for the token; the identity is that of the token's account.
+  assert.deepEqual(readFileSync(join(homeOf(h, id), "steps.log"), "utf8").trim().split("\n"), ["gh auth setup-git", "gh api user"]);
+  assert.match(await asProvider(h, id, "git config --global --list"), /credential\.https:\/\/github\.com\.helper=!.*gh auth git-credential\nuser\.name=Sam Example\nuser\.email=42\+sam@users\.noreply\.github\.com/);
+
+  assert.equal(readFileSync(envFile(h, without), "utf8"), "LOGIN=from the template\nDEPLOY_TOKEN=older");
+  for (const path of [".ssh", ".gitconfig", "steps.log"]) assert.equal(existsSync(join(homeOf(h, without), path)), false, path);
+  for (const value of [...VALUES, "value-nobody-named"]) assert.deepEqual(holders(h, value, [id]), [], "outside the sandbox that was given it");
+  assert.equal(holds(readFileSync(envFile(h, id)), "value-nobody-named"), false);
+});
+
+test("a value reaches the sandbox on the standard input of docker exec only, and is in no argument, variable, record, log or output", async t => {
+  const h = await machine(t);
+  await threeSecrets(h);
+  const outputs = [];
+  for (const value of VALUES) {
+    // The fake engine notes whether an argument, a variable for the container or one of its own holds this text.
+    writeFileSync(join(h.dockerRoot, "probe"), value.trim().split("\n")[1] ?? value);
+    outputs.push(await startWith(h, ["deploy", "key", "github"]));
+  }
+  rmSync(join(h.dockerRoot, "probe"));
+  assert.ok(outputs.every(output => output.ok), JSON.stringify(outputs));
+  const ids = outputs.map(output => output.output.sandbox);
+  await asProvider(h, ids[0], "true");
+  outputs.push(await h.command("local-sandbox.list"), await h.command("local-sandbox.secrets"));
+  await until("the status file is written", () => existsSync(join(h.data, "page", "status.json")));
+  const calls = dockerCalls(h.dockerRoot);
+  assert.equal(calls.some(call => call.probe), false);
+  for (const value of VALUES) {
+    assert.equal(inputs(h).filter(input => input.includes(value)).length, 3, "once for each sandbox, as it is");
+    for (const { args } of calls) assert.equal(args.some(arg => holds(arg, value)), false, args.join(" "));
+    assert.equal(holds(JSON.stringify(outputs), value), false);
+    assert.deepEqual(holders(h, value, ids), []);
+  }
+  for (const id of ids) for (const path of [h.recordFile(id), join(h.data, "leases", id + ".json"), join(h.data, "runs", id, "relay.log")]) assert.ok(existsSync(path), path);
+});
+
+test("a github secret keeps the Git identity a sandbox has, also one that a path secret brings, and asks GitHub for the missing part only", async t => {
+  const h = await machine(t);
+  await h.add("github", GITHUB, { github: true });
+  await h.add("identity", "[user]\n\tname = Ada\n\temail = ada@example.com\n", { path: ".gitconfig" });
+  const id = (await startWith(h, ["github", "identity"])).output.sandbox;
+  assert.equal(readFileSync(join(homeOf(h, id), "steps.log"), "utf8"), "gh auth setup-git\n");
+  assert.match(await asProvider(h, id, "git config --global --list"), /^user\.name=Ada\nuser\.email=ada@example\.com\ncredential\./);
+  writeFileSync(join(h.data, "template", ".gitconfig"), "[user]\n\tname = Bea\n");
+  const other = (await startWith(h, ["github"])).output.sandbox;
+  assert.equal(await asProvider(h, other, "git config user.name; git config user.email"), "Bea\n42+sam@users.noreply.github.com\n");
+});
+
+test("a named secret wins over a variable of the same name that passEnv lets through", async t => {
+  const h = await machine(t);
+  await h.add("deploy", TOKEN, { env: "PASS_ME" });
+  h.env.PASS_ME = "from this machine";
+  const id = (await startWith(h, ["deploy"])).output.sandbox, plain = (await startWith(h)).output.sandbox;
+  assert.equal(await asProvider(h, id, 'printf %s "$PASS_ME"'), TOKEN);
+  assert.equal(await asProvider(h, plain, 'printf %s "$PASS_ME"'), "from this machine");
+});
+
+test("a delivery that fails makes start fail with the secret's name and no value, and leaves nothing of the sandbox", async t => {
+  const h = await machine(t);
+  await threeSecrets(h);
+  await h.add("bad", "bad-invented-token", { github: true });
+  await h.add("folder", KEY, { path: ".config" });
+  const cases = [
+    [["deploy"], /secret deploy .*exit status 1.*no space: \[secret\]/, { cmd: "exec", contains: " env DEPLOY_TOKEN", stderr: "no space: " + TOKEN }],
+    [["deploy", "key"], /secret key .*exit status 1/, { cmd: "exec", contains: " path .ssh/keys/deploy" }],
+    [["github"], /secret github .*exit status 4.*says no/, { cmd: "exec", contains: "gh auth setup-git", status: 4, stderr: "gh says no" }],
+    [["bad"], /secret bad .*token \[secret\]: HTTP 401/],
+    [["folder"], /secret folder .*\.config/],
+  ];
+  for (const [names, pattern, rule] of cases) {
+    if (rule) failDocker(h.dockerRoot, [rule]);
+    const message = await h.refused("start", { target: SOURCE, secrets: names }, pattern, [...VALUES, "bad-invented-token", "line-of-the-path-secret"]);
+    assert.deepEqual(entries(join(h.dockerRoot, "containers")), [], message);
+    assert.deepEqual(Object.keys(h.instances()), ["src"], message);
+    for (const folder of ["runs", "leases", "locks"]) assert.deepEqual(entries(join(h.data, folder)), [], message + ": " + folder);
+  }
+  for (const value of VALUES) assert.deepEqual(holders(h, value), []);
+  assert.equal((await h.ok("secrets")).length, 5, "the store is as it was");
+});
+
+test("a sandbox keeps a secret that was removed or replaced in the store, and stop leaves no copy outside the store", async t => {
+  const h = await machine(t);
+  await threeSecrets(h);
+  const id = (await startWith(h, ["deploy", "key", "github"])).output.sandbox;
+  await asProvider(h, id, "true");
+  await h.ok("secret-remove", { name: "deploy" });
+  await h.add("github", "a-newer-github-token", { github: true });
+  assert.equal(await asProvider(h, id, 'printf "%s|%s" "$DEPLOY_TOKEN" "$GH_TOKEN"'), TOKEN + "|" + GITHUB);
+  assert.deepEqual((await h.ok("list"))[0].secrets, ["deploy", "key", "github"]);
+  assert.deepEqual(await h.ok("stop", { sandbox: id }), { sandbox: id, state: "deleted" });
+  assert.equal(existsSync(containerDir(h.dockerRoot, id)), false);
+  for (const value of VALUES) assert.deepEqual(holders(h, value), []);
+  assert.deepEqual((await h.ok("secrets")).map(({ name }) => name), ["github", "key"]);
 });

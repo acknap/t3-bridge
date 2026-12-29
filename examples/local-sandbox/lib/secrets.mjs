@@ -4,6 +4,9 @@
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { dataDir, ensureDir, exists, isObject, isText, now, readJson, writeAtomic } from "./common.mjs";
+import { program, USER } from "./container.mjs";
+import { docker } from "./engine.mjs";
+import { accountIdentity, said } from "./setup.mjs";
 
 const MOST = 20;
 const MAX_BYTES = 64 * 1024;
@@ -104,11 +107,13 @@ export function removeSecret(input, home) {
   return { name, removed: true };
 }
 
+/** The variable a delivery sets in a sandbox; undefined for a file. */
+const variable = delivery => delivery === "github" ? "GH_TOKEN" : delivery.env;
 /** The one place in a sandbox a delivery fills, as the messages name it. */
-const place = delivery => delivery.path ? "path " + delivery.path : "variable " + (delivery === "github" ? "GH_TOKEN" : delivery.env);
+const place = delivery => delivery.path ? "path " + delivery.path : "variable " + variable(delivery);
 
 /**
- * The stored secrets that `start` was asked for, as {name, delivery, value}, in the given order. Throws when one is not
+ * The stored secrets that `start` was asked for, as {name, delivery, variable, value}, in the given order. Throws when one is not
  * stored or two would fill the same place.
  */
 export function namedSecrets(names = [], home) {
@@ -120,6 +125,41 @@ export function namedSecrets(names = [], home) {
     if (other === name) throw new Error("The secret " + name + " is named twice; no sandbox was started");
     if (other) throw new Error("The secrets " + other + " and " + name + " are both delivered to the " + where + ", so a sandbox can have only one of them; no sandbox was started");
     taken.set(where, name);
-    return { name, delivery, value: readFileSync(valuePath(name, home)) };
+    return { name, delivery, variable: variable(delivery), value: readFileSync(valuePath(name, home)) };
   });
+}
+
+/**
+ * Puts `secrets` (namedSecrets) into `container`, as the sandbox's user. A value goes there on the standard input of
+ * `docker exec` only. An error names the secret. The Git setup comes last, on top of what a file among them brings.
+ */
+export function deliverSecrets(container, secrets) {
+  /** Runs `words` in the container for `secret`; returns the result, which has exit status 0 or one of `accepted`. */
+  const run = ({ name, value }, words, { input, accepted = [] } = {}) => {
+    const result = docker(["exec", ...(input === undefined ? [] : ["-i"]), "-u", USER, container, ...words], { input });
+    if (result.status === 0 || accepted.includes(result.status)) return result;
+    const message = said(result, [value.toString("utf8").trim()].filter(Boolean));
+    throw new Error("Putting the secret " + name + " into the sandbox failed" + (result.status === null ? " (no answer in time)" : " with exit status " + result.status) + (message ? ": " + message : ""));
+  };
+  for (const secret of secrets) {
+    const target = secret.variable ? ["env", secret.variable] : ["path", secret.delivery.path];
+    run(secret, ["node", "-e", program("secret.cjs"), ...target], { input: secret.value });
+  }
+  const github = secrets.find(secret => secret.delivery === "github");
+  if (github) setUpGit((words, options) => run(github, words, options));
+}
+
+/**
+ * Makes `git` in the sandbox ask `gh`, which reads GH_TOKEN, for its login to github.com, and gives Git the name and
+ * e-mail of the token's account where the sandbox has none, as local-sandbox.setup does it for the template.
+ */
+function setUpGit(run) {
+  /** As the wrapper starts the provider in a sandbox: with the variables of its file, so `gh` finds the token there. */
+  const gh = (...words) => run(["sh", "-c", program("run.sh"), "t3-secret", "secret", "", "gh", ...words]).stdout;
+  gh("auth", "setup-git");
+  // Exit status 1: the key is not set.
+  const missing = ["name", "email"].filter(key => run(["git", "config", "--get", "user." + key], { accepted: [1] }).stdout.trim() === "");
+  if (!missing.length) return;
+  const account = accountIdentity(gh("api", "user"));
+  for (const key of missing) run(["git", "config", "--global", "user." + key, account[key]]);
 }
