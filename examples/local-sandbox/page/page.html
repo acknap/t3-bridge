@@ -59,8 +59,9 @@
 <main id="page"></main>
 <script>
 "use strict";
-// A message is {"version": 1, "now": <epoch ms>, "data": {"status.json": <the status file, or null>}, ...}. The page
-// asks for nothing: it draws the last message it got, and counts the time left down by itself.
+// A message is {"version": 1, "now": <epoch ms>, "host": <T3 Code's figures of the server, or null>,
+// "data": {"status.json": <the status file, or null>}, ...}. The page asks for nothing: it draws the last message it got,
+// and counts the time left down by itself.
 const HOUR = 3600;
 const isObject = value => typeof value === "object" && value !== null && !Array.isArray(value);
 const ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -82,6 +83,13 @@ function spaceCard(label, figures, free) {
   return card(label, gib(figures[free]), "of " + gib(figures.totalMiB) + " GiB", 1 - figures[free] / figures.totalMiB);
 }
 
+/** The processor time in use, a share from 0 to 1 that T3 Code measures, with the load and the cores of the status file. */
+function processorCard(host, { load1, cpus }) {
+  const used = host?.cpuUtilization, known = Number.isFinite(used);
+  const facts = [Number.isFinite(load1) ? "load " + load1.toFixed(2) : "", Number.isFinite(cpus) ? cpus + " cores" : ""];
+  return card("CPU", known ? Math.round(used * 100) : "–", known ? "%" : "", used, facts.filter(Boolean).join(" · "));
+}
+
 /** A colour for each sandbox: from its name, and another one where an older sandbox has that colour. */
 function colours(sandboxes) {
   const taken = new Set(), found = new Map();
@@ -101,6 +109,9 @@ const STATES = new Map([[true, "working"], [null, "unknown"]]);
 /** `working`, `idle`, or `unknown` when a thread is bound and its status could not be read. */
 const stateOf = ({ thread }) => (thread ? STATES.get(thread.working) : undefined) ?? "idle";
 
+/** Seconds after its creation in which a sandbox without a thread is said to be starting. */
+const STARTING = 120;
+
 function row(entry, colour, now) {
   const { sandbox, model, created, deadline, thread } = entry;
   const known = Number.isFinite(deadline);
@@ -109,8 +120,9 @@ function row(entry, colour, now) {
   const age = Math.min(HOUR, Math.max(0, now - Date.parse(created) / 1000)) || 0;
   const part = (name, from, length) => '<i class="' + name + '" style="left:' + percent(from / (2 * HOUR)) + "%;width:" + percent(length / (2 * HOUR)) + '%"></i>';
   const end = new Date(deadline * 1000);
-  const state = stateOf(entry);
-  const title = thread ? thread.title ?? "Thread title unknown" : "No thread";
+  const starting = !thread && now - Date.parse(created) / 1000 < STARTING;
+  const state = starting ? "starting" : stateOf(entry);
+  const title = thread ? thread.title ?? "Thread title unknown" : starting ? "Starting…" : "No thread";
   return div("row",
     '<div><div class="name" style="--c:' + colour + '"><i></i><span>' + escape(sandbox) + "</span></div>" + div("dim model", escape(model ?? "–")) + "</div>",
     "<div>" + div("th", '<b title="' + escape(title) + '">' + escape(title) + "</b>", '<span class="st' + (state === "working" ? " run" : "") + '">' + state + "</span>") +
@@ -126,13 +138,12 @@ function view(message, nowMs) {
   const count = state => sandboxes.filter(entry => stateOf(entry) === state).length;
   const unknown = count("unknown");
   const old = nowMs - Date.parse(status.written) > 180_000;
-  const load = Number.isFinite(status.load1);
   const colour = colours(sandboxes);
   return (old ? div("note", "Status is older than 3 minutes") : "") + div("grid",
     card("Sandboxes", sandboxes.length, "", undefined, count("working") + " working · " + count("idle") + " idle" + (unknown ? " · " + unknown + " unknown" : "")),
     spaceCard("Memory free", status.memory, "availableMiB"),
     spaceCard("Disk free", status.disk, "freeMiB"),
-    card("Load", load ? status.load1.toFixed(2) : "–", Number.isFinite(status.cpus) ? status.cpus + " cores" : "", load ? status.load1 / status.cpus : undefined),
+    processorCard(message.host, status),
   ) + (sandboxes.length ? div("box", div("cap", "<span>Sandbox lifetime</span><span>2-hour window</span>"),
     ...sandboxes.map(entry => row(entry, colour.get(entry.sandbox), nowMs / 1000)),
     '<div class="axis"><div><span>−1 h</span><span>now</span><span>+1 h</span></div></div>') : div("box none", "No sandboxes are running"));

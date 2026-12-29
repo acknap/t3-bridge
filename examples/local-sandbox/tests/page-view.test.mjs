@@ -15,15 +15,15 @@ const status = (sandboxes, more = {}) => ({
   version: 1, written: iso(NOW - 20_000), memory: { totalMiB: 11_719, availableMiB: 5837 }, disk: { totalMiB: 59_392, freeMiB: 8192 }, load1: 1.98, cpus: 6, sandboxes, ...more,
 });
 
-/** The markup view() makes of `file` at `now`, in a context without a document, and its text alone. */
-function view(file, now = NOW, zone = "UTC") {
+/** The markup view() makes of `file` at `now`, with T3's figures `host`, in a context without a document, and its text alone. */
+function view(file, now = NOW, zone = "UTC", host = null) {
   const context = createContext({ Intl });
   const [, script] = html().match(/<script>([^]*?)<\/script>/);
   const before = process.env.TZ;
   process.env.TZ = zone;
   try {
     runInContext(script, context);
-    context.message = { version: 1, now, environment: { label: "Server" }, host: null, data: { "status.json": file } };
+    context.message = { version: 1, now, environment: { label: "Server" }, host, data: { "status.json": file } };
     const markup = runInContext("view(message, message.now)", context);
     return { markup, text: markup.replace(/<[^>]*>/g, "\n").replace(/\n+/g, "\n") };
   } finally {
@@ -51,13 +51,47 @@ test("the four cards show the file's figures, and an empty list says that no san
   assert.match(text, /Sandboxes\n0\n0 working · 0 idle\n/);
   assert.match(text, /Memory free\n5\.7\nof 11\.4 GiB\n/);
   assert.match(text, /Disk free\n8\.0\nof 58\.0 GiB\n/);
-  assert.match(text, /Load\n1\.98\n6 cores\n/);
+  assert.match(text, /CPU\n–\nload 1\.98 · 6 cores\n/);
   assert.match(text, /No sandboxes are running/);
   assert.doesNotMatch(text, /older than/);
   assert.doesNotMatch(markup, /class="row"/);
   const none = view(status([], { memory: null, disk: null, load1: null })).text;
-  assert.match(none, /Memory free\n–\n[^]*Disk free\n–\n[^]*Load\n–\n6 cores/);
+  assert.match(none, /Memory free\n–\n[^]*Disk free\n–\n[^]*CPU\n–\n6 cores\n/);
   assert.doesNotMatch(none, /NaN|null|undefined/);
+});
+
+test("the processor card shows T3's share in percent, and the load and the number of cores under it", () => {
+  const file = status([], { load1: 11.04, cpus: 6 });
+  /** The CPU card's text, and the class of its meter's bar or null. */
+  const cpu = (host, figures = file) => {
+    const { markup, text } = view(figures, NOW, "UTC", host);
+    assert.doesNotMatch(text, /\nLoad\n/);
+    const card = markup.slice(markup.indexOf('<div class="lab">CPU<'));
+    return [text.slice(text.indexOf("\nCPU\n"), text.indexOf("\nNo sandboxes")), /<div class="meter"><i class="(\w+)"/.exec(card)?.[1] ?? null];
+  };
+  assert.deepEqual(cpu({ cpuUtilization: 0.5403225806451613, cpuCount: 6 }), ["\nCPU\n54\n%\nload 11.04 · 6 cores", "ok"]);
+  for (const host of [null, undefined, {}, { cpuUtilization: null }, { cpuUtilization: "0.5" }, { cpuUtilization: NaN }]) {
+    assert.deepEqual(cpu(host), ["\nCPU\n–\nload 11.04 · 6 cores", null], JSON.stringify(host));
+  }
+  for (const [share, shown, colour] of [[0, 0, "ok"], [0.79, 79, "ok"], [0.8, 80, "warn"], [0.94, 94, "warn"], [0.95, 95, "late"], [1, 100, "late"]]) {
+    assert.deepEqual(cpu({ cpuUtilization: share }), ["\nCPU\n" + shown + "\n%\nload 11.04 · 6 cores", colour], String(share));
+  }
+  const known = { cpuUtilization: 0.25 };
+  assert.deepEqual(cpu(known, status([], { load1: null, cpus: 6 }))[0], "\nCPU\n25\n%\n6 cores");
+  assert.deepEqual(cpu(known, status([], { load1: 2, cpus: null }))[0], "\nCPU\n25\n%\nload 2.00");
+  assert.deepEqual(cpu(known, status([], { load1: null, cpus: null }))[0], "\nCPU\n25\n%");
+});
+
+test("a sandbox without a thread is starting for two minutes after its creation, and counts as idle all along", () => {
+  const shown = (seconds, thread = null) => view(status([row("sb_aaaaaaaaaa", 59, thread, { created: iso(NOW - seconds * 1000) })])).text;
+  for (const seconds of [0, 30, 119]) assert.match(shown(seconds), /Sandboxes\n1\n0 working · 1 idle\n[^]*\nStarting…\nstarting\n/, seconds + " seconds");
+  for (const seconds of [120, 3000]) assert.match(shown(seconds), /Sandboxes\n1\n0 working · 1 idle\n[^]*\nNo thread\nidle\n/, seconds + " seconds");
+  assert.match(shown(30, { title: "Fix the parser", working: true }), /1 working · 0 idle\n[^]*\nFix the parser\nworking\n/);
+  assert.match(shown(30, { title: null, working: null }), /\nThread title unknown\nunknown\n/);
+  // It changes with the clock, without a new message.
+  const file = status([row("sb_aaaaaaaaaa", 59, null, { created: iso(NOW) })]);
+  assert.match(view(file, NOW + 119_000).text, /Starting…/);
+  assert.match(view(file, NOW + 120_000).text, /No thread/);
 });
 
 test("a status older than three minutes is marked, and its figures stay", () => {
