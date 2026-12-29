@@ -12,7 +12,10 @@
     "local-sandbox.list": { "run": "bin/local-sandbox.mjs", "description": "List every sandbox that exists, with its state, provider instance, model, creation time and deadline" },
     "local-sandbox.status": { "run": "bin/local-sandbox.mjs", "description": "Print this machine's free memory, swap, load, CPU count and disk space, and the number of active sandboxes", "timeoutMs": 60000 },
     "local-sandbox.logins": { "run": "bin/local-sandbox.mjs", "description": "List what local-sandbox.setup can set up: each driver's command, its logins as {id, label, hint, url}, and whether the template already holds the command; and how the user creates the GitHub token" },
-    "local-sandbox.setup": { "run": "bin/local-sandbox.mjs", "description": "Install a driver's command in the template, store a login and check it with a real request, given as {\"driver\", \"login\", \"secretFile\"} and optionally {\"githubTokenFile\", \"gitName\", \"gitEmail\"}; the secrets are read from the files", "timeoutMs": 3600000 }
+    "local-sandbox.setup": { "run": "bin/local-sandbox.mjs", "description": "Install a driver's command in the template, store a login and check it with a real request, given as {\"driver\", \"login\", \"secretFile\"} and optionally {\"githubTokenFile\", \"gitName\", \"gitEmail\"}; the secrets are read from the files", "timeoutMs": 3600000 },
+    "local-sandbox.secret-add": { "run": "bin/local-sandbox.mjs", "description": "Store a secret on this machine for the sandboxes that local-sandbox.start names it for, given as {\"name\", \"file\"} and one of {\"env\": \"<NAME>\"}, {\"path\": \"<path below the home folder>\"} and {\"github\": true}; the value is read from the file" },
+    "local-sandbox.secrets": { "run": "bin/local-sandbox.mjs", "description": "List the stored secrets, each with its name, delivery, size in bytes and the time it was stored, never its value" },
+    "local-sandbox.secret-remove": { "run": "bin/local-sandbox.mjs", "description": "Delete a stored secret, given as {\"name\"}; sandboxes that already have it keep their copy until they are deleted" }
   },
   "hooks": {
     "plugin.enabled": "bin/local-sandbox-enabled.mjs",

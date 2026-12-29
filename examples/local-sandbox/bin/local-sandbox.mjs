@@ -10,6 +10,7 @@ import { listRuns } from "../lib/list.mjs";
 import { beginStatusFile, tryWriteStatus } from "../lib/page.mjs";
 import { stopRun } from "../lib/release.mjs";
 import { allRuns, RELEASED } from "../lib/runs.mjs";
+import { addSecret, listSecrets, removeSecret } from "../lib/secrets.mjs";
 import { listLogins, readInput, setUp } from "../lib/setup.mjs";
 import { start } from "../lib/start.mjs";
 import { status } from "../lib/status.mjs";
@@ -18,7 +19,7 @@ process.umask(0o077);
 
 async function run(request) {
   const name = request?.name;
-  if (request?.type !== "command" || !/^local-sandbox\.(start|stop|list|status|setup|logins)$/.test(name)) {
+  if (request?.type !== "command" || !/^local-sandbox\.(start|stop|list|status|setup|logins|secret-add|secrets|secret-remove)$/.test(name)) {
     throw new Error("Unsupported local-sandbox invocation " + name);
   }
   if (name === "local-sandbox.list") return listRuns();
@@ -28,6 +29,9 @@ async function run(request) {
     return { drivers: listLogins(request.targets), githubToken: request.targets?.githubToken };
   }
   if (isPluginCheck()) return { check: true, message: name + " did nothing under plugin check" };
+  if (name === "local-sandbox.secret-add") return addSecret(request.input);
+  if (name === "local-sandbox.secrets") return listSecrets();
+  if (name === "local-sandbox.secret-remove") return removeSecret(request.input);
   if (name === "local-sandbox.start" || name === "local-sandbox.stop") {
     // Whatever comes of it: a start that failed has released its sandbox, and a stop may have done part of its work.
     try { return await startOrStop(request); }

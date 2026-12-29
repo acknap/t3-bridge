@@ -34,6 +34,9 @@ For each delegation the agent that delegates:
 | `local-sandbox.list` | Every sandbox that exists, with its state, provider instance, model, creation time and deadline: one that is starting (`starting`) or running (`active`), and one whose release has not finished (`ended`) |
 | `local-sandbox.logins` | For each driver that can be set up: its command, whether the template holds the command (`inTemplate`), and its logins as `{"id", "label", "hint", "url"}`, where `hint` and `url` say where you get the secret. Also `githubToken`, the same for the GitHub token |
 | `local-sandbox.setup` | Input `{"driver", "login", "secretFile"}` and optionally `"githubTokenFile"`, `"gitName"`, `"gitEmail"`. Puts a driver's command and login into the template ([The template](#the-template)). Returns `{"driver", "login", "command", "version", "checked": true}` |
+| `local-sandbox.secret-add` | Input `{"name", "file"}` and one of `"env": "<NAME>"`, `"path": "<path>"` and `"github": true`. Stores the value in the file under the name, in place of an earlier one ([Secrets for one sandbox](#secrets-for-one-sandbox)). Returns `{"name", "delivery", "bytes"}` |
+| `local-sandbox.secrets` | Every stored secret with its name, its delivery (`{"env": "<NAME>"}`, `{"path": "<path>"}` or `"github"`), its size in `bytes` and the time it was `stored`, never its value |
+| `local-sandbox.secret-remove` | Input `{"name"}`. Deletes the secret from the store. A sandbox that already has it keeps its copy until it is deleted |
 
 When Docker, the host setup or the driver's command in the template is missing, `start` fails with the command to run. When only the default image is missing, `start` and `setup` build it again.
 
