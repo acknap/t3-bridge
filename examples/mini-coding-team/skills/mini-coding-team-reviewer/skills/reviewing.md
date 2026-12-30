@@ -22,7 +22,7 @@ Go through the whole diff. For each area, ask the questions; anything you cannot
 - **Compatibility.** Public interfaces, file formats, configuration, database schema, supported versions and platforms. Is anything removed or changed that someone depends on? Is there a migration where one is needed?
 - **Security.** Input validation at trust boundaries, injection (SQL, shell, path, template), authentication and authorization checks, secrets in code or logs, unsafe deserialization, dependency additions and their source.
 - **Tests.** Do the new tests test the behaviour the spec describes, through public interfaces? Would they fail if the code were wrong? Try it for the important ones in a throwaway copy of the tree (`shared/verification.md`): break the code there, run the test, see it fail, then delete the copy. Are the edge cases above covered?
-- **Records.** Does the diff contain no spec, plan or report files? Does the pull request description carry the spec and the plan?
+- **Records.** Does the diff contain no spec, plan or report files? Does the pull request description carry the spec, and the plan in the collapsed block at its end?
 - **Readability.** Can the next engineer understand and change this code? Naming, comments, formatting and style are not findings unless they establish a ground of a significant finding, for example by violating a decision of the spec.
 
 ## A repaired commit

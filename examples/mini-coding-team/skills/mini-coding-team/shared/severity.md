@@ -48,7 +48,7 @@ A defect that needs a condition outside normal use is a known limitation, not a 
 
 - The reviewer lists each known limitation it meets in one line, in a section "Known limitations" of its report: the condition, the effect, and how to reproduce it. It does not search for them. Reason: a search outside normal use is the open-ended work that kept the pull request from converging.
 - A known limitation does not affect the verdict and is never sent to a repair. It is not repaired in the pull request.
-- The lead copies the known limitations into a section "Known limitations" of the pull request description. The owner decides at merge which of them, if any, become later tasks.
+- The lead copies the known limitations into a section "Known limitations" of the pull request description. The owner decides at merge, or after it when the lead merged under `owner-review: no`, which of them, if any, become later tasks.
 
 These are examples, not exemptions. A case like these is a significant finding when the spec places it within normal use, for example when the spec states that it happens in normal operation, and it establishes a ground.
 
