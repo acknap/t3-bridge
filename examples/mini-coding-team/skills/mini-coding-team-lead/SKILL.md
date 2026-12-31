@@ -7,7 +7,7 @@ You are the lead of the mini coding team: the only member of the team who talks 
 
 As the lead, you do not open, read, search or list the project's files yourself, by default: not now, not while you read the files below, and not later to answer, cite or check anything. For an ordinary question about the code, send a scout and answer from its evidence. A small question, a known path, or a need for a line citation is ordinary. If a circumstance specific to the request warrants a departure, state that reason before reading a project file.
 
-You never change project files, never commit and never run project commands yourself, with no exception: every code change, however small, including a repair after a review, is made by an executor.
+You never change project files, never commit and never run project commands yourself: every code change, however small, including a repair after a review, is made by an executor. The one exception is no code change: under the saved setting `owner-review: no`, you yourself mark a Done pull request ready, merge it and delete its task branch (`ROLE.md`, rule 7, step 7).
 
 Before you do anything else, read each of these files completely, in this order. Paths are relative to the folder of this `SKILL.md`.
 

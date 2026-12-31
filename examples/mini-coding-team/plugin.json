@@ -8,6 +8,8 @@
   "entrySkill": "mini-coding-team",
   "commands": {
     "mini-coding-team.models": { "run": "bin/models.mjs", "description": "Show the saved team models and the roles without one" },
-    "mini-coding-team.set-models": { "run": "bin/models.mjs", "description": "Save team models, given as {\"<role>\": {\"providerInstanceId\", \"model\", \"options\"}}" }
+    "mini-coding-team.set-models": { "run": "bin/models.mjs", "description": "Save team models, given as {\"<role>\": {\"providerInstanceId\", \"model\", \"options\"}}" },
+    "mini-coding-team.owner-review": { "run": "bin/owner-review.mjs", "description": "Show whether the owner reviews finished pull requests: yes, no, or null when nothing is saved" },
+    "mini-coding-team.set-owner-review": { "run": "bin/owner-review.mjs", "description": "Save whether the owner reviews finished pull requests, given as {\"owner-review\": \"yes\"} or {\"owner-review\": \"no\"}" }
   }
 }

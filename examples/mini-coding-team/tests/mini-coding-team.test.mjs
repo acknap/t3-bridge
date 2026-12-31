@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 // Run from the repository root, after `npm run build`.
@@ -53,4 +53,56 @@ test("mini-coding-team example checks and saves models", t => {
   assert.match(call(["call", "mini-coding-team.set-models", '{"scout":{"model":"m"}}'], { code: 1 }).stderr, /scout/);
   assert.deepEqual(readFileSync(saved), before);
   assert.deepEqual(models(), expected);
+});
+
+/** The plugin enabled in a temporary home, `file`, where it saves its settings, and `ownerReview`, which reads the saved one. */
+function enabled(t) {
+  const { state, call } = setup(t);
+  call(["install"]);
+  call(["enable", plugin, "--activation", "auto"]);
+  const ownerReview = () => JSON.parse(call(["call", "mini-coding-team.owner-review"]).stdout);
+  return { call, file: join(state, "data", "mini-coding-team", "settings.json"), ownerReview };
+}
+
+test("owner-review is null, and creates no file, when nothing is saved", t => {
+  const { file, ownerReview } = enabled(t);
+  assert.deepEqual(ownerReview(), { "owner-review": null });
+  assert.equal(existsSync(file), false);
+});
+
+test("set-owner-review saves yes and no, and owner-review reads each back", t => {
+  const { call, file, ownerReview } = enabled(t);
+  for (const value of ["yes", "no"]) {
+    const input = JSON.stringify({ "owner-review": value });
+    assert.deepEqual(JSON.parse(call(["call", "mini-coding-team.set-owner-review", input]).stdout), { "owner-review": value });
+    assert.deepEqual(ownerReview(), { "owner-review": value });
+    assert.equal(readFileSync(file, "utf8").trim(), `{"owner-review": "${value}"}`);
+  }
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(statSync(dirname(file)).mode & 0o777, 0o700);
+  call(["disable", "mini-coding-team"]);
+  call(["enable", plugin, "--activation", "auto"]);
+  assert.deepEqual(ownerReview(), { "owner-review": "no" });
+});
+
+test("set-owner-review refuses any other input and leaves the file as it is", t => {
+  const { call, file, ownerReview } = enabled(t);
+  const refuse = input => {
+    const { stderr } = call(["call", "mini-coding-team.set-owner-review", input], { code: 1 });
+    assert.match(stderr, /\byes\b/, input);
+    assert.match(stderr, /\bno\b/, input);
+  };
+  refuse('{"owner-review":"maybe"}');
+  assert.equal(existsSync(file), false);
+  call(["call", "mini-coding-team.set-owner-review", '{"owner-review":"yes"}']);
+  const before = readFileSync(file);
+  const invalid = [
+    '"no"', "null", '["no"]', "{}", '{"owner-review":"maybe"}', '{"owner-review":true}', '{"ownerReview":"no"}',
+    '{"owner-review":"no","other":1}',
+  ];
+  for (const input of invalid) {
+    refuse(input);
+    assert.deepEqual(readFileSync(file), before, input);
+  }
+  assert.deepEqual(ownerReview(), { "owner-review": "yes" });
 });
